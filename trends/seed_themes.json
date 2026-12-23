@@ -1,0 +1,497 @@
+{
+ "note": "Themes researched and checked against their sources on 2026-12-23. Charts from template sellers, one-source counts and estimated lengths are not measurements. Numbers of your own (paste or import) say more.",
+ "themes": [
+  {
+   "id": "holiday-line-dance",
+   "name": "Holiday line dance from a photo",
+   "category": "ai-video format",
+   "description": "A photo of one to three people or pets becomes a synchronized line dance (arm crosses, chest taps) to a funk remix of a Christmas song. Add the song inside TikTok; do not generate it.",
+   "hook": "A row of dancers stands still in a blue-lit room with a fixed camera, then moves on the beat (about 3 seconds in on the common template).",
+   "typical_seconds": 15,
+   "length_is_estimate": false,
+   "hashtags": [
+    "jinglebellxbrazil",
+    "natalpassinho",
+    "braziliandance",
+    "christmasdance"
+   ],
+   "ai_defects": [
+    "two faces swap or blend",
+    "face comes out dim or blue",
+    "pet gets a human body",
+    "feet slide or limbs merge",
+    "moves off the beat"
+   ],
+   "sources": [
+    {
+     "url": "https://videoeffect.org/jingle-bell-brazil-dance-ai",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://viralremix.org/tiktok-trends/2026-12-22",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://smew.ai/tiktok-trends/2026-12-09",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://newengen.com/insights/tiktok-trends/",
+     "date": "2026-12-22"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "confetti-pop-singalong",
+   "name": "Confetti pop sing-along",
+   "category": "sound",
+   "description": "Sing-along to a sped-up pop hook, with a confetti burst on each 'boom'. Past its peak on some charts. The song is copyrighted: add it inside TikTok.",
+   "hook": "Subject close to the camera, arms crossed in an X, mouthing the words; confetti bursts overhead on the first beat.",
+   "typical_seconds": 12,
+   "length_is_estimate": false,
+   "hashtags": [
+    "boomclap",
+    "boomclaptrend",
+    "confettitrend",
+    "confetticannon"
+   ],
+   "ai_defects": [
+    "mouth off the words",
+    "confetti freezes or passes through the face",
+    "malformed crossed arms or hands",
+    "face changes when hair moves"
+   ],
+   "sources": [
+    {
+     "url": "https://meme.com/memes/boom-clap-confetti-pop",
+     "date": "2026-12-23"
+    },
+    {
+     "url": "https://viralremix.org/tiktok-trends/2026-12-22",
+     "date": "2026-12-23"
+    },
+    {
+     "url": "https://smew.ai/tiktok-trends/2026-12-09",
+     "date": "2026-12-23"
+    },
+    {
+     "url": "https://virlo.ai/trends",
+     "date": "2026-12-23"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "cutout-bounce-edit",
+   "name": "Cut-out bounce edit",
+   "category": "meme",
+   "description": "One photo is cut out like a sticker and bounced, squashed, spun and color-flashed on every beat. Many top posts are keyframed by hand.",
+   "hook": "A framed cut-out on a plain screen jumps on the first kick drum, then stretches and duplicates.",
+   "typical_seconds": 15,
+   "length_is_estimate": true,
+   "hashtags": [
+    "tweenslop"
+   ],
+   "ai_defects": [
+    "halos around the cut-out",
+    "copies change identity",
+    "motion off the beat"
+   ],
+   "sources": [
+    {
+     "url": "https://www.atlascloud.ai/blog/tips/tweenslop",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://viralremix.org/tiktok-trends/2026-12-22",
+     "date": "2026-12-22"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "recurring-character-boss",
+   "name": "Recurring AI character series",
+   "category": "ai-video format",
+   "description": "Numbered episodes follow one larger-than-life animal character (a suited lion boss is the current hit) through auctions, yachts and money scenes with dialogue. Make your own character.",
+   "hook": "The character makes a big entrance into a crowded room.",
+   "typical_seconds": 30,
+   "length_is_estimate": true,
+   "hashtags": [],
+   "ai_defects": [
+    "colors or costume drift between shots",
+    "animal mouth does not match the speech",
+    "paws morph when holding things"
+   ],
+   "sources": [
+    {
+     "url": "https://copythatvideo.com/blog/sheru-bhai-trend",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://viralremix.org/tiktok-trends/2026-12-22",
+     "date": "2026-12-22"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "fruit-drama",
+   "name": "Fruit soap opera",
+   "category": "genre",
+   "description": "Talking fruit act out reality-show and soap plots in short vertical episodes that end on a cliffhanger.",
+   "hook": "A fruit character reacts in close-up to a shocking line.",
+   "typical_seconds": 60,
+   "length_is_estimate": true,
+   "hashtags": [
+    "fruitstory",
+    "fruitdrama",
+    "aifruit",
+    "aistory"
+   ],
+   "ai_defects": [
+    "characters drift between clips",
+    "wrong character speaks a line",
+    "set or wardrobe continuity breaks",
+    "garbled on-screen text"
+   ],
+   "sources": [
+    {
+     "url": "https://www.revid.ai/case-studies/tiktok-2026-year-in-review",
+     "date": "2026-11-21"
+    },
+    {
+     "url": "https://en.wikipedia.org/wiki/Fruit_Love_Island",
+     "date": "2026-11-21"
+    },
+    {
+     "url": "https://kenerateai.com/blogs/viral-ai-video-trends",
+     "date": "2026-11-21"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "animated-sob-story",
+   "name": "One-minute animated sob story",
+   "category": "genre",
+   "description": "A one to one-and-a-half minute animated mini-tragedy with cat or food characters.",
+   "hook": "The character's misfortune is visible immediately.",
+   "typical_seconds": 60,
+   "length_is_estimate": false,
+   "hashtags": [
+    "aistory",
+    "aianimation",
+    "aicat",
+    "sadstory"
+   ],
+   "ai_defects": [
+    "fur or markings change between scenes",
+    "story logic breaks between clips",
+    "extra limbs or morphing objects"
+   ],
+   "sources": [
+    {
+     "url": "https://www.revid.ai/case-studies/tiktok-2026-year-in-review",
+     "date": "2026-11-21"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "time-travel-pov",
+   "name": "Time-travel POV vlog",
+   "category": "genre",
+   "description": "A first-person walk through a past era, narrated like a modern vlog. Label it as AI and do not present it as historical record.",
+   "hook": "The viewer is dropped into a past village as the narrator starts talking.",
+   "typical_seconds": 60,
+   "length_is_estimate": true,
+   "hashtags": [],
+   "ai_defects": [
+    "anachronistic objects",
+    "garbled signs",
+    "narrator lip sync",
+    "repeated faces in crowds",
+    "history presented as real footage"
+   ],
+   "sources": [
+    {
+     "url": "https://techcrunch.com/2026/12/13/theres-more-to-the-ai-viking-slop-thats-circulating-on-the-internet/",
+     "date": "2026-12-13"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "santa-doorbell-cam",
+   "name": "Santa on the doorbell camera",
+   "category": "ai-video format",
+   "description": "A photo of your porch or living room becomes night-vision security footage of Santa arriving. Seasonal: ends after December 25.",
+   "hook": "Black-and-white night-vision view of a snowy street; Santa in a sleigh turns and waves.",
+   "typical_seconds": 10,
+   "length_is_estimate": false,
+   "hashtags": [
+    "santacam",
+    "ringdoorbell"
+   ],
+   "ai_defects": [
+    "Santa looks cartoonish",
+    "stray camera-app icons",
+    "comes out in color",
+    "timestamp digits garble",
+    "reindeer legs or count change"
+   ],
+   "sources": [
+    {
+     "url": "https://mict.io/effects/santa-caught-on-camera-ai",
+     "date": "2026-12-11"
+    },
+    {
+     "url": "https://kenerateai.com/blogs/viral-ai-video-trends",
+     "date": "2026-12-11"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "reunion-hug",
+   "name": "Reunion or Christmas hug from a photo",
+   "category": "ai-video format",
+   "description": "From photos, the user hugs someone they miss beside the Christmas tree or on a stairway of light. Sensitive subject: use only faces you have permission for.",
+   "hook": "A side view of the user running or climbing toward a waiting figure.",
+   "typical_seconds": 10,
+   "length_is_estimate": false,
+   "hashtags": [
+    "heavenreunion",
+    "heavenreunionai",
+    "reencuentroenelcielo"
+   ],
+   "ai_defects": [
+    "face does not match the photo",
+    "person shown at the wrong age",
+    "two faces look alike",
+    "arms pass through bodies",
+    "unwanted wings or text"
+   ],
+   "sources": [
+    {
+     "url": "https://www.makeviral.ai/templates/ai-heaven-reunion-hug",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://viralremix.org/tiktok-trends/2026-12-22",
+     "date": "2026-12-22"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "new-year-transition",
+   "name": "Goodbye 2026, hello 2027 transition",
+   "category": "ai-video format",
+   "description": "One-photo New Year effects: flick a lighter and a giant 2026 explodes into 2027, or step beside 3D numbers. Seasonal.",
+   "hook": "Night lot with a giant silver 2026 behind the subject, who flicks a lighter about 1.3 seconds in.",
+   "typical_seconds": 7,
+   "length_is_estimate": true,
+   "hashtags": [
+    "goodbye2026",
+    "hello2027"
+   ],
+   "ai_defects": [
+    "face goes dark in the blast",
+    "digits bend or warp",
+    "outfit replaced by the template's",
+    "hands or paws holding the lighter look wrong"
+   ],
+   "sources": [
+    {
+     "url": "https://mict.io/effects/2026-explosion-2027-ai-trend",
+     "date": "2026-12-18"
+    },
+    {
+     "url": "https://stepintoscene.com/trends",
+     "date": "2026-12-18"
+    },
+    {
+     "url": "https://newengen.com/insights/new-years-tiktok-instagram-trends/",
+     "date": "2026-12-18"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "pet-recast-skit",
+   "name": "Pet recast in a viral skit",
+   "category": "meme",
+   "description": "A popular human skit is remade with an AI animal stand-in for the performer.",
+   "hook": "The pet slides in from the side in a dust cloud, then runs at the camera.",
+   "typical_seconds": 15,
+   "length_is_estimate": false,
+   "hashtags": [
+    "nerfwar",
+    "petcomedy"
+   ],
+   "ai_defects": [
+    "source performer's features bleed into the pet",
+    "prop changes color",
+    "fur or paws look wrong"
+   ],
+   "sources": [
+    {
+     "url": "https://mict.io/effects/nerf-championship-ai-trend",
+     "date": "2026-12-18"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "pets-doing-human-things",
+   "name": "Pets doing human things",
+   "category": "genre",
+   "description": "A pet sings at its birthday cake, makes coffee, plays a claw machine or shadowboxes.",
+   "hook": "The pet is already in a human situation in the first frame.",
+   "typical_seconds": 15,
+   "length_is_estimate": true,
+   "hashtags": [],
+   "ai_defects": [
+    "paws turn into fingers",
+    "breed markings or size drift",
+    "objects pass through paws",
+    "animal lip sync"
+   ],
+   "sources": [
+    {
+     "url": "https://samebutme.com/trends",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://smew.ai/tiktok-trends/2026-12-09",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://viralremix.org/tiktok-trends/2026-12-22",
+     "date": "2026-12-22"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "holiday-keepsake",
+   "name": "Holiday keepsake from a photo",
+   "category": "ai-video format",
+   "description": "A face or pet appears inside a seasonal object: a snow globe, a nice list, a tree ornament. Seasonal. Avoid other companies' characters.",
+   "hook": "A holiday object reveals the face within two seconds.",
+   "typical_seconds": 8,
+   "length_is_estimate": true,
+   "hashtags": [],
+   "ai_defects": [
+    "likeness lost",
+    "glass globe warps",
+    "snow moves unnaturally",
+    "garbled list text"
+   ],
+   "sources": [
+    {
+     "url": "https://viralremix.org/tiktok-trends/2026-12-22",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://stepintoscene.com/trends",
+     "date": "2026-12-22"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "game-intro-transformation",
+   "name": "Video-game intro transformation",
+   "category": "ai-video format",
+   "description": "Cut-outs of you, friends or pets slide into a sunset city scene ahead of a game-style title card. Past its peak. Use your own title and art.",
+   "hook": "A wide sunset with the first cut-out sliding in.",
+   "typical_seconds": 11,
+   "length_is_estimate": false,
+   "hashtags": [],
+   "ai_defects": [
+    "warped title lettering",
+    "cut-out edge artifacts",
+    "likeness lost in the drawn style"
+   ],
+   "sources": [
+    {
+     "url": "https://viralremix.org/tiktok-trends/2026-12-22",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://www.atlascloud.ai/blog/tips/gta-6-template",
+     "date": "2026-12-22"
+    },
+    {
+     "url": "https://www.memereel.io/blog/why-the-gta-6-intro-trend-went-viral",
+     "date": "2026-12-22"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "fancy-cafe-pov",
+   "name": "First time somewhere fancy (POV sight gag)",
+   "category": "meme",
+   "description": "A silent POV gag: someone confidently misuses an object in a fancy place until another person reveals what it really is. Momentum unconfirmed.",
+   "hook": "A caption sets up the situation while the mistake is already happening.",
+   "typical_seconds": 21,
+   "length_is_estimate": false,
+   "hashtags": [],
+   "ai_defects": [
+    "sitting contact and weight look wrong",
+    "furniture changes shape or size",
+    "cup appears or floats"
+   ],
+   "sources": [
+    {
+     "url": "https://www.pixexact.com/blog/first-time-in-a-fancy-cafe-meme",
+     "date": "2026-11-05"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  },
+  {
+   "id": "character-swap-dance",
+   "name": "Vintage creature dance meme",
+   "category": "meme",
+   "description": "A vintage-film-look clip of a small creature tiptoe-dancing at a startled person, reused under relatable captions. Probably past its peak. Use your own creature.",
+   "hook": "The creature dances toward the startled person under a caption.",
+   "typical_seconds": 10,
+   "length_is_estimate": true,
+   "hashtags": [],
+   "ai_defects": [
+    "feet slide while tiptoeing",
+    "face and costume drift",
+    "straw and coin physics"
+   ],
+   "sources": [
+    {
+     "url": "https://www.nbcnews.com/tech/internet/ai-generated-rumpelstiltskin-meme-freaking-much-internet-rcna602132",
+     "date": "2026-10-07"
+    }
+   ],
+   "added": "2026-12-23",
+   "verified": true
+  }
+ ]
+}

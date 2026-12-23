@@ -50,22 +50,26 @@ def build_payload(
     prompt: str,
     duration: int,
     aspect: str,
-    face_data_url: str,
+    face_data_url: str | None,
     audio_ref_url: str | None,
 ) -> dict:
-    refs: list[dict] = [{"type": "image_url", "image_url": {"url": face_data_url}}]
+    refs: list[dict] = []
+    if face_data_url:
+        refs.append({"type": "image_url", "image_url": {"url": face_data_url}})
     if audio_ref_url:
         kind = audio_ref_type()
         refs.append({"type": kind, kind: {"url": audio_ref_url}})
-    return {
+    payload = {
         "model": st.muse_model,
         "prompt": prompt,
         "duration": int(duration),
         "resolution": "720p",
         "aspect_ratio": aspect,
         "generate_audio": True,
-        "input_references": refs,
     }
+    if refs:
+        payload["input_references"] = refs
+    return payload
 
 
 def submit(st: Settings, payload: dict) -> dict:

@@ -1,0 +1,660 @@
+"use strict";
+// Everything shown here comes from files and feeds, so text is only ever added as text, never as HTML.
+
+const TOKEN = document.querySelector("meta[name=token]").content;
+const view = document.getElementById("view");
+let STATUS = {};
+let visit = 0;          // changes on every navigation, so late replies for an old screen are dropped
+
+// --------------------------------------------------------------------------- small helpers
+function h(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "class") node.className = value;
+    else if (key === "value" || key === "checked" || key === "selected") node[key] = value;
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Studio-Token": TOKEN }, body: JSON.stringify(body),
+  };
+  const reply = await fetch(path, options);
+  const data = await reply.json().catch(() => ({}));
+  if (!reply.ok) throw new Error(data.error || `request failed (${reply.status})`);
+  return data;
+}
+
+async function upload(kind, file) {
+  const reply = await fetch(`/api/upload?kind=${kind}&name=${encodeURIComponent(file.name)}`, {
+    method: "POST", headers: { "X-Studio-Token": TOKEN }, body: file,
+  });
+  const data = await reply.json().catch(() => ({}));
+  if (!reply.ok) throw new Error(data.error || `upload failed (${reply.status})`);
+  return data;
+}
+
+let toastTimer;
+function toast(message, bad) {
+  const box = document.getElementById("toast");
+  box.textContent = message;
+  box.className = bad ? "bad" : "";
+  box.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { box.hidden = true; }, bad ? 9000 : 4000);
+}
+
+/** Run an action from a button: disable it meanwhile and show what went wrong. */
+function guard(work) {
+  return async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await work(event); }
+    catch (error) { toast(error.message, true); }
+    finally { button.disabled = false; }
+  };
+}
+
+const chip = (text, kind) => h("span", { class: `chip ${kind || ""}` }, text);
+const verdictChip = (verdict) => verdict ? chip(verdict, verdict) : chip("not tested", "hollow");
+const option = (value, label, chosen) => h("option", { value, selected: value === chosen }, label ?? value);
+const select = (values, chosen, props) =>
+  h("select", props || {}, values.map((v) => Array.isArray(v) ? option(v[0], v[1], chosen) : option(v, v, chosen)));
+const field = (label, control, wide) => h("label", { class: wide ? "wide" : "" }, label, control);
+const checkbox = (label, checked) => {
+  const box = h("input", { type: "checkbox", checked });
+  return [h("label", { class: "check" }, box, label), box];
+};
+
+// --------------------------------------------------------------------------- paid steps and jobs
+function confirmSpend(quote) {
+  const dialog = document.getElementById("confirm");
+  document.getElementById("confirm-price").textContent = quote.price;
+  document.getElementById("confirm-note").textContent = quote.demo
+    ? "Demo mode: nothing real is bought."
+    : "An estimate. The service bills your own account.";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    const done = (answer) => { dialog.close(); resolve(answer); };
+    document.getElementById("confirm-yes").onclick = () => done(true);
+    document.getElementById("confirm-no").onclick = () => done(false);
+    dialog.oncancel = () => resolve(false);
+  });
+}
+
+/** Price it, ask if it costs money, then start. Returns the job, or null if the person said no. */
+async function startStep(request) {
+  const quote = await api("/api/quote", request);
+  if (quote.missing_keys.length) {
+    throw new Error(`No ${quote.missing_keys.join(" or ")} key. Add it to .env and restart studio.`);
+  }
+  if (quote.paid && !(await confirmSpend(quote))) return null;
+  return api("/api/start", { ...request, quote_id: quote.quote_id });
+}
+
+/** Keep a log box up to date until the job ends; resolves with the finished job. */
+async function follow(jobId, log) {
+  const mine = visit;
+  for (;;) {
+    const job = await api(`/api/job?id=${jobId}`);
+    const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+    log.textContent = job.lines.join("\n") || "starting...";
+    if (stick) log.scrollTop = log.scrollHeight;
+    if (mine !== visit) return null;
+    if (job.state !== "running") return job;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  }
+}
+
+// --------------------------------------------------------------------------- flow
+const STATE_LABEL = {
+  done: "done", ready: "ready", blocked: "waiting", stale: "out of date", running: "running",
+  failed: "failed", optional: "optional",
+};
+
+async function flowView(runId, stageId) {
+  const mine = visit;
+  const listing = await api("/api/runs");
+  if (mine !== visit) return;
+  if (!runId && listing.runs.length) runId = listing.runs[0].id;
+
+  const side = h("div", { class: "stack" },
+    h("a", { href: "#/new" }, h("button", { class: "primary" }, "+ New video")),
+    h("div", { class: "list" }, listing.runs.map((run) =>
+      h("a", { class: `item ${run.id === runId ? "on" : ""}`, href: `#/flow/${run.id}` },
+        h("b", {}, run.title),
+        h("span", { class: "muted small" },
+          `${run.kind === "clip" ? "clip" : "vlog"} · ${run.running ? "running…" : run.finished ? "finished" : run.rendered ? "rendered" : "in progress"}`),
+        run.theme ? h("div", { class: "muted small" }, run.theme) : null))));
+  const main = h("div", { class: "stack" });
+  view.replaceChildren(h("div", { class: "columns" }, side, main));
+
+  if (!runId) {
+    main.append(h("div", { class: "card" },
+      h("h2", {}, "No videos yet"),
+      h("p", {}, "Start one with “New video”, or pick a theme on the Trends tab.")));
+    return;
+  }
+  const run = await api(`/api/run?id=${encodeURIComponent(runId)}`);
+  if (mine !== visit) return;
+  const stage = run.stages.find((s) => s.id === stageId)
+    || run.stages.find((s) => ["running", "failed"].includes(s.state))
+    || run.stages.find((s) => s.id !== "trend" && ["ready", "stale"].includes(s.state))
+    || run.stages[run.stages.length - 1];
+
+  main.append(
+    h("div", { class: "row" },
+      h("h1", {}, run.title),
+      chip(`${run.duration}s · ${run.aspect}`),
+      run.cost_usd ? chip(`$${run.cost_usd.toFixed(2)} billed for renders`) : null,
+      h("span", { class: "muted small" }, run.id)),
+    h("div", { class: "pipeline" }, run.stages.map((s) =>
+      h("button", {
+        class: `stage ${s.state} ${s.id === stage.id ? "on" : ""}`,
+        onclick: () => { location.hash = `#/flow/${run.id}/${s.id}`; },
+      },
+        h("span", { class: "state" }, STATE_LABEL[s.state]),
+        h("b", {}, s.title),
+        h("span", { class: "what" }, s.summary)))),
+    await stagePanel(run, stage));
+  const chosen = main.querySelector(".stage.on"), strip = main.querySelector(".pipeline");
+  if (chosen && strip) strip.scrollLeft = chosen.offsetLeft - strip.offsetLeft - (strip.clientWidth - chosen.clientWidth) / 2;
+}
+
+function mediaGrid(files) {
+  return h("div", { class: "media" }, files.map((file) => h("figure", {},
+    file.kind === "video" ? h("video", { src: file.url, controls: true, preload: "metadata", playsinline: true })
+      : file.kind === "audio" ? h("audio", { src: file.url, controls: true })
+        : file.kind === "image" ? h("img", { src: file.url, alt: file.name })
+          : h("a", { href: file.url, target: "_blank", rel: "noopener" }, "open"),
+    h("figcaption", {}, file.name))));
+}
+
+async function stagePanel(run, stage) {
+  const panel = h("div", { class: "card stack" }, h("h2", {}, stage.title));
+  const log = h("pre", { class: "log", hidden: true });
+
+  async function watch(job) {
+    if (!job) return;
+    log.hidden = false;
+    const done = await follow(job.id, log);
+    if (!done) return;
+    if (done.state === "failed") toast("That step failed. The log below says why.", true);
+    else toast("Done.");
+    route();
+  }
+  const action = (label, step, options, cls) => h("button", {
+    class: cls || "primary", disabled: stage.state === "running",
+    onclick: guard(async () => {
+      const job = await startStep({ step, run: run.id, options: options() });
+      if (job) await watch(job);
+    }),
+  }, label);
+
+  if (stage.id === "trend") {
+    if (!run.theme) {
+      panel.append(h("p", {}, "This video was made without a trend theme. ", h("a", { href: "#/trends" }, "Pick a theme"), " when you start the next one."));
+    } else {
+      panel.append(
+        h("p", {}, run.theme.description),
+        run.theme.hook ? h("p", {}, h("b", {}, "Opening: "), run.theme.hook) : null,
+        h("div", { class: "row" }, (run.theme.hashtags || []).map((tag) => chip("#" + tag))),
+        run.theme.ai_defects?.length ? h("p", { class: "muted" }, "Watch for: " + run.theme.ai_defects.join("; ")) : null,
+        sourceLinks(run.theme.sources));
+    }
+  }
+
+  if (stage.files.length) panel.append(mediaGrid(stage.files));
+  if (stage.editable) panel.append(await editor(run, stage));
+
+  const buttons = h("div", { class: "row" });
+  const done = stage.state === "done" || stage.state === "stale";
+  if (stage.id === "voice") {
+    const [label, trim] = checkbox("Let Claude shorten a script that runs long", true);
+    buttons.append(action(done ? "Record again" : "Record voice", "voice", () => ({ trim: trim.checked }), "paid"), label);
+  } else if (stage.id === "direct") {
+    buttons.append(
+      action("Claude writes the prompt", "direct", () => ({ claude: true }), "paid"),
+      action("Use the built-in prompt (free)", "direct", () => ({ claude: false })));
+  } else if (stage.id === "probe" || stage.id === "video") {
+    const url = h("input", { type: "url", placeholder: "https://… voice.mp3 (optional)", size: 34 });
+    const [label, native] = checkbox("If Muse rejects the voice, render with its own", false);
+    const collecting = run.pending[stage.id];
+    buttons.append(action(collecting ? "Collect the paid render" : done ? "Render again (billed again)" : stage.id === "probe" ? "Render probe" : "Render",
+      stage.id, () => stage.id === "video"
+        ? { audio_url: url.value, allow_native_voice: native.checked } : { audio_url: url.value }, collecting ? "primary" : "paid"));
+    if (run.kind === "vlog") buttons.append(url, stage.id === "video" ? label : "");
+  } else if (stage.id === "retouch") {
+    buttons.append(action("Apply retouch (free)", "retouch", () => ({})),
+      h("span", { class: "muted small" }, "Needs numpy and opencv-python. See README, “Repairing a render”."));
+  } else if (stage.id === "finish") {
+    const captions = select([["full", "every phrase"], ["punch", "emphasis only"], ["none", "none"]], "full");
+    const sources = select(run.stages.some((s) => s.id === "retouch" && s.files.length)
+      ? ["muse_edit.mp4", "muse_raw.mp4"] : ["muse_raw.mp4"]);
+    const [sttLabel, stt] = checkbox("Listen for word timing (paid, cents)", true);
+    const [receiptLabel, receipt] = checkbox("Show the input photo at the end", true);
+    buttons.append(action(done ? "Finish again" : "Make phone cuts", "finish",
+      () => ({ captions: captions.value, source: sources.value, stt: stt.checked, receipt: receipt.checked })),
+      h("label", {}, "Captions", captions), h("label", {}, "Picture", sources), sttLabel, receiptLabel);
+  } else if (stage.id === "tests") {
+    panel.append(h("div", { class: "list" }, (stage.videos || []).map((t) =>
+      h("a", { class: "item", href: `#/report/${encodeURIComponent(t.video)}` },
+        h("div", { class: "row" }, h("b", {}, t.name), verdictChip(t.verdict),
+          t.problems ? chip(`${t.problems} to look at`, "warn") : null,
+          t.unchecked.includes("looks") ? chip("looks: not checked", "hollow") : null)))));
+    if (!stage.videos?.length) panel.append(h("p", { class: "muted" }, "Render the video first."));
+  }
+  if (stage.id === "video" && done) {
+    if (run.kind === "vlog") buttons.append(action("Claude reviews keyframes", "critique", () => ({}), "paid"));
+  }
+  if (buttons.childNodes.length) panel.append(buttons);
+  if (stage.state === "blocked") panel.append(h("p", { class: "muted" }, "An earlier step has to finish first."));
+  if (stage.state === "stale") panel.append(h("p", { class: "muted" }, "Something this was made from has changed since. Run it again to catch up."));
+
+  panel.append(log);
+  if (stage.job) {
+    log.hidden = false;
+    follow(stage.job, log).then((job) => { if (job && stage.state === "running") route(); }).catch(() => {});
+  }
+  return panel;
+}
+
+async function editor(run, stage) {
+  const name = stage.editable;
+  const { text } = await api(`/api/text?id=${encodeURIComponent(run.id)}&name=${name}`);
+  if (!text) return h("p", { class: "muted" }, name === "video_prompt.txt" ? "No prompt yet." : "Nothing to edit yet.");
+
+  const raw = h("textarea", { rows: name === "video_prompt.txt" ? 14 : 10, spellcheck: "false" });
+  raw.value = text;
+  const box = h("div", { class: "stack" });
+  const save = async (content) => {
+    const result = await api("/api/save", { run: run.id, name, text: content });
+    toast(result.notes.length ? result.notes.join("; ") : "Saved.");
+    route();
+  };
+
+  if (name === "plan.json") {
+    let plan;
+    try { plan = JSON.parse(text); } catch { plan = null; }
+    if (plan?.lines) {
+      const rows = plan.lines.map((line) => {
+        const words = h("textarea", { rows: 2 }); words.value = line.text;
+        const speed = h("input", { type: "number", step: "0.05", min: "0.75", max: "1.25", value: line.speed });
+        const pause = h("input", { type: "number", step: "0.1", min: "0", max: "2", value: line.pause_after });
+        return { line, words, speed, pause };
+      });
+      box.append(
+        h("div", { class: "scroll" }, h("table", {},
+          h("tr", {}, ["Beat", "Line", "Speed", "Pause"].map((t) => h("th", {}, t))),
+          rows.map((r) => h("tr", {},
+            h("td", {}, chip(r.line.beat), h("div", { class: "muted small" }, r.line.emotion)),
+            h("td", {}, r.words), h("td", {}, r.speed), h("td", {}, r.pause))))),
+        h("div", { class: "row" }, h("button", {
+          onclick: guard(async () => {
+            for (const r of rows) Object.assign(r.line, { text: r.words.value, speed: Number(r.speed.value), pause_after: Number(r.pause.value) });
+            await save(JSON.stringify(plan));
+          }),
+        }, "Save script")),
+        h("details", {}, h("summary", {}, "Edit the whole plan as JSON"), raw,
+          h("button", { onclick: guard(() => save(raw.value)) }, "Save JSON")));
+      return box;
+    }
+  }
+  box.append(h("h3", {}, name), raw,
+    h("div", { class: "row" }, h("button", { onclick: guard(() => save(raw.value)) }, "Save " + name)));
+  return box;
+}
+
+// --------------------------------------------------------------------------- new video
+async function newView(themeId) {
+  const mine = visit;
+  const [listing, trends] = await Promise.all([api("/api/runs"), api("/api/trends")]);
+  if (mine !== visit) return;
+  const themes = trends.themes.filter((t) => t.status !== "ignored");
+
+  const kind = select([["plan", "Vlog: script, voice, render, captions"], ["clip", "Trend clip: one prompt, no script"]], themeId ? "clip" : "plan");
+  const theme = select([["", "no theme"], ...themes.map((t) => [t.id, t.name])], themeId || "");
+  const faces = select([["", "pick a photo"], ...listing.faces.map((f) => [f.ref, f.label])], listing.faces[0]?.ref || "");
+  const picker = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp" });
+  const mode = select([["sample", "Built-in sample script (free)"], ["claude", "Claude writes it (paid, cents)"], ["file", "Paste my own plan JSON"]], "sample");
+  const planText = h("textarea", { rows: 8 });
+  const reveal = select(Object.keys(STATUS.reveals), STATUS.default_reveal);
+  const speaker = h("input", { value: "Joe" });
+  const duration = h("input", { type: "number", min: 4, max: 30, placeholder: "seconds" });
+  const aspect = select(STATUS.aspects, "9:16");
+  const brief = h("textarea", { rows: 3, placeholder: "Leave empty for the usual brief, or the theme's" });
+  const log = h("pre", { class: "log", hidden: true });
+
+  picker.addEventListener("change", async () => {
+    try {
+      const { face } = await upload("face", picker.files[0]);
+      faces.append(option(face, face));
+      faces.value = face;
+    } catch (error) { toast(error.message, true); }
+  });
+
+  const vlogOnly = [field("Script", mode), field("Reveal", reveal), field("Speaker's name", speaker), field("Brief", brief, true)];
+  const planField = field("Plan JSON", planText, true);
+  const hint = h("p", { class: "muted" });
+  const sync = () => {
+    const clip = kind.value === "clip";
+    for (const node of vlogOnly) node.hidden = clip;
+    planField.hidden = clip || mode.value !== "file";
+    const chosen = themes.find((t) => t.id === theme.value);
+    duration.placeholder = clip ? `${chosen?.seconds || 12} (from the theme)` : "30";
+    hint.textContent = chosen ? chosen.description : "";
+  };
+  for (const node of [kind, mode, theme]) node.addEventListener("change", sync);
+
+  const create = h("button", {
+    class: "primary",
+    onclick: guard(async () => {
+      const options = { theme: theme.value, face: faces.value, duration: duration.value, aspect: aspect.value };
+      if (kind.value === "plan") {
+        Object.assign(options, { mode: mode.value, reveal: reveal.value, name: speaker.value, brief: brief.value, plan_text: planText.value });
+      }
+      const job = await startStep({ step: kind.value, options });
+      if (!job) return;
+      log.hidden = false;
+      const done = await follow(job.id, log);
+      if (done?.result.run) location.hash = `#/flow/${done.result.run}`;
+      else if (done) toast("It did not work. The log says why.", true);
+    }),
+  }, "Create");
+
+  view.replaceChildren(h("div", { class: "card stack" },
+    h("h2", {}, "New video"),
+    h("div", { class: "form" },
+      field("Kind", kind), field("Trend theme", theme), field("Face photo (optional for a clip)", faces),
+      field("…or upload one", picker), field("Length", duration), field("Shape", aspect), vlogOnly, planField),
+    hint,
+    h("p", { class: "muted small" }, "Use your own face, or a synthetic one. Turn on the platform's AI label when you post."),
+    h("div", { class: "row" }, create), log));
+  sync();
+}
+
+// --------------------------------------------------------------------------- trends
+function sourceLinks(sources) {
+  return h("div", { class: "row small" }, (sources || []).filter((s) => /^https?:\/\//i.test(s.url)).map((s) =>
+    h("a", { href: s.url, target: "_blank", rel: "noopener noreferrer" },
+      `${new URL(s.url).hostname.replace(/^www\./, "")}${s.date ? " " + s.date : ""}`)));
+}
+
+async function trendsView() {
+  const mine = visit;
+  const data = await api("/api/trends");
+  if (mine !== visit) return;
+
+  const themeCard = (t) => h("div", { class: `card theme ${t.status === "ignored" ? "ignored" : ""}` },
+    h("div", { class: "row" }, h("span", { class: "score", title: "freshness × number of sources, plus rising hashtags" }, t.score.toFixed(2)),
+      h("b", {}, t.name), chip(t.category),
+      t.seen_in_your_data.length ? chip("rising in your data", "ok") : null),
+    h("div", {}, t.description),
+    t.hook ? h("div", { class: "muted" }, "Opening: " + t.hook) : null,
+    h("div", { class: "small muted" }, [
+      t.hashtags.map((tag) => "#" + tag).join(" "),
+      t.typical_seconds ? `about ${t.typical_seconds}s${t.length_is_estimate ? " (estimate)" : ""}` : "",
+      `${t.age_days} day${t.age_days === 1 ? "" : "s"} old`,
+    ].filter(Boolean).join(" · ")),
+    sourceLinks(t.sources),
+    h("div", { class: "row" },
+      h("button", { class: "primary", onclick: () => { location.hash = `#/new/${t.id}`; } }, "Make this"),
+      h("button", { onclick: guard(async () => { await api("/api/trends/status", { id: t.id, status: t.status === "ignored" ? "active" : "ignored" }); route(); }) },
+        t.status === "ignored" ? "Show again" : "Ignore")));
+
+  const pasted = h("textarea", { rows: 5, placeholder: "1  #example  1.2M Posts  3.4B Views\n2  #another …" });
+  const region = h("input", { size: 5, placeholder: "US" });
+  const windowDays = select(["7d", "30d", "120d", ""], "7d");
+  const csv = h("input", { type: "file", accept: ".csv,.json,text/csv,application/json" });
+  csv.addEventListener("change", async () => {
+    try {
+      const file = csv.files[0];
+      const result = await api("/api/trends/import", { name: file.name, text: await file.text() });
+      toast(`${result.added} row(s) added.`);
+      route();
+    } catch (error) { toast(error.message, true); }
+  });
+
+  const link = h("input", { type: "url", placeholder: "Paste a TikTok video link", size: 36 });
+  const player = h("div", {});
+  const preview = () => {
+    const found = link.value.match(/tiktok\.com\/(?:@[\w.-]+\/video|player\/v1|embed(?:\/v2)?)\/(\d{6,25})/);
+    if (!found) { toast("Paste a full video link, like tiktok.com/@name/video/123…", true); return; }
+    player.replaceChildren(h("iframe", {
+      class: "tiktok", src: `https://www.tiktok.com/player/v1/${found[1]}?music_info=1&description=1`,
+      title: "TikTok video preview", allow: "fullscreen", sandbox: "allow-scripts allow-same-origin allow-popups",
+    }));
+  };
+
+  const name = h("input", {});
+  const what = h("textarea", { rows: 2 });
+  const hook = h("input", {});
+  const tags = h("input", {});
+  const seconds = h("input", { type: "number", min: 0, max: 600 });
+  const source = h("input", { type: "url" });
+
+  view.replaceChildren(h("div", { class: "columns half" },
+    h("div", { class: "stack" },
+      h("h2", {}, `Themes (${data.themes.filter((t) => t.status !== "ignored").length}), best first`),
+      data.themes.map(themeCard)),
+    h("div", { class: "stack" },
+      h("div", { class: "card stack" },
+        h("h2", {}, "Add this week's numbers"),
+        h("p", { class: "muted small" }, "Copy rows from TikTok's trend page and paste them here. Do it on two different days to see what is rising."),
+        pasted,
+        h("div", { class: "row" }, h("label", {}, "Region", region), h("label", {}, "Window", windowDays),
+          h("button", {
+            class: "primary", onclick: guard(async () => {
+              const result = await api("/api/trends/paste", { text: pasted.value, region: region.value, window: windowDays.value });
+              toast(`${result.added} hashtag(s) added.`);
+              route();
+            }),
+          }, "Add rows")),
+        h("div", { class: "row" }, h("label", {}, "Or a CSV / JSON file", csv),
+          h("button", {
+            onclick: guard(async () => {
+              const result = await api("/api/trends/collect", {});
+              toast(`${result.headlines} headline(s), ${result.hashtags} hashtag mention(s).${result.problems.length ? " " + result.problems.join("; ") : ""}`);
+              route();
+            }),
+          }, "Read public feeds"))),
+      h("div", { class: "card" },
+        h("h2", {}, "Rising in your data"),
+        data.momentum.length ? h("div", { class: "scroll" }, h("table", {},
+          h("tr", {}, ["Name", "Change", "Posts", "Views", "Seen"].map((t) => h("th", {}, t))),
+          data.momentum.map((row) => h("tr", {},
+            h("td", {}, (row.kind === "hashtag" ? "#" : "") + row.name),
+            h("td", {}, row.change === null ? "new" : `${row.change > 0 ? "+" : ""}${Math.round(row.change * 100)}% ${row.change_basis}`),
+            h("td", {}, row.posts?.toLocaleString() ?? ""), h("td", {}, row.views?.toLocaleString() ?? ""),
+            h("td", { class: "muted small" }, row.observed_at)))))
+          : h("p", { class: "muted" }, "Nothing yet. Paste some rows above.")),
+      h("div", { class: "card stack" },
+        h("h2", {}, "Headlines"),
+        data.headlines.length ? data.headlines.slice(0, 12).map((item) => h("div", {},
+          /^https?:\/\//i.test(item.source_url) ? h("a", { href: item.source_url, target: "_blank", rel: "noopener noreferrer" }, item.name) : item.name,
+          h("span", { class: "muted small" }, `  ${item.observed_at}`)))
+          : h("p", { class: "muted" }, "None yet. “Read public feeds” collects TikTok-related headlines.")),
+      h("div", { class: "card stack" },
+        h("h2", {}, "Watch a TikTok here"),
+        h("div", { class: "row" }, link, h("button", { onclick: preview }, "Preview")),
+        h("p", { class: "muted small" }, "Uses TikTok's own embed player, so pressing Preview contacts tiktok.com."),
+        player),
+      h("div", { class: "card stack" },
+        h("h2", {}, "Add a theme you spotted"),
+        h("div", { class: "form" }, field("Name", name), field("Hashtags", tags), field("Usual seconds", seconds),
+          field("Link where you saw it", source), field("What happens in it", what, true), field("First second", hook, true)),
+        h("div", { class: "row" }, h("button", {
+          onclick: guard(async () => {
+            await api("/api/trends/theme", { name: name.value, description: what.value, hook: hook.value, hashtags: tags.value, seconds: seconds.value, url: source.value });
+            toast("Theme added.");
+            route();
+          }),
+        }, "Add theme"))))));
+}
+
+// --------------------------------------------------------------------------- tests
+async function testsView() {
+  const mine = visit;
+  const data = await api("/api/tests");
+  if (mine !== visit) return;
+  const outcomes = h("div", { class: "stack" });
+  const file = h("input", { type: "file", accept: "video/mp4,video/quicktime,video/webm,.mkv" });
+  file.addEventListener("change", async () => {
+    try {
+      toast("Uploading…");
+      const { video } = await upload("video", file.files[0]);
+      await api("/api/tests/run", { video });
+      location.hash = `#/report/${encodeURIComponent(video)}`;
+    } catch (error) { toast(error.message, true); }
+  });
+
+  view.replaceChildren(h("div", { class: "stack" },
+    h("div", { class: "card stack" },
+      h("div", { class: "row" }, h("h2", {}, "Test cases"), chip(`${data.cases.length} kept`)),
+      h("div", { class: "row" },
+        h("button", {
+          class: "primary", onclick: guard(async () => {
+            toast("Testing new videos…");
+            const result = await api("/api/tests/sweep", {});
+            toast(`${result.added} new case(s).`);
+            route();
+          }),
+        }, "Test new videos"),
+        h("button", {
+          onclick: guard(async () => {
+            const result = await api("/api/tests/rerun", {});
+            const changed = result.outcomes.filter((o) => o.state !== "ok");
+            outcomes.replaceChildren(
+              h("p", {}, `${result.outcomes.length - changed.length} of ${result.outcomes.length} cases agree with what was recorded.`),
+              ...changed.map((o) => h("div", {}, chip(o.state, o.state === "changed" ? "fail" : "warn"), " ", o.case,
+                o.mismatches.map((m) => h("div", { class: "muted small" }, `${m[0]}: should be ${m[1]}, got ${m[2]}`)))));
+          }),
+        }, "Re-run all cases"),
+        h("label", {}, "Test any video", file)),
+      outcomes,
+      h("p", { class: "muted small" }, "Tell a check it was wrong on a video's report. Those reviews become the answers the checks are held to.")),
+    h("div", { class: "card" },
+      h("h2", {}, "How often the checks agreed with you"),
+      data.score.length ? h("table", {},
+        h("tr", {}, ["Check", "Agreed", "False alarms", "Missed"].map((t) => h("th", {}, t))),
+        data.score.map((row) => h("tr", {}, h("td", {}, row.check), h("td", {}, `${row.agreed}/${row.reviewed}`),
+          h("td", {}, row.false_alarms), h("td", {}, row.missed))))
+        : h("p", { class: "muted" }, "Nothing reviewed yet.")),
+    h("div", { class: "list" }, data.videos.map((v) =>
+      h("a", { class: "item", href: `#/report/${encodeURIComponent(v.video)}` },
+        h("div", { class: "row" }, verdictChip(v.verdict), h("span", {}, v.video),
+          v.unchecked.includes("looks") ? chip("looks: not checked", "hollow") : null),
+        v.problems.length ? h("div", { class: "muted small" }, v.problems.join(" · ")) : null))),
+    data.videos.length ? null : h("p", { class: "muted" }, "No videos yet. Render one, or upload one above.")));
+}
+
+async function reportView(ref) {
+  const mine = visit;
+  const data = await api(`/api/report?video=${encodeURIComponent(ref)}`);
+  if (mine !== visit) return;
+  const player = h("video", { src: data.url, controls: true, preload: "metadata", playsinline: true });
+  const log = h("pre", { class: "log", hidden: true });
+  const seek = (t) => { player.currentTime = t; player.play().catch(() => {}); };
+  const report = data.report;
+
+  const run = async () => { await api("/api/tests/run", { video: ref }); route(); };
+  const look = async () => {
+    const job = await startStep({ step: "looks", video: ref });
+    if (!job) return;
+    log.hidden = false;
+    const done = await follow(job.id, log);
+    if (done?.state === "failed") toast("The review failed. The log says why.", true);
+    else if (done) route();
+  };
+
+  const checkRow = (r) => {
+    const review = data.case?.reviews?.[r.id];
+    const pick = select([["", "right?"], ["pass", "should pass"], ["warn", "should warn"], ["fail", "should fail"]], review?.should_be || "");
+    pick.addEventListener("change", async () => {
+      if (!pick.value) return;
+      try {
+        const note = window.prompt("Why? (optional)", review?.note || "") || "";
+        await api("/api/tests/review", { video: ref, check: r.id, should_be: pick.value, note });
+        toast("Recorded in this video's test case.");
+      } catch (error) { toast(error.message, true); }
+    });
+    return h("div", { class: "check-row" },
+      chip(r.status, r.status === "skip" ? "hollow" : r.status),
+      h("div", {}, h("b", {}, r.title), h("div", { class: "muted small" }, r.detail),
+        h("div", { class: "row" }, r.times.map(([a, b]) =>
+          h("button", { class: `chip ${r.status}`, onclick: () => seek(a) }, `▶ ${a.toFixed(1)}–${b.toFixed(1)}s`))),
+        review?.note ? h("div", { class: "small" }, "Your note: " + review.note) : null),
+      r.status === "skip" ? h("span", {}) : pick);
+  };
+
+  const order = { fail: 0, warn: 1, pass: 2, skip: 3 };
+  const problems = (report?.results || []).filter((r) => r.status === "fail" || r.status === "warn")
+    .sort((a, b) => order[a.status] - order[b.status]);
+  const groups = report ? Object.entries(data.categories).map(([key, label]) => {
+    const rows = report.results.filter((r) => r.category === key).sort((a, b) => order[a.status] - order[b.status]);
+    return h("div", { class: "card" },
+      h("div", { class: "row" }, h("h2", {}, label), report.unchecked?.includes(key) ? chip("not checked", "hollow") : null),
+      rows.map(checkRow),
+      key === "looks" ? h("div", { class: "row" },
+        h("button", { class: "paid", onclick: guard(look) }, rows.length ? "Ask Claude to look again" : "Ask Claude to look"),
+        h("span", { class: "muted small" }, report.looks_summary || "Faces, teeth, hands, garbled text and morphing need a model to look.")) : null);
+  }) : [h("div", { class: "card" }, h("p", {}, "This video has not been tested yet."))];
+
+  view.replaceChildren(h("div", { class: "columns report" },
+    h("div", { class: "stack" },
+      h("a", { href: data.folder === "inbox" ? "#/tests" : `#/flow/${data.folder.slice(5)}/tests` }, "← back"),
+      player,
+      h("div", { class: "row" }, verdictChip(report?.verdict),
+        h("button", { onclick: guard(run) }, report ? "Test again" : "Run the free tests")),
+      problems.length ? h("div", { class: "card" }, h("h3", {}, "To look at"), problems.map((r) =>
+        h("div", { class: "row" }, chip(r.status, r.status),
+          r.times.length ? h("button", { class: "chip", onclick: () => seek(r.times[0][0]) }, `▶ ${r.times[0][0].toFixed(1)}s`) : null,
+          h("span", {}, r.title)))) : null,
+      h("div", { class: "muted small" }, ref),
+      report ? h("div", { class: "muted small" }, `${report.info.width}×${report.info.height} · ${report.info.duration.toFixed(1)}s · ${report.info.fps} fps`) : null,
+      log),
+    h("div", { class: "stack" }, groups)));
+}
+
+// --------------------------------------------------------------------------- routing
+function header() {
+  const box = document.getElementById("status");
+  box.replaceChildren(
+    chip("OpenRouter key", STATUS.keys.openrouter ? "ok" : "hollow"),
+    chip("Cartesia key", STATUS.keys.cartesia ? "ok" : "hollow"),
+    ...Object.entries(STATUS.tools).filter(([, found]) => !found).map(([name]) => chip(`${name} missing`, "fail")));
+  const banner = document.getElementById("banner");
+  banner.hidden = !(STATUS.demo || STATUS.problem);
+  banner.textContent = STATUS.problem || "DEMO: a stand-in replaces the video and voice services. Nothing is real or billed.";
+}
+
+async function route() {
+  visit += 1;
+  const [, tab = "flow", first = "", second = ""] = location.hash.split("/");
+  const current = tab === "report" ? "tests" : tab === "new" ? "flow" : tab;
+  for (const link of document.querySelectorAll("nav a")) link.classList.toggle("on", link.dataset.tab === current);
+  try {
+    if (tab === "trends") await trendsView();
+    else if (tab === "tests") await testsView();
+    else if (tab === "report") await reportView(decodeURIComponent(first));
+    else if (tab === "new") await newView(first);
+    else await flowView(first, second);
+  } catch (error) {
+    view.replaceChildren(h("div", { class: "card" }, h("h2", {}, "Something went wrong"), h("p", {}, error.message)));
+  }
+}
+
+(async () => {
+  STATUS = await api("/api/status");
+  header();
+  window.addEventListener("hashchange", route);
+  route();
+})();

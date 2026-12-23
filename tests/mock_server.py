@@ -35,6 +35,7 @@ def make_wav(seconds: float, rate: int = 44100) -> bytes:
 class State:
     def __init__(self, video_bytes: bytes):
         self.video_bytes = video_bytes
+        self.video_for = None                     # optional: seconds -> a clip of that length
         self.chat: list[str] = []
         self.chat_had_image: dict[str, bool] = {}
         self.video_payloads: list[dict] = []
@@ -92,7 +93,10 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/v1/videos/") and path.endswith("/content"):
             if not self._check_auth(OR_KEY):
                 return
-            return self._send(200, self.st.video_bytes, "video/mp4")
+            number = path.split("/")[-2].removeprefix("job")
+            asked = self.st.video_payloads[int(number) - 1].get("duration") if number.isdigit() else None
+            clip = self.st.video_for(asked) if self.st.video_for and asked else self.st.video_bytes
+            return self._send(200, clip, "video/mp4")
         if path.startswith("/api/v1/videos/"):
             if not self._check_auth(OR_KEY):
                 return
@@ -140,6 +144,12 @@ class Handler(BaseHTTPRequestHandler):
                 "video_prompt": "MOCK DIRECTED PROMPT with @Image1",
                 "frame_checks": [{"t": 2.0, "expect": "calm opening"}, {"t": 14.0, "expect": "deadpan"},
                                  {"t": 20.0, "expect": "night with snow"}, {"t": 29.0, "expect": "empty void"}],
+            }
+        elif name == "video_looks":
+            out = {
+                "findings": [{"defect": "teeth", "severity": "minor", "frame": 3,
+                              "what": "MOCK finding, not a real review: teeth blur together"}],
+                "summary": "MOCK review from the stand-in server, not a real model.",
             }
         else:
             out = {"scores": {"opening_realism": 8, "reveal_clarity": 7, "identity_consistency": 9, "framing": 8},

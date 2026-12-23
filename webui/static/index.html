@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="{{token}}">
+<title>Video studio</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="#/flow">Video studio</a>
+  <nav>
+    <a href="#/flow" data-tab="flow">Flow</a>
+    <a href="#/trends" data-tab="trends">Trends</a>
+    <a href="#/tests" data-tab="tests">Tests</a>
+  </nav>
+  <div id="status"></div>
+</header>
+<div id="banner" hidden></div>
+<main id="view"></main>
+<dialog id="confirm">
+  <h3>This step costs money</h3>
+  <p id="confirm-price"></p>
+  <p class="muted" id="confirm-note"></p>
+  <div class="row end">
+    <button id="confirm-no">Cancel</button>
+    <button id="confirm-yes" class="paid">Spend and run</button>
+  </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -6,8 +6,11 @@ Tools for making short vertical videos with Meta's Muse Video 2, and for checkin
 |---|---|---|
 | `fightflow/` | Checks an action scene's plan before you pay for a render, then measures whether the cuts in the finished clip flow | Node |
 | `vlogkit/` + `vlog.py` | Turns one photo and a cloned voice into a 30-second vlog: script, voice, render, captions, repair | Python |
+| `studio.py` + `webui/` | A web page on your computer showing each video's flow, the trend themes and the test cases | Python |
+| `trends/` + `trendscout.py` | Keeps a history of TikTok trend numbers and a list of themes worth making | Python |
+| `videotests/` + `vtest.py` | Test cases for finished AI videos, corrected by you over time | Python |
 | `fitvideo.py` | Splits big videos so they fit on GitHub, automatically on every commit, and joins them back | Python |
-| `tests/` | Runs the vlog pipeline against a local mock server, and tests `fitvideo.py`, at no cost | Python |
+| `tests/` | Tests all of the above except `fightflow/` against a local mock server, at no cost | Python |
 
 ## Setup
 
@@ -39,9 +42,78 @@ What the Python tests cover:
 - **Retouching:** tooth repair, cuts and the snow layer, on synthetic frames and a small generated video.
 
 - **Fitting on GitHub:** splitting, joining and automatic commits, in throwaway git repositories.
+- **Studio:** who may use the page, the price gate, and a whole vlog and trend clip through it.
+- **Video checks:** every free check against a clip with that defect planted in it.
+- **Trends:** pasted and imported rows, feeds and `robots.txt`, history and ranking.
 
 The Node tests cover the fight plan rules and the cut checker. They include measurements from a real render that was
 rejected for choppy cuts, which must keep failing.
+
+## The studio
+
+```
+python studio.py --demo     # try every step with no keys and no spend
+python studio.py            # your own runs, at http://127.0.0.1:8787
+```
+
+- **Flow:** each video as a row of stages (trend, script, voice, prompt, probe, render, retouch, finish, tests), with
+  its files, an editor for the script, prompt and retouch zones, and the log of the step that is running. A stage made
+  from something that has since changed is marked out of date.
+- **Trends:** the themes, what is rising in your own numbers, headlines, and a preview for a TikTok link you paste.
+- **Tests:** every video's report, with buttons that jump to the second in question.
+
+Free steps start at once. A paid step shows its price and waits for a second click. Before a render is bought again,
+the old one is copied to the run's `previous/` folder. The page listens on your computer only.
+
+| Step | Cost |
+|---|---|
+| Sample or pasted script, built-in prompt, retouch, finish without word timing, tests | free |
+| Claude script, prompt, keyframe review; Cartesia voice and word timing | cents |
+| 4-second probe | about $0.32 |
+| Render | about $0.08 a second |
+| Claude looks at a finished video | about $0.06 |
+
+## Trend themes
+
+```
+python trendscout.py collect            # headlines and hashtags from public feeds
+python trendscout.py paste rows.txt     # rows you copied from TikTok's trend pages
+python trendscout.py themes             # what to make, best first
+python vlog.py clip --theme <id>        # a one-prompt clip from a theme, then `python vlog.py video`
+python vlog.py plan --theme <id> --face your_photo.png
+```
+
+Nothing here scrapes tiktok.com: TikTok does not allow automated collection without approval, and its official
+trend data needs an approved business or research account. The numbers are the ones you paste or import. Feeds are
+read only where the site's `robots.txt` allows it. Paste on two different days to see what is rising.
+
+The 16 built-in themes were gathered on December 23, 2026, each with its sources. Trends go stale quickly: a theme's
+score halves every three weeks, and you add new ones with `trendscout.py add` or on the Trends tab.
+
+## Test cases for videos
+
+```
+python vtest.py check clip.mp4                        # free checks
+python vtest.py check clip.mp4 --looks                # plus Claude on 12 frames (paid, asks first)
+python vtest.py sweep                                 # test new videos in runs/ and inbox/, keep each as a case
+python vtest.py review clip.mp4 frozen pass "why"     # say what a check should have answered
+python vtest.py run                                   # re-run every case
+python vtest.py score                                 # how often the checks agreed with you
+python vtest.py prove                                 # each check against a planted defect
+python vtest.py samples                               # download openly licensed AI videos to try
+```
+
+| Kind | Checks |
+|---|---|
+| Technical | size, black bars, length, decoding, frozen, blank, flicker, unplanned cuts, sharpness, silence, clipping, loudness, fight-cut flow |
+| Speech and captions | script heard, pace, cut-off last word, lip sync offset, caption placement |
+| Holds viewers | motion and sound in the first second, loop, length |
+| Looks fake (paid) | hands, teeth, faces, same subject throughout, garbled text, morphing, physics |
+
+A check that did not run says "not checked", never "pass". The thresholds are starting points proven on generated
+test clips, not yet on real AI renders, so expect to correct them: each correction goes into a case in `testcases/`,
+and `vtest.py run` shows when a change to a check breaks one. Commit `testcases/` to keep them. The videos themselves
+(`runs/`, `inbox/`) and your trend history (`data/`) are ignored by git.
 
 ## Check a fight scene
 

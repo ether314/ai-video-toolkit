@@ -1,0 +1,7 @@
+{
+  "note": "Public feeds read by `python trendscout.py collect`. Each site's robots.txt is checked before every read. Add your own here.",
+  "feeds": [
+    { "name": "tubefilter", "url": "https://www.tubefilter.com/feed/", "must_mention": "tiktok" },
+    { "name": "buffer", "url": "https://buffer.com/resources/rss/", "must_mention": "tiktok" }
+  ]
+}

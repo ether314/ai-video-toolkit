@@ -107,6 +107,7 @@ def step_plan(
     aspect: str,
     badge: str,
     plan_file: Path | None = None,
+    theme: dict | None = None,
 ) -> Run:
     media.need_ffmpeg()
     if not face.is_file():
@@ -142,6 +143,7 @@ def step_plan(
             "name": name, "duration": duration, "aspect": aspect, "reveal": plan["reveal"],
             "brief": brief, "badge": badge, "sample": sample,
             "models": {"claude": st.claude_model, "muse": st.muse_model, "tts": st.cartesia_model},
+            **({"theme": theme} if theme else {}),
         },
     )
     show_plan(plan, duration, notes)
@@ -157,6 +159,31 @@ def show_plan(plan: dict, duration: int, notes: list[str]) -> None:
     say(f"\n  {words} words (budget {budget}).")
     for note in notes:
         say(f"  note: {note}")
+
+
+def step_clip(st: Settings, *, theme: dict, prompt: str, duration: int, aspect: str = "9:16",
+              face: Path | None = None) -> Run:
+    """A clip run: one prompt and one render, with no script or separate voice."""
+    if not 4 <= duration <= 30:
+        raise ConfigError("--duration must be between 4 and 30 seconds (Muse Video 2's range).")
+    if face and not face.is_file():
+        raise ConfigError(f"Reference image not found: {face}")
+    run = Run.create(f"clip-{theme['id']}")
+    if face:
+        media.need_ffmpeg()
+        media.prepare_face(face, run.p("face.jpg"))
+    run.p("video_prompt.txt").write_text(prompt, encoding="utf-8")
+    run.write_json("run.json", {
+        "kind": "clip", "name": theme["name"], "duration": duration, "aspect": aspect, "theme": theme,
+        "idea": theme.get("description") or theme["name"], "models": {"muse": st.muse_model},
+    })
+    say(f"Clip run: {run.dir}\nEdit video_prompt.txt, then run `python vlog.py video`.")
+    return run
+
+
+def _need_script(run: Run) -> None:
+    if run.p("run.json").is_file() and run.read_json("run.json").get("kind") == "clip":
+        raise ConfigError(f"{run.dir.name} is a clip run: it has a prompt and a render, no script or voice.")
 
 
 # --------------------------------------------------------------------------- 2. voice
@@ -178,6 +205,7 @@ def _line_clip(st: Settings, run: Run, voice_id: str, line: dict) -> Path:
 
 def step_voice(st: Settings, run: Run, *, use_claude: bool = True) -> dict:
     """Render each line in Joe's voice, measure real timings, trim the script if it overruns."""
+    _need_script(run)
     media.need_ffmpeg()
     meta, plan = run.read_json("run.json"), run.read_json("plan.json")
     duration = meta["duration"]
@@ -223,6 +251,7 @@ def step_voice(st: Settings, run: Run, *, use_claude: bool = True) -> dict:
 
 # --------------------------------------------------------------------------- 3. direct
 def step_direct(st: Settings, run: Run, *, use_claude: bool = True, audio_ref: bool = True) -> str:
+    _need_script(run)
     meta, plan = run.read_json("run.json"), run.read_json("plan.json")
     spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
     baseline = pb.fallback_video_prompt(
@@ -279,7 +308,8 @@ def _generate(
         mode = job.get("voice_reference", "unknown")
         say(f"Picking up job {job['id']}, which was already submitted. Nothing new is bought.")
     else:
-        face_url = claude.data_url(run.need("face.jpg", "plan"))
+        clip = run.p("run.json").is_file() and run.read_json("run.json").get("kind") == "clip"
+        face_url = None if clip and not run.p("face.jpg").is_file() else claude.data_url(run.need("face.jpg", "plan"))
         audio_ref, mode = (None, "none")
         if audio_source or audio_url:
             audio_ref, mode = _audio_ref(run, audio_url, audio_source)
@@ -331,6 +361,7 @@ Nothing was spent on a video. (--allow-native-voice generates with Muse's own vo
 
 def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> None:
     """A 4-second, ~$0.32 test: does Muse accept the face + voice references, and does it lip-sync?"""
+    _need_script(run)
     meta, plan = run.read_json("run.json"), run.read_json("plan.json")
     spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
     probe_audio = media.trim_pad_audio(run.need("voice.wav", "voice"), run.p("probe_audio.wav"), 4)
@@ -367,6 +398,12 @@ def step_video(
     price = muse.price_per_second(st)
     if not run.p("video.job.json").is_file():       # a job already submitted costs nothing more to collect
         confirm(yes, f"Full render: {duration}s at ${price:.2f}/s = about ${duration * price:.2f}.")
+    if meta.get("kind") == "clip":
+        _generate(
+            st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=None, audio_url=None,
+            out_name="clip.mp4", label="video",
+        )
+        return
     try:
         _generate(
             st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=run.need("voice.mp3", "voice"),
@@ -522,6 +559,7 @@ def step_finish(
     asked for: it swaps in takes nobody has listened to, and a voice that takes its pacing from its
     source recordings (a Cartesia Professional Voice Clone) hardly follows the speed it is asked for.
     """
+    _need_script(run)
     media.need_ffmpeg()
     meta, plan = run.read_json("run.json"), run.read_json("plan.json")
     spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
@@ -669,6 +707,7 @@ def step_retouch(st: Settings, run: Run, *, config: str = "retouch.json", source
 
 # --------------------------------------------------------------------------- 6. critique
 def step_critique(st: Settings, run: Run) -> dict:
+    _need_script(run)
     video = run.need("muse_raw.mp4", "video")
     checks = run.read_json(run.need("frame_checks.json", "direct").name)
     frames = media.extract_frames(video, [c["t"] for c in checks], run.p("frames"))

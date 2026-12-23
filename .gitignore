@@ -4,3 +4,8 @@
 __pycache__/
 *.pyc
 .venv/
+
+# Your videos, face photos, voice and trend history
+runs/
+inbox/
+data/

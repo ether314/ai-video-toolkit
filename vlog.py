@@ -12,6 +12,9 @@
   python vlog.py finish --source muse_edit.mp4   the same, from the retouched copy (files get an _edit tag)
   python vlog.py critique                    Claude reviews keyframes and revises the prompt
   python vlog.py run --face face.png         everything above in order
+  python vlog.py clip --theme <id>           start a no-script clip from a trend theme, then `video`
+
+`plan` and `run` also take --theme <id> to write the episode around a trend (see trendscout.py).
 """
 from __future__ import annotations
 
@@ -19,6 +22,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from trends import brief as trend_brief
+from trends.store import Store
 from vlogkit import cartesia, muse, pipeline as pl, playbook as pb
 from vlogkit.config import ConfigError, Settings
 from vlogkit.http import ApiError
@@ -41,6 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--duration", type=int, default=30, help="seconds, 4-30")
         p.add_argument("--aspect", default="9:16", choices=["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"])
         p.add_argument("--badge", default="AI-GENERATED", help="burned-in label; '' to disable")
+        p.add_argument("--theme", help="id of a trend theme to write around (`python trendscout.py themes`)")
 
     def add_finish(p):
         p.add_argument("--captions", choices=["full", "punch", "none"], default="full",
@@ -95,6 +101,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_run(p)
     sub.add_parser("estimate", help="cost summary").add_argument("--duration", type=int, default=30)
 
+    p = sub.add_parser("clip", help="start a no-script clip from a trend theme")
+    p.add_argument("--theme", required=True, help="theme id (`python trendscout.py themes`)")
+    p.add_argument("--duration", type=int, help="seconds, 4-30 (default: the theme's usual length)")
+    p.add_argument("--aspect", default="9:16", choices=["9:16", "16:9", "1:1", "4:3", "3:4", "21:9"])
+    p.add_argument("--face", type=Path, help="optional reference picture of the subject")
+
     p = sub.add_parser("run", help="plan, voice, direct, [probe], video, finish, [critique]")
     add_make(p)
     add_finish(p)
@@ -124,10 +136,20 @@ def main(argv: list[str] | None = None) -> int:
             fit=not args.no_fit, bed=not args.dry_voice, revoice=args.revoice, source=args.source, tag=tag,
         )
 
+    def theme():
+        try:
+            return Store().theme(args.theme)
+        except KeyError as err:
+            raise ConfigError(err.args[0]) from None
+
     def plan():
+        chosen = theme() if args.theme else None
+        brief = args.brief
+        if chosen and brief == pb.DEFAULT_BRIEF:
+            brief = trend_brief.vlog_brief(chosen)
         return pl.step_plan(
-            st, face=args.face, sample=args.sample, brief=args.brief, reveal=args.reveal, name=args.name,
-            duration=args.duration, aspect=args.aspect, badge=args.badge, plan_file=args.plan_file,
+            st, face=args.face, sample=args.sample, brief=brief, reveal=args.reveal, name=args.name,
+            duration=args.duration, aspect=args.aspect, badge=args.badge, plan_file=args.plan_file, theme=chosen,
         )
     try:
         if args.cmd == "voices":
@@ -145,6 +167,11 @@ def main(argv: list[str] | None = None) -> int:
                   f"4s probe = ${4 * price:.2f}. Claude and Cartesia calls are cents.")
         elif args.cmd == "plan":
             plan()
+        elif args.cmd == "clip":
+            chosen = theme()
+            seconds = args.duration or trend_brief.seconds_for(chosen)
+            pl.step_clip(st, theme=chosen, prompt=trend_brief.clip_prompt(chosen, seconds=seconds),
+                         duration=seconds, aspect=args.aspect, face=args.face)
         elif args.cmd == "voice":
             pl.step_voice(st, pl.Run.open(args.run), use_claude=not args.no_claude)
         elif args.cmd == "direct":

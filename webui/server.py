@@ -1,0 +1,460 @@
+"""The page's server. It listens on this computer only.
+
+Three things keep other web pages from using it: requests must name this server in `Host` (so a
+domain pointed at 127.0.0.1 is refused), anything that changes something needs the token that only
+this server's own page is given, and no response allows another origin to read it.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import re
+import secrets
+import shutil
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from trends import brief, sources
+from trends.store import Store
+from videotests import cases, checks, measure
+from vlogkit import playbook as pb
+from vlogkit.config import Settings
+
+from . import actions, flow, uploads
+from .jobs import Busy, Jobs
+
+STATIC = Path(__file__).with_name("static")
+PAGES = {"app.js": "text/javascript; charset=utf-8", "style.css": "text/css; charset=utf-8"}
+MAX_JSON = 2_000_000
+PAGE_POLICY = ("default-src 'self'; img-src 'self' data:; media-src 'self'; frame-src https://www.tiktok.com; "
+               "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+class App:
+    def __init__(self, *, demo: bool = False):
+        self.demo = demo
+        self.token = secrets.token_urlsafe(24)
+        self.jobs = Jobs()
+        self.quotes = actions.Quotes()
+        self.files_lock = threading.RLock()      # reports, cases, themes and snapshots are written by one at a time
+
+    # ----------------------------------------------------------------- reading
+    def status(self, _query) -> dict:
+        problem, keys = "", {"openrouter": False, "cartesia": False}
+        try:
+            st = Settings.from_env()
+            keys = {"openrouter": bool(st.openrouter_key), "cartesia": bool(st.cartesia_key)}
+        except SystemExit as err:
+            problem = str(err).strip()
+        return {
+            "demo": self.demo, "keys": keys, "problem": problem,
+            "tools": {name: bool(shutil.which(name)) for name in ("ffmpeg", "ffprobe", "node")},
+            "reveals": {k: v.get("summary", "") for k, v in pb.REVEALS.items()}, "default_reveal": pb.DEFAULT_REVEAL,
+            "aspects": actions.ASPECTS, "runs_dir": cases.relative(flow.runs_dir()),
+        }
+
+    def runs(self, _query) -> dict:
+        running = {j["key"] for j in self.jobs.running()}
+        return {"runs": [dict(r, running=r["id"] in running) for r in flow.list_runs()], "faces": uploads.faces(),
+                "new_jobs": [j["id"] for j in self.jobs.for_key("new") if j["state"] == "running"]}
+
+    def run(self, query) -> dict:
+        jobs = self.jobs.for_key(query["id"])
+        with self.files_lock:
+            described = flow.describe(query["id"], jobs)
+        described["jobs"] = [{k: j[k] for k in ("id", "step", "state", "exit")} for j in jobs]
+        return described
+
+    def text(self, query) -> dict:
+        return {"text": flow.editable_text(query["id"], query["name"])}
+
+    def job(self, query) -> dict:
+        return self.jobs.view(query["id"])
+
+    def trends(self, _query) -> dict:
+        store = Store()
+        with self.files_lock:
+            themes = store.themes(include_ignored=True)
+            for item in themes:
+                item["vlog_brief"] = brief.vlog_brief(item)
+                item["clip_prompt"] = brief.clip_prompt(item)
+                item["seconds"] = brief.seconds_for(item)
+            return {"themes": themes, "momentum": store.momentum()[:60], "headlines": store.headlines(40)}
+
+    def tests(self, _query) -> dict:
+        with self.files_lock:
+            videos = []
+            for path in cases.videos_to_test(flow.runs_dir()):
+                ref = uploads.video_ref(path)
+                if not ref:
+                    continue
+                report = cases.load_report(path)
+                videos.append({
+                    "video": ref, "verdict": report and report["verdict"],
+                    "unchecked": report.get("unchecked", []) if report else [],
+                    "problems": [r["title"] for r in report["results"] if r["status"] in ("warn", "fail")]
+                    if report else [],
+                })
+            kept = cases.load_cases()
+            return {
+                "videos": videos, "score": cases.score(kept),
+                "cases": [{"id": c["id"], "video": c["video"], "added": c.get("added", ""),
+                           "reviews": c.get("reviews", {})} for c in kept],
+            }
+
+    def report(self, query) -> dict:
+        ref = query["video"]
+        path = uploads.video_path(ref)
+        with self.files_lock:
+            report = cases.load_report(path)
+            case = cases.case_for(report["sha256"]) if report else None
+        folder = "runs/" + ref.split("/")[1] if ref.startswith("runs/") else "inbox"
+        return {"video": ref, "url": f"/files/{ref}", "folder": folder, "report": report, "case": case,
+                "categories": checks.CATEGORIES,
+                "jobs": [{k: j[k] for k in ("id", "step", "state")} for j in self.jobs.for_key(ref)]}
+
+    # ----------------------------------------------------------------- jobs
+    def quote(self, body) -> dict:
+        job = actions.build(body.get("step", ""), body.get("run"), body.get("video"), body.get("options") or {})
+        answer = {"paid": job["paid"], "price": job["price"], "usd": job["usd"],
+                  "missing_keys": actions.missing_keys(job), "demo": self.demo}
+        if job["paid"] and not answer["missing_keys"]:
+            answer["quote_id"] = self.quotes.make(job)
+        return answer
+
+    def start(self, body) -> dict:
+        step = body.get("step", "")
+        job = actions.build(step, body.get("run"), body.get("video"), body.get("options") or {})
+        missing = actions.missing_keys(job)
+        if missing:
+            raise ValueError(f"no {' or '.join(missing)} key: add it to .env and restart studio")
+        if job["paid"]:
+            self.quotes.take(body.get("quote_id"), job)
+        key = job["key"]
+        if any(j["state"] == "running" for j in self.jobs.for_key(key)):
+            raise Busy("something is already running for this video; wait for it to finish")
+        on_done, log_dir = None, cases.ROOT / "data" / "logs"
+        if step in actions.RUN_STEPS:
+            actions.keep_previous(job, key)
+            folder = flow.run_path(key)
+            log_dir = folder / "logs"
+            before = self._stamps(folder)
+            on_done = lambda done: self._test_new(done, folder, before)      # noqa: E731
+        elif step in actions.NEW_RUN:
+            on_done = self._find_new_run
+        return self.jobs.start(key=key, step=step, script=job["script"], args=job["args"], log_dir=log_dir,
+                               ok_codes=job["ok_codes"], on_done=on_done)
+
+    @staticmethod
+    def _stamps(folder: Path) -> dict:
+        return {p.name: p.stat().st_mtime_ns for p in folder.glob("*.mp4") if flow.VIDEOS.fullmatch(p.name)}
+
+    def _test_new(self, job: dict, folder: Path, before: dict) -> None:
+        """After a step, run the free tests on each video it made and keep it as a case."""
+        for name, stamp in sorted(self._stamps(folder).items()):
+            if before.get(name) == stamp:
+                continue
+            self.jobs.note(job, f"Testing {name}...")
+            with self.files_lock:
+                report = cases.run_tests(folder / name)
+                cases.save_case(report)
+            found = [r["title"] for r in report["results"] if r["status"] in ("warn", "fail")]
+            self.jobs.note(job, f"  {report['verdict'].upper()}" + (f": {'; '.join(found)}" if found else ""))
+
+    def _find_new_run(self, job: dict) -> None:
+        for line in reversed(self.jobs.view(job["id"])["lines"]):
+            match = re.match(r"(?:Run folder|Clip run):\s*(.+?)\s*$", line)
+            if match:
+                job["result"]["run"] = Path(match.group(1)).name
+                return
+
+    # ----------------------------------------------------------------- changes
+    def save(self, body) -> dict:
+        run_id, name, text = body.get("run", ""), body.get("name", ""), body.get("text", "")
+        if name not in flow.TEXT_EDITABLE:
+            raise ValueError("that file cannot be edited here")
+        folder = flow.run_path(run_id)
+        if any(j["state"] == "running" for j in self.jobs.for_key(run_id)):
+            raise Busy("wait for the running step to finish before editing")
+        if not isinstance(text, str) or not text.strip() or len(text) > 200_000:
+            raise ValueError("the text is empty or too large")
+        notes: list[str] = []
+        if name.endswith(".json"):
+            try:
+                data = json.loads(text)
+            except ValueError as err:
+                raise ValueError(f"not valid JSON: {err}") from None
+            if not isinstance(data, dict):
+                raise ValueError("it must be a JSON object")
+            if name == "plan.json":
+                try:
+                    data, notes = pb.validate_plan(data)
+                except (ValueError, KeyError, TypeError, AttributeError) as err:
+                    raise ValueError(f"the script is not usable: {err}") from None
+            text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        path = folder / name
+        if path.is_file():
+            if path.read_text(encoding="utf-8", errors="replace") == text:
+                return {"saved": False, "notes": ["nothing changed"]}
+            (folder / "previous").mkdir(exist_ok=True)
+            shutil.copy2(path, folder / "previous" / f"{secrets.token_hex(3)}-{name}")
+        path.write_text(text, encoding="utf-8")
+        return {"saved": True, "notes": notes}
+
+    def trends_paste(self, body) -> dict:
+        signals = sources.parse_paste(str(body.get("text", "")), region=str(body.get("region", ""))[:10],
+                                      window=str(body.get("window", ""))[:10], source_url=str(body.get("url", ""))[:500])
+        if not signals:
+            raise ValueError("no hashtags found: copy rows that contain #names")
+        with self.files_lock:
+            Store().add(signals, "paste")
+        return {"added": len(signals)}
+
+    def trends_import(self, body) -> dict:
+        signals = sources.parse_file(str(body.get("text", "")), name=str(body.get("name", "import.csv"))[:100])
+        with self.files_lock:
+            Store().add(signals, "file")
+        return {"added": len(signals)}
+
+    def trends_collect(self, _body) -> dict:
+        if self.demo:
+            raise ValueError("the demo does not go online; run studio without --demo to read the feeds")
+        signals, problems = sources.collect_feeds()
+        with self.files_lock:
+            Store().add(signals, "feeds")
+        headlines = sum(s.kind == "headline" for s in signals)
+        return {"headlines": headlines, "hashtags": len(signals) - headlines, "problems": problems}
+
+    def trends_theme(self, body) -> dict:
+        url = str(body.get("url", "")).strip()
+        with self.files_lock:
+            return Store().save_theme({
+                "name": body.get("name", ""), "description": body.get("description", ""), "hook": body.get("hook", ""),
+                "typical_seconds": body.get("seconds") or 0,
+                "hashtags": str(body.get("hashtags", "")).replace(",", " ").split(),
+                "sources": [{"url": url, "date": ""}] if url else [],
+            })
+
+    def trends_status(self, body) -> dict:
+        with self.files_lock:
+            try:
+                return Store().set_status(str(body.get("id", "")), str(body.get("status", "")))
+            except KeyError as err:
+                raise ValueError(err.args[0]) from None
+
+    def tests_run(self, body) -> dict:
+        path = uploads.video_path(body.get("video", ""))
+        with self.files_lock:
+            report = cases.run_tests(path)
+            cases.save_case(report)
+        return {"verdict": report["verdict"]}
+
+    def tests_review(self, body) -> dict:
+        path = uploads.video_path(body.get("video", ""))
+        with self.files_lock:
+            report = cases.load_report(path) or cases.run_tests(path)
+            case = cases.review(report, str(body.get("check", "")), str(body.get("should_be", "")),
+                                str(body.get("note", "")))
+        return {"case": case["id"]}
+
+    def tests_rerun(self, _body) -> dict:
+        with self.files_lock:
+            return {"outcomes": [cases.rerun_case(case) for case in cases.load_cases()]}
+
+    def tests_sweep(self, _body) -> dict:
+        skipped: list[str] = []
+        with self.files_lock:
+            added = cases.sweep(flow.runs_dir(), say=skipped.append)
+        return {"added": len(added), "log": skipped}
+
+
+GET = {"/api/status": App.status, "/api/runs": App.runs, "/api/run": App.run, "/api/text": App.text,
+       "/api/job": App.job, "/api/trends": App.trends, "/api/tests": App.tests, "/api/report": App.report}
+POST = {"/api/quote": App.quote, "/api/start": App.start, "/api/save": App.save,
+        "/api/trends/paste": App.trends_paste, "/api/trends/import": App.trends_import,
+        "/api/trends/collect": App.trends_collect, "/api/trends/theme": App.trends_theme,
+        "/api/trends/status": App.trends_status, "/api/tests/run": App.tests_run,
+        "/api/tests/review": App.tests_review, "/api/tests/rerun": App.tests_rerun,
+        "/api/tests/sweep": App.tests_sweep}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "studio"
+    sys_version = ""
+    timeout = 120
+
+    def log_message(self, *args):
+        pass
+
+    @property
+    def app(self) -> App:
+        return self.server.app
+
+    def _send(self, code: int, body: bytes, ctype: str, headers: dict | None = None) -> None:
+        self.send_response(code)
+        for name, value in {
+            "Content-Type": ctype, "Content-Length": str(len(body)), "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
+            "Referrer-Policy": "no-referrer", **(headers or {}),
+        }.items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, code: int, obj) -> None:
+        self._send(code, json.dumps(obj).encode("utf-8"), "application/json")
+
+    def _refuse(self, code: int, message: str) -> None:
+        self.close_connection = True          # a body we did not read must not become the next request
+        self._json(code, {"error": message})
+
+    def _ours(self) -> bool:
+        port = self.server.server_address[1]
+        return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _answer(self, work) -> None:
+        try:
+            self._json(200, work())
+        except PermissionError as err:
+            self._refuse(402, str(err))
+        except Busy as err:
+            self._refuse(409, str(err))
+        except FileNotFoundError as err:
+            self._refuse(404, f"not found: {Path(str(err.filename or err)).name}")
+        except KeyError as err:
+            self._refuse(400, f"missing or unknown: {err.args[0] if err.args else ''}")
+        except (ValueError, sources.SourceError, measure.MeasureError) as err:
+            self._refuse(400, str(err))
+        except SystemExit as err:             # the toolkit reports setup problems this way
+            self._refuse(400, str(err).strip())
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as err:              # noqa: BLE001 - the page must get an answer, not a hang
+            self._refuse(500, f"{type(err).__name__}: {str(err)[:300]}")
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self._ours():
+            return self._refuse(403, "wrong host")
+        url = urlsplit(self.path)
+        path = url.path
+        if path == "/":
+            page = (STATIC / "index.html").read_text(encoding="utf-8").replace("{{token}}", self.app.token)
+            return self._send(200, page.encode("utf-8"), "text/html; charset=utf-8",
+                              {"Content-Security-Policy": PAGE_POLICY})
+        if path.startswith("/static/") and path[8:] in PAGES:
+            return self._send(200, (STATIC / path[8:]).read_bytes(), PAGES[path[8:]])
+        if path.startswith("/files/"):
+            return self._file(unquote(path[7:]))
+        if path in GET:
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            return self._answer(lambda: GET[path](self.app, query))
+        self._refuse(404, "no such page")
+
+    def do_POST(self):
+        if not self._ours():
+            return self._refuse(403, "wrong host")
+        origin = self.headers.get("Origin")
+        if origin and origin != f"http://{self.headers.get('Host')}":
+            return self._refuse(403, "wrong origin")
+        if not hmac.compare_digest(self.headers.get("X-Studio-Token", "").encode(), self.app.token.encode()):
+            return self._refuse(403, "reload the page")
+        url = urlsplit(self.path)
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self._refuse(411, "length required")
+        if length < 0:
+            return self._refuse(400, "bad length")
+        if url.path == "/api/upload":
+            return self._upload(parse_qs(url.query), length)
+        if url.path not in POST:
+            return self._refuse(404, "no such action")
+        if length > MAX_JSON:
+            return self._refuse(413, "too large")
+        raw = self.rfile.read(length)
+
+        def work():
+            body = json.loads(raw or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("expected a JSON object")
+            return POST[url.path](self.app, body)
+
+        self._answer(work)
+
+    def _upload(self, query: dict, length: int) -> None:
+        kind, name = query.get("kind", [""])[0], query.get("name", ["upload"])[0]
+        limit = {"face": uploads.MAX_FACE, "video": uploads.MAX_VIDEO}.get(kind)
+        if not limit:
+            return self._refuse(400, "upload a face or a video")
+        if length > limit:
+            return self._refuse(413, f"the file is over {limit // 1_000_000} MB")
+
+        def work():
+            if kind == "face":
+                return {"face": uploads.save_face(self.rfile.read(length), name)}
+            return {"video": "inbox/" + uploads.save_video(self.rfile, length, name)}
+
+        self._answer(work)
+
+    def _file(self, ref: str) -> None:
+        """Videos, audio and text from a run folder or the inbox, with byte ranges so a player can seek."""
+        parts = ref.split("/")
+        try:
+            if len(parts) == 3 and parts[0] == "runs":
+                path = uploads.inside(flow.run_path(parts[1]), parts[2])
+            elif len(parts) == 2 and parts[0] == "inbox":
+                path = uploads.inside(cases.inbox_dir(), parts[1])
+            else:
+                raise ValueError("not a file reference")
+        except (ValueError, OSError):
+            return self._refuse(404, "no such file")
+        size = path.stat().st_size
+        start, end, code = 0, size - 1, 200
+        headers = {"Accept-Ranges": "bytes", "Content-Security-Policy": "default-src 'none'"}
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if match and (match.group(1) or match.group(2)):
+            if match.group(1):
+                start = int(match.group(1))
+                end = min(int(match.group(2)), size - 1) if match.group(2) else size - 1
+            else:
+                start = max(size - int(match.group(2)), 0)
+            if start > end or start >= size:
+                return self._send(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+            code = 206
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        self.send_response(code)
+        for name, value in {
+            "Content-Type": uploads.SERVED[path.suffix.lower()], "Content-Length": str(max(end - start + 1, 0)),
+            "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+            "Cross-Origin-Resource-Policy": "same-origin", **headers,
+        }.items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        try:
+            with open(path, "rb") as handle:
+                handle.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    block = handle.read(min(left, 1 << 18))
+                    if not block:
+                        break
+                    self.wfile.write(block)
+                    left -= len(block)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True      # the player moved on
+
+
+def serve(app: App, port: int = 8787) -> ThreadingHTTPServer:
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.app = app
+    server.daemon_threads = True
+    return server
