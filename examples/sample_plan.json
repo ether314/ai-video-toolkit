@@ -1,0 +1,136 @@
+{
+  "title": "Spot the Fake",
+  "logline": "A golden-hour rooftop selfie dares you to find the one fake thing in it, then admits it is the speaker, who proves it by switching off the sun, making it snow and deleting the set.",
+  "reveal": "director",
+  "cast_lock": "the person in @Image1: match face, hairstyle, skin tone, facial hair, glasses and clothing exactly as in the reference, identical in every second",
+  "setting": "a city rooftop in late summer, about twenty minutes before sunset. The low sun sits at frame-right just behind the speaker's shoulder, so their hair is rim-lit and one cheek is warm orange while the rest of the face is in soft open shade. Behind them: a waist-high brick parapet, a clothesline with a white bedsheet and two dish towels, a string of unlit café bulbs along the parapet, one gray city pigeon standing on the parapet at frame-left, a small water tower and a soft apartment skyline. A light, gusty breeze",
+  "lines": [
+    {
+      "id": 1,
+      "beat": "hook",
+      "emotion": "happy",
+      "speed": 1.0,
+      "pause_after": 0.3,
+      "text": "[inhale] Okay, one thing in this video is fake. Spot it.",
+      "visual": "Frame one is already moving: the phone is settling at arm's length and steadies within half a second, while the speaker's eyes lift from their own image on the screen to the lens. A quick breath in through the nose, a small conspiratorial smile, and they start talking at once. Eyebrows flick up on 'fake'; a tiny nod on 'Spot it.'"
+    },
+    {
+      "id": 2,
+      "beat": "realism",
+      "emotion": "curious",
+      "speed": 1.0,
+      "pause_after": 0.3,
+      "text": "The sunset? The laundry?",
+      "visual": "On 'sunset' they tip their head toward the low sun at frame-right, and its flare washes the lens for a moment while the exposure dips and recovers. On 'laundry' they glance back over their shoulder as a gust fills the bedsheet on the line; the same gust moves their collar and hair. Eyes return to the lens."
+    },
+    {
+      "id": 3,
+      "beat": "realism",
+      "emotion": "happy",
+      "speed": 1.0,
+      "pause_after": 0.45,
+      "text": "That pigeon? [laughter] He's a little suspicious.",
+      "visual": "They look across at the pigeon on the parapet at frame-left. It cocks its head and stares straight into the camera. The speaker laughs once, shoulders bouncing, then turns back to the lens with narrowed eyes and a crooked smile on 'suspicious'."
+    },
+    {
+      "id": 4,
+      "beat": "turn",
+      "emotion": "curious",
+      "speed": 1.0,
+      "pause_after": 0.7,
+      "text": "Give up?",
+      "visual": "Eyebrows up, chin dipped, a patient half-smile held on the lens. One natural blink. Behind them everything carries on as normal."
+    },
+    {
+      "id": 5,
+      "beat": "turn",
+      "emotion": "calm",
+      "speed": 0.8,
+      "pause_after": 0.7,
+      "text": "[exhale] It's me.",
+      "visual": "The smile drains to a calm deadpan. A slow breath out through the nose, then they say it quietly without blinking. As they say it the breeze dies: the sheet hangs limp, the hair settles, the street noise thins out. They hold eye contact."
+    },
+    {
+      "id": 6,
+      "beat": "command",
+      "emotion": "confident",
+      "speed": 1.0,
+      "pause_after": 0.4,
+      "text": "Watch this.",
+      "visual": "A small lean toward the lens and one raised eyebrow. The world is still completely normal and photographic."
+    },
+    {
+      "id": 7,
+      "beat": "command",
+      "emotion": "confident",
+      "speed": 0.9,
+      "pause_after": 1.3,
+      "text": "Lights out.",
+      "visual": "Exactly on 'out' the sun switches off like a lamp. Within half a second it is full night: deep navy sky, lit windows across the skyline, the string of bulbs along the parapet now glowing warm. The camera reacts like a phone at night: the exposure jumps, fine low-light grain appears and detail softens slightly. The speaker, in the same position and framing, is lit by the warm bulbs from frame-left and the cool glow of the phone screen. They glance up at the dark sky and back with a small satisfied smirk."
+    },
+    {
+      "id": 8,
+      "beat": "command",
+      "emotion": "happy",
+      "speed": 1.0,
+      "pause_after": 1.0,
+      "text": "Let it snow. [shiver]",
+      "visual": "On 'snow' thick, slow snowflakes begin to fall through the bulb light. They land and stay in the speaker's hair and on their shoulders, and their breath shows as vapor. They look up, blink as a flake lands on their lashes, let out a shivery 'brr' that fogs in the air, and grin in disbelief back at the lens."
+    },
+    {
+      "id": 9,
+      "beat": "command",
+      "emotion": "calm",
+      "speed": 0.9,
+      "pause_after": 0.9,
+      "text": "And... cut.",
+      "visual": "They close their eyes on 'And'. Exactly on 'cut' the whole set is deleted in a single frame: roof, bulbs, skyline, sky and falling snow are gone, replaced by an endless seamless pale-gray void with flat, shadowless light. Only the speaker remains, in the same framing, a few snowflakes still melting in their hair. They open their eyes. Every background sound has stopped."
+    },
+    {
+      "id": 10,
+      "beat": "origin",
+      "emotion": "calm",
+      "speed": 1.0,
+      "pause_after": 0.5,
+      "text": "No roof, no camera. Just one photo and an AI voice.",
+      "visual": "In the empty void they speak plainly to the lens: a tiny shake of the head on each 'no', raised eyebrows on 'one photo'. The last snowflakes in their hair melt away. No background, no horizon, no shadows."
+    },
+    {
+      "id": 11,
+      "beat": "punch",
+      "emotion": "confident",
+      "speed": 0.95,
+      "pause_after": 0.0,
+      "text": "[hm] Looks real? Look again.",
+      "visual": "A low, amused 'hmm' with a slow one-sided smile, then one raised eyebrow on 'Looks real?'. Exactly on 'again' the rooftop is back in a single frame, exactly as it was in the first second: golden hour, the low sun at frame-right, the sheet lifting on the line, the pigeon on the parapet. The speaker holds a small conspiratorial smile on the lens for a beat, then their eyes drop to their own image on the screen, which is exactly where the video began, so the last frame matches the first."
+    }
+  ],
+  "captions": [
+    {
+      "text": "IT'S ME.",
+      "line_id": 5,
+      "hold_s": 1.4
+    },
+    {
+      "text": "LIGHTS OUT",
+      "line_id": 7,
+      "hold_s": 1.6
+    },
+    {
+      "text": "LET IT SNOW",
+      "line_id": 8,
+      "hold_s": 1.6
+    },
+    {
+      "text": "CUT.",
+      "line_id": 9,
+      "hold_s": 1.4
+    },
+    {
+      "text": "LOOKS REAL?\nLOOK AGAIN.",
+      "line_id": 11,
+      "hold_s": 2.6
+    }
+  ],
+  "sfx": "Recorded on the phone's own microphone. Rooftop at golden hour: a gusty breeze that buffets the mic softly, the bedsheet and towels flapping, distant traffic, a far-off siren, the pigeon's claws ticking on brick. On 'It's me' the breeze and the street thin to a hush. On 'Lights out' a soft electrical click, then the faint hum of the bulbs and a quieter night-time city. On 'Let it snow' the sound closes in the way snow deadens a street, and the speaker's breathing is audible. On 'cut' every ambient sound stops at once: dead silence, then only the close, dry voice with no room tone at all. On 'again' the golden-hour rooftop sound is back at once: breeze, flapping sheet, distant traffic."
+}

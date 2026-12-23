@@ -1,0 +1,92 @@
+{
+  "title": "Zeus vs. Poseidon, v1: the prompt whose render was rejected",
+  "note": "The 15-second prompt sent to Muse on 2026-12-22, written out as a plan so the linter can be tested against it. The wording is the original's. Two things the original left unsaid had to be filled in: where Poseidon is when shots 4 and 5 start (taken from the original's own setting line and its 'bursts up on a wave'), and the framing of shot 5. This plan must keep failing.",
+  "seconds": 15,
+  "style": "Every shot is hand-drawn 2D Japanese action anime, like a high-budget TV fight scene: crisp black ink outlines, flat cel shading with hard-edged shadows, painted backgrounds. Flat 2D only, never 3D, CGI or photoreal. Fight animation throughout: speed lines, smear frames, flying spray, camera shake, and one single-frame black-and-white impact flash on each big hit. No strobing and no blood.",
+  "fighters": {
+    "zeus": {
+      "name": "Zeus",
+      "look": "king of the Greek gods, a towering, muscular old man with long white hair and beard, a white robe over one shoulder, gold bracers and eyes glowing gold",
+      "prop": "a jagged bolt of white-gold lightning",
+      "color": "bright gold"
+    },
+    "poseidon": {
+      "name": "Poseidon",
+      "look": "Greek god of the sea, a broad, barrel-chested man in his prime with wet black hair to his shoulders and a short black beard, in sea-green scale armor over one shoulder, a dark teal wrap at the waist and a bronze circlet, eyes glowing teal",
+      "prop": "a tall bronze trident",
+      "color": "deep teal"
+    }
+  },
+  "arena": {
+    "look": "Night, a thunderstorm over a raging black sea. One jagged rock spire with broken marble columns rises from the waves.",
+    "zones": ["sky", "spire", "sea"],
+    "axis": "Zeus floats high in the storm clouds at the top of the frame; Poseidon stands on the spire at the bottom. Keep both fighters and every clash clear of the bottom fifth of the frame."
+  },
+  "sound": "Wind, crashing waves and rolling thunder throughout. A sharp crack on every bolt, a metallic clang when the trident blocks, a hiss of steam when lightning meets water, a deep boom and a split second of silence on each impact flash. Fast taiko drums and distorted electric guitar start on the first frame, build to the clash and cut out on the white frames. Zeus speaks only his one quoted line. Poseidon never speaks; he only laughs.",
+  "shots": [
+    {
+      "seconds": 3,
+      "frame": "wide",
+      "camera": "A wide low-angle shot from the spire.",
+      "where": { "zeus": "sky", "poseidon": "spire" },
+      "beats": [
+        { "type": "flash", "kind": "white", "text": "A two-frame white lightning flash clears to the scene." },
+        { "type": "establish", "text": "Poseidon stands small in the foreground with his back to us, trident planted beside him, waves crashing below." },
+        { "type": "windup", "who": "zeus", "text": "High above, Zeus raises his bolt." },
+        { "type": "line", "who": "zeus", "say": "Kneel, brother." },
+        { "type": "attack", "id": "bolt", "who": "zeus", "at": "poseidon", "range": "ranged", "dir": "down", "text": "He hurls the bolt straight down at Poseidon." }
+      ]
+    },
+    {
+      "seconds": 3,
+      "frame": "close",
+      "camera": "Close-up of Poseidon from the front.",
+      "where": { "zeus": "sky", "poseidon": "spire" },
+      "beats": [
+        { "type": "impact", "of": "bolt", "how": "block", "text": "He whips the trident up and the bolt slams into its prongs." },
+        { "type": "flash" },
+        { "type": "react", "who": "poseidon", "text": "Lightning crawls down the trident and hisses out in a burst of steam. He grins and laughs." }
+      ]
+    },
+    {
+      "seconds": 3,
+      "frame": "full",
+      "camera": "The camera races upward beside Poseidon.",
+      "where": { "zeus": "sky", "poseidon": "spire>sky" },
+      "beats": [
+        { "type": "move", "id": "spout", "who": "poseidon", "to": "sky", "dir": "up", "text": "He rides the crest of a spiraling waterspout toward Zeus." },
+        { "type": "attack", "id": "thrust", "who": "poseidon", "at": "zeus", "range": "melee", "dir": "up", "text": "He thrusts the trident at Zeus." },
+        { "type": "impact", "of": "thrust", "how": "block", "text": "Zeus blocks with a fresh bolt and a ring of spray blasts outward." },
+        { "type": "flash" }
+      ]
+    },
+    {
+      "seconds": 3,
+      "frame": "wide",
+      "camera": "Wide shot.",
+      "where": { "zeus": "sky", "poseidon": "spire" },
+      "beats": [
+        { "type": "windup", "who": "poseidon", "text": "Poseidon sweeps the trident." },
+        { "type": "summon", "who": "poseidon", "text": "A dozen horses made of seawater burst from the waves." },
+        { "type": "attack", "id": "horses", "who": "poseidon", "at": "zeus", "range": "ranged", "dir": "up", "text": "They gallop up the sky at Zeus from every side." },
+        { "type": "windup", "who": "zeus", "text": "Zeus spins with his bolt." },
+        { "type": "summon", "who": "zeus", "text": "A dome of lightning bursts from him." },
+        { "type": "impact", "of": "horses", "how": "block", "text": "It boils the horses into clouds of steam." }
+      ]
+    },
+    {
+      "seconds": 3,
+      "frame": "full",
+      "camera": "The two gods fill the frame.",
+      "where": { "zeus": "sky", "poseidon": "sea>sky" },
+      "beats": [
+        { "type": "move", "id": "wave", "who": "poseidon", "to": "sky", "dir": "up", "text": "Poseidon bursts up through the steam below Zeus on a colossal wave, the trident now blazing teal and trailing a spiral of seawater." },
+        { "type": "attack", "id": "dive", "who": "zeus", "at": "poseidon", "range": "melee", "dir": "down", "text": "Zeus dives to meet him, his bolt now a long spear of lightning." },
+        { "type": "impact", "of": "dive", "how": "clash", "text": "They collide in the center of the frame, teal light below and gold above, and a shockwave flattens the sea and tears the clouds open." },
+        { "type": "flash" },
+        { "type": "hold", "text": "Freeze on the clash for a beat." },
+        { "type": "flash", "kind": "white", "text": "The final two frames go pure white." }
+      ]
+    }
+  ]
+}

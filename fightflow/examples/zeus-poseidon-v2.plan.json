@@ -1,0 +1,105 @@
+{
+  "title": "Zeus vs. Poseidon, v2: one continuous exchange",
+  "note": "The same fight rewritten so that every cut is carried by a movement: the thrown bolt, the waterspout, the hammer blow, the fall, the wave. Passes the linter. Not yet rendered.",
+  "seconds": 15,
+  "style": "Hand-drawn 2D Japanese action anime, like a high-budget TV fight scene: crisp black ink outlines, flat cel shading with hard-edged shadows, painted backgrounds, speed lines, smear frames, flying spray and camera shake. Lightning burns with a steady glow.",
+  "fighters": {
+    "zeus": {
+      "name": "Zeus",
+      "look": "king of the Greek gods, a towering, muscular old man with long white hair and beard, a white robe over one shoulder, gold bracers and glowing gold eyes",
+      "prop": "a jagged bolt of white-gold lightning",
+      "color": "bright gold"
+    },
+    "poseidon": {
+      "name": "Poseidon",
+      "look": "Greek god of the sea, a broad, barrel-chested man with shoulder-length wet black hair, a short black beard, sea-green scale armor over one shoulder, a bronze circlet and glowing teal eyes",
+      "prop": "a tall bronze trident",
+      "color": "deep teal"
+    }
+  },
+  "arena": {
+    "look": "Night, a thunderstorm over a raging black sea. One jagged rock spire with broken marble columns rises from the waves.",
+    "zones": ["sky", "spire", "sea", "air"],
+    "axis": "Zeus fights from above and Poseidon from below: Zeus's attacks travel down the frame and Poseidon's travel up it. Both fighters stay above the bottom fifth of the frame."
+  },
+  "sound": "Wind, crashing waves and rolling thunder throughout. A sharp crack on each thrown bolt, a metallic clang on each block and a deep boom on the final clash. Fast taiko drums and distorted electric guitar build from the first frame to the clash. Zeus is the only voice; Poseidon only laughs.",
+  "shots": [
+    {
+      "seconds": 2.5,
+      "frame": "wide",
+      "camera": "Wide low-angle shot from the spire.",
+      "where": { "zeus": "sky", "poseidon": "spire" },
+      "beats": [
+        { "type": "establish", "text": "Poseidon stands in the foreground with his back to us, trident in hand." },
+        { "type": "windup", "who": "zeus", "text": "High above, Zeus raises his bolt." },
+        { "type": "line", "who": "zeus", "say": "Kneel, brother.", "over": true },
+        { "type": "attack", "id": "bolt", "who": "zeus", "at": "poseidon", "range": "ranged", "dir": "down", "text": "He hurls the bolt straight down at Poseidon." }
+      ],
+      "cut": { "carry": "bolt", "text": "the bolt is still streaking down" }
+    },
+    {
+      "seconds": 2,
+      "frame": "medium",
+      "camera": "Medium shot of Poseidon from the front.",
+      "where": { "zeus": "sky", "poseidon": "spire" },
+      "beats": [
+        { "type": "impact", "of": "bolt", "how": "block", "text": "The same bolt comes down from the top of the frame and he catches it on the trident's prongs." },
+        { "type": "react", "who": "poseidon", "text": "The blow drives him skidding back across the rock, and he laughs." },
+        { "type": "move", "id": "spout", "who": "poseidon", "to": "sky", "dir": "up", "text": "He slams the trident's butt down and a waterspout erupts under his feet, carrying him up." }
+      ],
+      "cut": { "carry": "spout", "text": "he is still rising" }
+    },
+    {
+      "seconds": 3.5,
+      "frame": "full",
+      "camera": "Full shot, the camera rising beside Poseidon.",
+      "where": { "zeus": "sky", "poseidon": "spire>sky" },
+      "beats": [
+        { "type": "arrive", "of": "spout", "text": "He bursts up through the storm clouds on the waterspout." },
+        { "type": "attack", "id": "thrust", "who": "poseidon", "at": "zeus", "range": "melee", "dir": "up", "text": "He drives the trident up at Zeus." },
+        { "type": "impact", "of": "thrust", "how": "hit", "text": "The prongs catch Zeus across the chest in a burst of spray." },
+        { "type": "react", "who": "zeus", "text": "Zeus spins backward through the cloud." },
+        { "type": "windup", "who": "zeus", "text": "He rights himself and raises the bolt overhead." },
+        { "type": "attack", "id": "hammer", "who": "zeus", "at": "poseidon", "range": "melee", "dir": "down", "text": "He swings it down at Poseidon like a hammer." }
+      ],
+      "cut": { "carry": "hammer", "text": "the bolt is still coming down" }
+    },
+    {
+      "seconds": 1.5,
+      "frame": "close",
+      "camera": "Close shot from above, over Zeus's shoulder.",
+      "where": { "zeus": "sky", "poseidon": "sky" },
+      "beats": [
+        { "type": "impact", "of": "hammer", "how": "hit", "text": "The bolt comes down on Poseidon's raised trident and the blast breaks his guard." },
+        { "type": "move", "id": "fall", "who": "poseidon", "to": "sea", "dir": "down", "cause": "hammer", "text": "He is hurled down out of the clouds." }
+      ],
+      "cut": { "carry": "fall", "text": "he is still falling" }
+    },
+    {
+      "seconds": 2.5,
+      "frame": "wide",
+      "camera": "Wide shot at sea level.",
+      "where": { "zeus": "sky", "poseidon": "sky>sea" },
+      "beats": [
+        { "type": "arrive", "of": "fall", "text": "He plunges down into the sea in a tower of spray." },
+        { "type": "summon", "who": "poseidon", "text": "The sea heaves and gathers under him into one colossal wave." },
+        { "type": "move", "id": "wave", "who": "poseidon", "to": "air", "dir": "up", "text": "He rides its crest up toward the clouds, trident blazing teal." }
+      ],
+      "cut": { "carry": "wave", "text": "the wave is still rising" }
+    },
+    {
+      "seconds": 3,
+      "frame": "full",
+      "camera": "Full shot from the side.",
+      "where": { "zeus": "sky", "poseidon": "sea>air" },
+      "beats": [
+        { "type": "arrive", "of": "wave", "text": "The wave surges up from the bottom of the frame with Poseidon on its crest." },
+        { "type": "attack", "id": "dive", "who": "zeus", "at": "poseidon", "range": "melee", "dir": "down", "to": "air", "text": "Zeus dives to meet him, his bolt now a long spear of lightning." },
+        { "type": "impact", "of": "dive", "how": "clash", "text": "They meet weapon to weapon in the center of the frame, gold light above and teal below." },
+        { "type": "flash" },
+        { "type": "react", "who": "both", "text": "The blast throws both back an arm's length and a shockwave flattens the sea." },
+        { "type": "hold", "text": "They drive back in and lock weapons, straining, sparks and spray pouring off them, to the last frame." }
+      ]
+    }
+  ]
+}
