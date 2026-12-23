@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
 import sys
@@ -115,9 +116,20 @@ def save(plan: dict, folder: Path) -> None:
     (folder / "plan.json").write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
 
 
-def cmd_make(args) -> None:
-    from editkit import audio, beats, footage, plan as planner
+def plain_title(text: str) -> str:
+    from editkit.assets import EMOJI
 
+    plain = EMOJI.sub("", text).strip()
+    if plain != text.strip():
+        print("note: emoji are left out of titles")
+    return plain
+
+
+def cmd_make(args) -> None:
+    from editkit import assets, audio, beats, footage, plan as planner
+
+    args.color = assets.parse_color(args.color)     # said now, not after minutes of analysis
+    args.title, args.drop_title = plain_title(args.title), plain_title(args.drop_title)
     fx = names(args.fx)
     print(f"Listening to {args.music.name} ...")
     track = beats.analyze(audio.apply_fx(audio.load(args.music), fx))
@@ -132,10 +144,18 @@ def cmd_make(args) -> None:
                              seed=seed + take, start=args.start, title=args.title, drop_title=args.drop_title,
                              title_look=args.title_look, color=args.color, behind=args.behind)
         plan["music"].update(path=str(args.music.resolve()), fx=fx)
-        plan["footage"] = [str(p.resolve()) for p in args.footage]
+        plan["footage"] = [os.path.abspath(os.path.expanduser(p)) for p in args.footage]    # as scan() names them
         folder = EDITS / (name if args.variants <= 1 else f"{name}-{take + 1}")
         save(plan, folder)
-        print(f"\n{args.style}, seed {plan['seed']}: {len(plan['segments'])} shots, {plan['frames'] / plan['fps']:.1f}s")
+        length = plan["frames"] / plan["fps"]
+        print(f"\n{args.style}, seed {plan['seed']}: {len(plan['segments'])} shots, {length:.1f}s")
+        if length < max(8, round(args.seconds * track.bpm / 240) * 4) * 60 / track.bpm - 0.5:
+            print("note: shorter than --seconds, because the song has no more room from where this starts")
+        shown = {t["text"] for t in plan["titles"]}
+        if args.title and args.title not in shown:
+            print("note: the drop is right at the start, so --title was left out")
+        if args.drop_title and args.drop_title not in shown:
+            print("note: the drop is not inside this edit, so --drop-title was left out")
         finish(plan, folder, args)
 
 
@@ -149,6 +169,9 @@ def cmd_reroll(args) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")     # a file name the console cannot show must not stop a render
     args = build_parser().parse_args(argv)
     load_env()
     try:

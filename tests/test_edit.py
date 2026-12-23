@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,8 +30,8 @@ except ImportError:          # the editor's packages are optional (requirements-
 
 if HAVE:
     import edit
-    from editkit import effects, plan as planner, styles
-    from editkit.render import DRAFT, Title, render
+    from editkit import effects, footage, plan as planner, styles
+    from editkit.render import DRAFT, Title, _decoder, render
 
 
 def fake_beats(bpm: float = 120.0, count: int = 96, drop: int = 32):
@@ -182,6 +183,97 @@ class BehindTitleTest(unittest.TestCase):
         self.assertIsNone(self.title.room_behind(self.mask))
 
 
+@unittest.skipUnless(HAVE, "edit kit packages are not installed")
+class UnusualInputTest(unittest.TestCase):
+    """Inputs that once crashed the editor or quietly spoiled the edit."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+
+    def build(self, shots, beats=None, style="phonk", **kw):
+        return planner.build(beats=beats or fake_beats(), shots=shots, style_name=style, **{"seed": 3, **kw})
+
+    def test_a_short_song_is_not_overrun(self):
+        beats = fake_beats(count=20, drop=8)                                   # 10 s at 120 BPM
+        plan = self.build([fake_shot("a.mp4"), fake_shot("b.mp4")], beats, seconds=15)
+        self.assertLessEqual(plan["music"]["start"] + plan["frames"] / 30, beats.duration + 0.15)
+        self.assertAlmostEqual(plan["frames"] / 30 % 2.0, 0.0, delta=0.05)     # still whole bars
+        with self.assertRaisesRegex(ValueError, "--start"):
+            self.build([fake_shot("a.mp4")], beats, start=500)
+
+    def test_a_start_at_the_drop_does_not_stack_two_titles(self):
+        beats = fake_beats()
+        plan = self.build([fake_shot("a.mp4")], beats, start=beats.times[beats.drop], title="hook", drop_title="drop")
+        self.assertEqual([t["text"] for t in plan["titles"]], ["drop"])
+
+    def test_one_long_take_gives_different_moments(self):
+        plan = self.build([fake_shot("drive.mp4", seconds=720)])
+        self.assertGreater(len({s["in"] for s in plan["segments"]}), len(plan["segments"]) // 2)
+
+    def test_reroll_forgets_an_old_slow_down_and_avoids_both_neighbours(self):
+        plan = self.build([fake_shot("tiny.mp4", seconds=0.5)], style="clean", seconds=8)
+        self.assertLess(plan["segments"][0]["speed"][0], 0.5)
+        planner.reroll(plan, [fake_shot("long.mp4")], [1], seed=1)
+        self.assertEqual(plan["segments"][0]["speed"], list(styles.get("clean").intro_speed))
+        self.assertNotIn("base_speed", plan["segments"][0])
+        shots = [fake_shot(name) for name in ("a.mp4", "b.mp4", "c.mp4")]
+        plan = self.build(shots)
+        for seed in range(20):
+            planner.reroll(plan, shots, [2], seed=seed)
+            clips = [s["clip"] for s in plan["segments"][:3]]
+            self.assertTrue(clips[0] != clips[1] != clips[2], clips)
+
+    def test_emoji_are_left_out_of_flat_titles(self):
+        np.testing.assert_array_equal(effects.title_art("night drive \U0001F525\u2728", 540),
+                                      effects.title_art("night drive", 540))
+
+    def test_odd_files(self):
+        def ffmpeg(*args):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True, stdin=subprocess.DEVNULL)
+
+        still = self.dir / "still.png"
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=360x640", "-frames:v", "1", str(still))
+        still.rename(self.dir / "photo %d.png")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=360x640:rate=30", "-frames:v", "2", "-pix_fmt", "yuv420p",
+               str(self.dir / "blip.mp4"))
+        held = self.dir / "screen.mp4"                  # half a second of movement, one long held frame, then more
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=360x640:rate=30:duration=10", "-vf",
+               "select='lt(n,15)+gte(n,240)'", "-fps_mode", "vfr", "-pix_fmt", "yuv420p", str(held))
+        found = {Path(s.path).name for s in footage.scan(self.dir, say=lambda *_: None)}
+        self.assertEqual(found, {"photo %d.png", "screen.mp4"})
+
+        for shot in ({"clip": str(held), "in": 3.0, "focus": 0.5},
+                     {"clip": str(self.dir / "photo %d.png"), "in": 0.0, "focus": 0.5, "image": True}):
+            stream = _decoder(shot, 1.0, 30.0, 108, 192)
+            self.addCleanup(stream.close)
+            self.assertEqual(stream.get(20).shape, (192, 108, 3), shot["clip"])
+
+    def test_the_cutout_looks_at_the_picture_without_the_flash(self):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x3c3732:size=360x640:rate=30",
+                        "-t", "3", "-pix_fmt", "yuv420p", str(self.dir / "dark.mp4")], check=True,
+                       stdin=subprocess.DEVNULL)
+        plan = self.build([fake_shot(str(self.dir / "dark.mp4"), seconds=3)], style="clean", seconds=4, title="go",
+                          behind=True)
+        plan["segments"][0]["flash"] = 0.95
+        seen = []
+
+        class FakeCutout:
+            def __init__(self, **_):
+                pass
+
+            def mask(self, frame, previous=None):
+                seen.append(float(frame.mean()))
+                return np.zeros(frame.shape[:2], np.uint8)
+
+        with mock.patch("editkit.cutout.Cutout", FakeCutout):
+            render(plan, self.dir / "out", draft=True, silent=True, say=lambda *_: None)
+        self.assertTrue(seen)
+        self.assertLess(max(seen), 120)
+
+
+@unittest.skipUnless(HAVE, "edit kit packages are not installed")
 class RenderTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

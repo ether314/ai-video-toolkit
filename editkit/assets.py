@@ -30,7 +30,8 @@ TITLE_RENDER_WIDTH = 720            # titles are drawn at most this wide; the ed
 BACKGROUND_SIZE = (1080, 1920)      # size of a background video
 BACKGROUND_RENDER = (720, 1280)     # what Blender draws before it is scaled up
 
-EMOJI = re.compile("[\U0001F000-\U0001FAFF\U000E0000-\U000E007F\u200d\u20e3\ufe00-\ufe0f]+")
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\U000E0000-\U000E007F\u200d\u20e3\ufe00-\ufe0f"
+                   "\u2300-\u23ff\u2600-\u27bf\u2b00-\u2bff]+")
 _WINDOWS_FONTS = os.environ.get("WINDIR", "C:/Windows").replace("\\", "/") + "/Fonts"
 TITLE_FONTS = (                     # heavy display faces, the first one that exists is used
     "/usr/share/fonts/opentype/inter/InterDisplay-BlackItalic.otf",
@@ -152,7 +153,7 @@ def _fresh(sidecar: Path, key: dict, outputs: list[Path]) -> bool:
 
 
 # --------------------------------------------------------------------------- checks
-def _color(value: str) -> str:
+def parse_color(value: str) -> str:
     if not re.fullmatch(r"#?[0-9a-fA-F]{6}", str(value)):
         raise ValueError(f"colour must look like #ff2d95, not {value!r}")
     return "#" + str(value).lstrip("#").lower()
@@ -254,7 +255,7 @@ def title(text: str, out_dir: Path, *, color: str = "#ff2d95", seconds: float = 
     text = "\n".join(line for line in lines if line)
     if not text:
         raise ValueError("the title text is empty")
-    color = _color(color)
+    color = parse_color(color)
     count = _frame_count(seconds, fps, samples)
     if len(size) != 2 or min(size) < 16:
         raise ValueError(f"size must be (width, height) of at least 16 pixels, not {size!r}")
@@ -323,7 +324,7 @@ def background(kind: str, out: Path, *, seconds: float = 4.0, fps: int = 30, col
     """A 9:16 video that loops without a seam, to use as footage. `kind` is one of BACKGROUNDS."""
     if kind not in BACKGROUNDS:
         raise ValueError(f"unknown background {kind!r}; choose from: {', '.join(BACKGROUNDS)}")
-    color = _color(color)
+    color = parse_color(color)
     count = _frame_count(seconds, fps, samples)
     out = Path(out).resolve()
     sidecar = out.with_name(out.name + ".json")

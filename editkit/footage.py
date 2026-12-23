@@ -23,7 +23,7 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", "
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 
 CACHE_NAME = ".analysis.json"
-CACHE_VERSION = 2          # raise when the measurements change, so old caches are redone
+CACHE_VERSION = 3          # raise when the measurements change, so old caches are redone
 SIDE = 384                 # longer side of the frames that are measured
 MAX_FPS = 30               # cuts are looked for on every frame up to this rate
 SAMPLE_FPS = 8             # motion and crop position are measured this often
@@ -48,10 +48,17 @@ class Shot:
 
 
 # --------------------------------------------------------------------------- ffmpeg
+def literal_name(path: str | Path) -> list[str]:
+    """Input flags so that ffmpeg takes a photo called `shot %d.jpg` as that file, not as a numbered sequence."""
+    name = Path(path)
+    return ["-f", "image2", "-pattern_type", "none"] if "%" in name.name and name.suffix.lower() in IMAGE_EXT else []
+
+
 def _probe(path: Path) -> dict:
     """Upright size, frame rate and color tags of the first video stream."""
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json", str(path)],
+        ["ffprobe", "-v", "error", *literal_name(path), "-select_streams", "v:0", "-show_streams", "-of", "json",
+         str(path)],
         capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
     )
     if result.returncode != 0:
@@ -220,7 +227,7 @@ def _video_shots(path: Path) -> list[Shot]:
         start = math.floor(first / fps * 1000) / 1000
         # Stop half a frame short of a cut, so no rounding can let the next scene's first frame in.
         end = math.floor((last - (0.5 if last < count else 0)) / fps * 1000) / 1000
-        if end - start < MIN_SHOT and len(edges) > 2:
+        if end - start < MIN_SHOT:                  # too short to cut from, even as a whole file
             continue
         inside = [(i, s) for i, s in samples if first <= i < last]
         focus = _focus([s for _, s in inside], width, height)
@@ -258,7 +265,7 @@ def _image_shot(path: Path) -> list[Shot]:
 
     info = _probe(path)
     result = subprocess.run(                        # through ffmpeg, so EXIF rotation matches the render
-        ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-frames:v", "1",
+        ["ffmpeg", "-nostdin", "-v", "error", *literal_name(path), "-i", str(path), "-frames:v", "1",
          "-vf", f"scale={SIDE}:{SIDE}:force_original_aspect_ratio=decrease:flags=area",
          "-f", "image2pipe", "-c:v", "png", "-"],
         capture_output=True, stdin=subprocess.DEVNULL,

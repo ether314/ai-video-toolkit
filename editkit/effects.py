@@ -8,6 +8,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from editkit.assets import EMOJI
+
 
 # --------------------------------------------------------------------------- colour
 def _curve(points: list[tuple[int, int]]) -> np.ndarray:
@@ -163,7 +165,7 @@ def find_font(path: str | None = None) -> str | None:
 def title_art(text: str, width: int, color: str = "#ff2d95", font: str | None = None) -> np.ndarray:
     """Heavy white lettering with a coloured glow, as BGRA, no wider than 76% of the frame."""
     face = find_font(font)
-    words = text.upper().split()
+    words = EMOJI.sub("", text).upper().split()      # a text font draws emoji as boxes
     lines = [" ".join(words)]
     if len(words) > 1 and len(lines[0]) > 9:       # two balanced lines read better than one small one
         split = min(range(1, len(words)),

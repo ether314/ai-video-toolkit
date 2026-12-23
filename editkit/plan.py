@@ -34,6 +34,8 @@ def _beat_time(times: list[float], index: int, period: float) -> float:
 def song_window(beats, style: styles.Style, seconds: float, start: float | None) -> tuple[int, int]:
     """(first beat, number of beats): whole bars, so the edit loops, with the drop where the style wants it."""
     period = 60.0 / beats.bpm
+    if start is not None and start > beats.duration - 4 * period:
+        raise ValueError(f"--start {start:g} leaves less than a bar of this {beats.duration:.1f}s song")
     count = max(8, round(seconds / period / 4) * 4)
     phase = beats.drop % 4
     if start is not None:
@@ -45,7 +47,8 @@ def song_window(beats, style: styles.Style, seconds: float, start: float | None)
         first = last_fit - (last_fit - phase) % 4
     if first < 0:
         first = phase
-    return first, max(4, min(count, len(beats.times) - first + 3))
+    fits = int((beats.duration - _beat_time(beats.times, first, period)) / period + 0.25) // 4 * 4
+    return first, max(4, min(count, fits))                 # never past the end of the song
 
 
 def _window(values: list[float], shot, t_in: float, length: float) -> float:
@@ -83,8 +86,6 @@ def _pick(shots: list, need: float, rng: random.Random, used: dict, previous: st
     first, last = shot.start + _EDGE, shot.end - _EDGE - need
     if shot.is_image or last <= first:
         return shot, first if not shot.is_image else 0.0
-    if shot.end - shot.start > 600:                 # a still, or something with no real end
-        last = first
     taken = used.get(shot.path, [])
 
     def worth(t: float) -> float:
@@ -111,14 +112,19 @@ def reroll(plan: dict, shots: list, numbers: list[int], seed: int) -> dict:
         for other in segments:                       # the shot being replaced counts, so it is not picked again
             span = source_times(other["frames"], plan["fps"], other["speed"])[1]
             used.setdefault(other["clip"], []).append((other["in"], other["in"] + span))
-        _, need = source_times(segment["frames"], plan["fps"], segment["speed"])
-        choices = [s for s in shots if s.path != segment["clip"]] or shots
+        speed = list(segment.pop("base_speed", segment["speed"]))     # undo an earlier slow-down for a short clip
+        _, need = source_times(segment["frames"], plan["fps"], speed)
         previous = segments[index - 1]["clip"] if index else None
+        beside = {previous, segments[index + 1]["clip"] if index + 1 < len(segments) else None}
+        apart = [s for s in shots if s.path not in beside]                # not the same file twice running
+        choices = [s for s in apart if s.path != segment["clip"]] or apart or shots
         after = drop is not None and offset >= round(drop * plan["fps"])
         shot, t_in = _pick(choices, need, rng, used, previous, hot=after)
         have = shot.end - shot.start - 2 * _EDGE
         if not shot.is_image and need > have:
-            segment["speed"] = [round(v * max(have, 0.1) / need, 3) for v in segment["speed"]]
+            segment["base_speed"] = speed
+            speed = [round(v * max(have, 0.1) / need, 3) for v in speed]
+        segment["speed"] = speed
         segment.update(clip=shot.path, image=shot.is_image, fps=round(shot.fps, 3), hdr=shot.hdr, bt601=shot.bt601,
                        focus=round(shot.focus, 3), **{"in": round(t_in, 3)})
     return plan
@@ -155,7 +161,9 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
         _, need = source_times(frames, fps, speed)
         shot, t_in = _pick(shots, need, rng, used, previous, hot=after)
         have = shot.end - shot.start - 2 * _EDGE
+        slowed = {}
         if not shot.is_image and need > have:       # a short clip is slowed to last the whole shot
+            slowed = {"base_speed": speed}
             speed = [round(v * max(have, 0.1) / need, 3) for v in speed]
             need = max(have, 0.1)
         used.setdefault(shot.path, []).append((t_in, t_in + need))
@@ -176,7 +184,7 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
             "punch": round(style.punch * (1.0 if after else 0.35), 3),
             "shake": style.shake if after and bar_start else 0.0,
             "flash": flash, "rgb": style.rgb if after else 0.0, "dip": style.dip,
-            "image": shot.is_image, "fps": round(shot.fps, 3), "hdr": shot.hdr, "bt601": shot.bt601,
+            "image": shot.is_image, "fps": round(shot.fps, 3), "hdr": shot.hdr, "bt601": shot.bt601, **slowed,
         })
         beat += length
 
@@ -184,7 +192,8 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
     drop_beat = beats.drop - first
     drop_frame = frame_at(drop_beat) if 0 <= drop_beat < count else None
     titles = []
-    if title:
+    no_lead_in = bool(drop_title) and drop_frame is not None and drop_frame < fps
+    if title and not no_lead_in:                    # or the two titles would be drawn over each other
         end = drop_frame if drop_frame and drop_frame >= fps else min(total, round(2.5 * fps))
         titles.append({"text": title, "from": 0, "to": end, "look": title_look, "color": color, "behind": behind})
     if drop_title and drop_frame is not None:

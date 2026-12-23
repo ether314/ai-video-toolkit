@@ -20,10 +20,11 @@ import cv2
 import numpy as np
 
 from editkit import effects
+from editkit.footage import literal_name
 from editkit.plan import source_times
 from vlogkit.media import need_ffmpeg, run
 
-VERSION = 2                  # raise when the picture code changes, so cached shots are redrawn
+VERSION = 3                  # raise when the picture code changes, so cached shots are redrawn
 
 
 @dataclass(frozen=True)
@@ -47,8 +48,8 @@ _HDR_TO_SDR = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=
 class FrameStream:
     """Decoded frames of one stretch of a clip, read forward with a short memory."""
 
-    def __init__(self, args: list[str], width: int, height: int):
-        self.width, self.height = width, height
+    def __init__(self, args: list[str], width: int, height: int, name: str = "a clip"):
+        self.width, self.height, self.name = width, height, name
         self.errors = tempfile.TemporaryFile()
         self.process = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", *args, "-f", "rawvideo", "-"],
                                         stdout=subprocess.PIPE, stderr=self.errors)
@@ -68,7 +69,8 @@ class FrameStream:
             self.count += 1
         if not self.count:
             self.errors.seek(0)
-            raise RuntimeError(f"no frames could be read: {self.errors.read().decode(errors='replace').strip()[-400:]}")
+            raise RuntimeError(f"no frames could be read from {self.name}: "
+                               f"{self.errors.read().decode(errors='replace').strip()[-400:]}")
         return self.kept[min(max(index, min(self.kept)), self.count - 1)]
 
     def close(self) -> None:
@@ -82,18 +84,25 @@ def _even(value: float) -> int:
     return int(round(value / 2)) * 2
 
 
+def _read_picture(path: Path) -> np.ndarray:
+    """cv2.imread that also works on Windows when the path is not plain ASCII."""
+    return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
+
+
 def _decoder(shot: dict, seconds: float, rate: float, width: int, height: int) -> FrameStream:
-    chain = [_HDR_TO_SDR] if shot.get("hdr") else []
-    if not shot.get("image"):
-        chain.append(f"fps={rate:.3f}")
+    # start_time=0 repeats the picture on screen when a variable-rate clip holds one past the seek point
+    chain = [] if shot.get("image") else [f"fps={rate:.3f}:start_time=0"]
+    if shot.get("hdr"):
+        chain.append(_HDR_TO_SDR)
     matrix = "bt601" if shot.get("bt601") or shot.get("image") else "bt709"
     chain += [f"crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)*{float(shot.get('focus', 0.5)):.3f}':y='(ih-oh)/2'",
               f"scale={width}:{height}:flags=bicubic:in_color_matrix={matrix}", "format=bgr24"]
     if shot.get("image"):
-        source = ["-loop", "1", "-framerate", f"{rate:.3f}", "-i", shot["clip"]]
+        source = [*literal_name(shot["clip"]), "-loop", "1", "-framerate", f"{rate:.3f}", "-i", shot["clip"]]
     else:
-        source = ["-ss", f"{shot['in']:.3f}", "-i", shot["clip"]]
-    return FrameStream([*source, "-t", f"{seconds:.3f}", "-an", "-vf", ",".join(chain)], width, height)
+        source = ["-noaccurate_seek", "-ss", f"{shot['in']:.3f}", "-i", shot["clip"]]
+    return FrameStream([*source, "-t", f"{seconds:.3f}", "-an", "-vf", ",".join(chain)], width, height,
+                       Path(shot["clip"]).name)
 
 
 def _between(a: np.ndarray, b: np.ndarray, t: float, flow_engine) -> np.ndarray:
@@ -141,7 +150,7 @@ class Title:
             tag = hashlib.sha1(json.dumps([spec["text"], spec.get("color"), font]).encode()).hexdigest()[:10]
             folder = assets.title(spec["text"], work / f"title3d-{tag}", color=spec.get("color", "#ff2d95"), fps=fps,
                                   font=Path(font) if font else None, say=say)
-            frames = [cv2.imread(str(p), cv2.IMREAD_UNCHANGED) for p in sorted(folder.glob("frame_*.png"))]
+            frames = [_read_picture(p) for p in sorted(folder.glob("frame_*.png"))]
             frames = [cv2.resize(f, (profile.width, profile.height), interpolation=cv2.INTER_AREA) for f in frames]
             ys, xs = np.nonzero(frames[-1][:, :, 3] > 40)
             if not len(ys):
@@ -195,7 +204,9 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
                  smooth: bool, cut, dest: Path) -> None:
     frames, width, height = shot["frames"], profile.width, profile.height
     times, span = source_times(frames, fps, shot["speed"])
-    rate = float(fps) if shot.get("image") else min(float(shot.get("fps") or fps), 60.0)
+    native = float(shot.get("fps") or fps)
+    # an average under 20 fps means a variable-rate clip with still stretches: keep its bursts smooth
+    rate = float(fps) if shot.get("image") or native < 20 else min(native, 60.0)
     stream = _decoder(shot, span + 3 / rate + 0.05, rate, _even(width * profile.head), _even(height * profile.head))
     flow_engine = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM) if smooth else None
     scale = width / 1080
@@ -210,7 +221,7 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
          "-video_track_timescale", "30000", "-an", str(part)],
         stdin=subprocess.PIPE, stderr=errors)
-    mask, lifts = None, {}                           # the subject cutout, and where each title sits, for this shot
+    mask, seen, lifts = None, -1, {}                 # the subject cutout, and where each title sits, for this shot
     try:
         for n in range(frames):
             now = times[n]
@@ -223,6 +234,7 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
             frame = effects.transform(picture, width, height, max(zoom, 1.0),
                                       shake * math.sin(n * 2.4), shake * math.cos(n * 3.1))
             frame = finish.apply(frame, n)
+            clean = frame                                   # what the cutout looks at: no flash, fade or fringe
             fringe = int(round(shot.get("rgb", 0.0) * scale * math.exp(-n / (fps * 0.08))))
             frame = effects.rgb_split(frame, fringe)
             white = shot.get("flash", 0.0) * math.exp(-n / (fps * 0.07))
@@ -243,7 +255,8 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
                     continue
                 from editkit import cutout
 
-                mask = cut.mask(frame, previous=mask)
+                if seen != n:                            # one cutout a frame, however many titles
+                    mask, seen = cut.mask(np.ascontiguousarray(clean), previous=mask), n
                 if id(title) not in lifts:               # decided once, so the words do not jump about
                     lifts[id(title)] = title.room_behind(mask)
                 titled = frame.copy()
@@ -299,7 +312,8 @@ def _contact_sheet(clips: list[Path], dest: Path) -> None:
         tiles.append(tile)
     across = min(6, len(tiles))
     tiles += [np.zeros_like(tiles[0])] * (-len(tiles) % across)
-    cv2.imwrite(str(dest), np.vstack([np.hstack(tiles[i:i + across]) for i in range(0, len(tiles), across)]))
+    sheet = np.vstack([np.hstack(tiles[i:i + across]) for i in range(0, len(tiles), across)])
+    cv2.imencode(".jpg", sheet)[1].tofile(dest)
 
 
 def render(plan: dict, out_dir: Path, *, draft: bool = False, silent: bool = False, smooth: bool = False,
