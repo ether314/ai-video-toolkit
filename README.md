@@ -6,7 +6,8 @@ Tools for making short vertical videos with Meta's Muse Video 2, and for checkin
 |---|---|---|
 | `fightflow/` | Checks an action scene's plan before you pay for a render, then measures whether the cuts in the finished clip flow | Node |
 | `vlogkit/` + `vlog.py` | Turns one photo and a cloned voice into a 30-second vlog: script, voice, render, captions, repair | Python |
-| `tests/` | Runs the whole vlog pipeline against a local mock server, at no cost | Python |
+| `fitvideo.py` | Splits big videos so they fit on GitHub, automatically on every commit, and joins them back | Python |
+| `tests/` | Runs the vlog pipeline against a local mock server, and tests `fitvideo.py`, at no cost | Python |
 
 ## Setup
 
@@ -37,6 +38,8 @@ What the Python tests cover:
 - **Voice and captions:** word timing, moving the voice onto the lips, and captions that follow what was said.
 - **Retouching:** tooth repair, cuts and the snow layer, on synthetic frames and a small generated video.
 
+- **Fitting on GitHub:** splitting, joining and automatic commits, in throwaway git repositories.
+
 The Node tests cover the fight plan rules and the cut checker. They include measurements from a real render that was
 rejected for choppy cuts, which must keep failing.
 
@@ -50,6 +53,34 @@ node fightflow/bin/fightflow.cjs check clip.mp4 --sheet cuts.png
 
 `lint` checks the plan, `build` prints the prompt, and `check` measures a finished clip. The checker is tuned for
 fights, so a quiet scene can fail just for holding still. See [fightflow/SKILL.md](fightflow/SKILL.md).
+
+## Fit big videos on GitHub
+
+GitHub warns about files over 50 MiB and [blocks files over 100 MiB](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github).
+Run this once in each copy of a repository, and videos over 50 MiB are split for you on every commit:
+
+```
+python fitvideo.py install --repo path/to/your/repo
+```
+
+Then use git as usual. `clip.mp4` stays on your disk, and `clip.mp4.parts/` is committed in its place. Git keeps
+listing `clip.mp4` as untracked, which is expected.
+
+To rebuild a video after downloading the repository, or to split one by hand:
+
+```
+python fitvideo.py join clip.mp4.parts
+python fitvideo.py split clip.mp4 --max-mib 25
+```
+
+25 MiB is the limit for files added through GitHub's website.
+
+- **No quality is lost.** Nothing is re-encoded, each part plays by itself, and every split is test-joined and compared
+  with the original before it is used.
+- **Fallback:** if a video cannot be cut that way, it is stored as raw pieces. Those do not play until you join them,
+  and joining gives back the identical file.
+- **What it does not do:** shrink the total size, or fix a big file that is already in the repository's history. GitHub
+  recommends keeping a repository under 1 GB, and a single push cannot be over 2 GB.
 
 ## Make a vlog
 
