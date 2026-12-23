@@ -70,3 +70,7 @@ Use your own face and voice, or synthetic ones. Turn on the platform's AI label 
 
 `vlogkit/`, `vlog.py`, `examples/` and `tests/` are copied from [ether314/muse](https://github.com/ether314/muse), which has
 the full documentation for the vlog pipeline.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
