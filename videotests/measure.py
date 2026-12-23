@@ -17,6 +17,7 @@ _LOCAL_ONLY = ["-protocol_whitelist", "file,pipe"]
 MAX_SECONDS = 600          # these checks are for short-form video
 SCALE_W = 270              # frames are measured at this width, so thresholds mean the same at any size
 THUMB = (36, 64)           # first/last frame comparison (width, height)
+GAP_SECONDS = 0.5          # how far apart two frames are when looking for slow movement
 
 
 class MeasureError(RuntimeError):
@@ -39,6 +40,9 @@ def info(path: Path) -> dict:
     path = Path(path)
     if not path.is_file():
         raise MeasureError(f"{path.name}: no such file")
+    with path.open("rb") as handle:
+        if handle.read(64).lstrip().startswith(b"<"):
+            raise MeasureError(f"{path.name}: this is a web page or text, not a video (a failed download?)")
     try:
         result = subprocess.run(
             ["ffprobe", "-v", "error", *_LOCAL_ONLY, "-print_format", "json", "-show_streams", "-show_format",
@@ -87,6 +91,7 @@ _KEYS = {
     "lavfi.signalstats.YAVG": "luma", "lavfi.signalstats.YLOW": "low", "lavfi.signalstats.YHIGH": "high",
     "lavfi.signalstats.YDIF": "motion", "lavfi.signalstats.SATAVG": "sat", "lavfi.scd.score": "change",
     "lavfi.blur": "blur", "lavfi.cropdetect.w": "crop_w", "lavfi.cropdetect.h": "crop_h",
+    "lavfi.cropdetect.x": "crop_x", "lavfi.cropdetect.y": "crop_y",
 }
 
 
@@ -105,8 +110,8 @@ def parse_frames(text: str) -> list[dict]:
         match = _FRAME.match(line)
         if match:
             frames.append({"t": _number(match.group(1)) or 0.0, "luma": None, "low": None, "high": None,
-                           "motion": 0.0, "sat": None, "change": 0.0, "blur": None, "block": None,
-                           "crop_w": None, "crop_h": None})
+                           "motion": 0.0, "sat": None, "change": 0.0, "blur": None, "block": None, "drift": None,
+                           "crop_w": None, "crop_h": None, "crop_x": None, "crop_y": None})
         elif frames:
             key, sep, value = line.partition("=")
             if sep and key in _KEYS:
@@ -139,6 +144,20 @@ def block_motion(path: Path) -> list[float]:
              "signalstats,metadata=mode=print:file=-")
     result = _ffmpeg(["-loglevel", "error", *_input(path), "-map", "0:V:0", "-vf", chain, "-f", "null", "-"])
     return [float(v) for v in re.findall(r"signalstats\.YMAX=([\d.]+)", result.stdout.decode("utf-8", "replace"))]
+
+
+def drift(path: Path, gap: int, count: int) -> list[float | None]:
+    """For each frame, the biggest change in any small block since the frame `gap` frames earlier.
+
+    A slow push-in changes almost nothing from one frame to the next, but plenty over half a second.
+    """
+    chain = ("[0:V:0]scale=180:320,format=gray,split[a][b];"
+             f"[b]trim=start_frame={gap},setpts=PTS-STARTPTS[late];[a]setpts=PTS-STARTPTS[early];"
+             "[late][early]blend=all_mode=difference:shortest=1,scale=12:20:flags=area,"
+             "signalstats,metadata=mode=print:file=-")
+    result = _ffmpeg(["-loglevel", "error", *_input(path), "-filter_complex", chain, "-f", "null", "-"])
+    values = [float(v) for v in re.findall(r"signalstats\.YMAX=([\d.]+)", result.stdout.decode("utf-8", "replace"))]
+    return ([None] * gap + values + [None] * count)[:count]
 
 
 _SILENCE = re.compile(r"silence_(start|end):\s*(-?[\d.]+)")
@@ -193,6 +212,9 @@ def measure(path: Path) -> dict:
     seen, errors = frames(path)
     for frame, value in zip(seen[1:], block_motion(path)):
         frame["block"] = value
+    gap = max(round((meta["fps"] or 24) * GAP_SECONDS), 1)
+    for frame, value in zip(seen, drift(path, gap, len(seen))):
+        frame["drift"] = value
     first, last = edge_frames(path, meta["duration"])
     return {
         "info": meta, "frames": seen, "decode_errors": errors, "first": first, "last": last,

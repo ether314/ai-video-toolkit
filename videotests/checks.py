@@ -36,7 +36,7 @@ T = {
     "true_peak_warn": 0.0, "true_peak_fail": 1.0,
     "lufs_low": -18.0, "lufs_high": -10.0, "lufs_silent": -40.0,
     "duration_slack_s": 0.75,
-    "min_width": 720, "min_fps": 20.0, "aspect_slack": 0.03,
+    "min_width": 704, "min_fps": 20.0, "aspect_slack": 0.03,         # many models render 1280x704
     "opening_motion_warn": 1.0, "opening_motion_fail": 0.4,
     "first_sound_warn_s": 0.7, "first_sound_fail_s": 1.5,
     "loop_pass": 12.0, "loop_fail": 30.0,                           # mean difference of first and last frame
@@ -120,11 +120,23 @@ def check_bars(m: dict, spec: dict) -> dict:
     info, last = m["info"], m["frames"][-1]
     if not last["crop_w"] or not last["crop_h"] or last["crop_w"] <= 0 or last["crop_h"] <= 0:
         return result("bars", "technical", title, SKIP, "the picture is too dark to tell")
-    sides = max(1 - last["crop_w"] / info["width"], 0.0), max(1 - last["crop_h"] / info["height"], 0.0)
-    worst = max(sides)
-    status = FAIL if worst > T["bars_fail"] else WARN if worst > T["bars_warn"] else PASS
-    where = "left and right" if sides[0] > sides[1] else "top and bottom"
-    detail = "the picture fills the frame" if status == PASS else f"{worst:.0%} of the frame is black bars ({where})"
+    # (share of each side, share of both together). Padding sits on both sides; a dark sky sits on one.
+    axes = []
+    for size, kept, offset in (("width", "crop_w", "crop_x"), ("height", "crop_h", "crop_y")):
+        total = info[size]
+        before = max(last[offset] or 0, 0)
+        after = max(total - before - last[kept], 0)
+        axes.append((min(before, after) * 2 / total, (before + after) / total))
+    paired, either = max(a[0] for a in axes), max(a[1] for a in axes)
+    where = "left and right" if axes[0][1] > axes[1][1] else "top and bottom"
+    if paired > T["bars_warn"]:
+        status = FAIL if either > T["bars_fail"] else WARN
+        detail = f"{either:.0%} of the frame is black bars ({where})"
+    elif either > T["bars_warn"]:
+        status = WARN
+        detail = f"{either:.0%} of the frame along one edge is always black (a bar, or just a dark scene)"
+    else:
+        status, detail = PASS, "the picture fills the frame"
     return result("bars", "technical", title, status, detail)
 
 
@@ -142,9 +154,35 @@ def check_av_length(m: dict, spec: dict) -> dict:
                   [] if status == PASS else [(start, max(picture, sound))])
 
 
+def _held(frames: list[dict]) -> list[dict]:
+    """Marks the frames of a picture that is really standing still.
+
+    Frame-to-frame alone would call a slow zoom frozen, because each step of it is tiny. So inside each
+    run of near-identical frames, frames half a second apart have to match as well.
+    """
+    limit = T["freeze_block"]
+    still = [f["block"] is not None and f["block"] < limit for f in frames]
+    gap = next((i for i, f in enumerate(frames) if f["drift"] is not None), 0)
+    marked = [{"t": f["t"], "held": False} for f in frames]
+    start = 0
+    while start < len(frames):
+        end = start
+        while end < len(frames) and still[end]:
+            end += 1
+        for i in range(start, end):                 # frames start-1 .. end-1 each repeat the one before
+            apart = []
+            if gap and i - gap >= start - 1:
+                apart.append(frames[i]["drift"])
+            if gap and i + gap < end:
+                apart.append(frames[i + gap]["drift"])
+            marked[i]["held"] = not apart or any(d is not None and d < limit for d in apart)
+        start = end + 1
+    return marked
+
+
 def check_frozen(m: dict, spec: dict) -> dict:
     frames, length = m["frames"], m["info"]["duration"]
-    spans = _spans(frames, lambda i, f: f["block"] is not None and f["block"] < T["freeze_block"], _step(frames))
+    spans = _spans(_held(frames), lambda i, f: f["held"], _step(frames))
     end_hold = spec.get("end_hold", 0.0)
     spans = [(a, b) for a, b in spans if b - a >= T["freeze_warn_s"] and not (end_hold and a >= length - end_hold)]
     if not spans:
@@ -405,7 +443,12 @@ def check_opening_motion(m: dict, spec: dict) -> dict:
     if not first:
         return result("opening_motion", "hold", title, SKIP, "clip is too short")
     level = statistics.fmean(first)
+    # A talking head on a still background barely moves the average, but one place in it moves plenty.
+    local = [max(f["block"] or 0.0, f["drift"]) for f in m["frames"] if f["t"] < 1.0 and f["drift"] is not None]
+    local = statistics.median(local) if local else 0.0
     status = FAIL if level < T["opening_motion_fail"] else WARN if level < T["opening_motion_warn"] else PASS
+    if status != PASS and local >= T["freeze_block"]:
+        return result("opening_motion", "hold", title, PASS, "something moves in the first second")
     detail = f"movement {level:.1f} in the first second" + ("" if status == PASS else " (nearly still)")
     return result("opening_motion", "hold", title, status, detail, [] if status == PASS else [(0.0, 1.0)])
 

@@ -31,6 +31,7 @@ def start_demo(folder: Path):
         VTEST_CASES_DIR=str(folder / "testcases"), VTEST_REPORTS_DIR=str(folder / "reports"),
         VTEST_INBOX_DIR=str(folder / "inbox"), STUDIO_UPLOADS_DIR=str(folder / "uploads"),
         VLOG_ENV_FILE=str(folder / "no.env"), VLOG_POLL_INTERVAL="1", VLOG_X264_PRESET="ultrafast",
+        ASSETS_DIR=str(folder / "library"),
     )
     os.environ.pop("CARTESIA_VOICE_ID", None)
     sys.path.insert(0, str(ROOT / "tests"))

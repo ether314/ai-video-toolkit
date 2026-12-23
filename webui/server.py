@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import os
 import re
 import secrets
 import shutil
@@ -15,7 +16,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import quote as url_quote
 
+from assetlib import library
 from trends import brief, sources
 from trends.store import Store
 from videotests import cases, checks, measure
@@ -111,9 +114,46 @@ class App:
             report = cases.load_report(path)
             case = cases.case_for(report["sha256"]) if report else None
         folder = "runs/" + ref.split("/")[1] if ref.startswith("runs/") else "inbox"
-        return {"video": ref, "url": f"/files/{ref}", "folder": folder, "report": report, "case": case,
+        return {"video": ref, "url": f"/files/{url_quote(ref)}", "folder": folder, "report": report, "case": case,
                 "categories": checks.CATEGORIES,
                 "jobs": [{k: j[k] for k in ("id", "step", "state")} for j in self.jobs.for_key(ref)]}
+
+    # ----------------------------------------------------------------- the asset library
+    @staticmethod
+    def _asset(asset: dict, full: bool = False) -> dict:
+        again, footage = library.can_start_from(asset)
+        sha, kind = asset["sha256"], asset["kind"]
+        hidden = {"recipe", "path"} | (set() if full else {"prompt", "script"})      # long text only on request
+        shown = {k: v for k, v in asset.items() if k not in hidden}
+        shown.update(url=f"/files/library/{sha}{Path(asset['path']).suffix}", can_again=again, can_footage=footage,
+                     thumb=f"/files/library/{sha}.thumb.jpg" if kind == "video" and library.thumb_of(asset).is_file() else None)
+        return shown
+
+    def assets(self, query) -> dict:
+        with self.files_lock:
+            found = library.search(query.get("q", "")[:200], role=query.get("role", ""), verdict=query.get("verdict", ""))
+            return {"assets": [self._asset(a) for a in found], "total": library.count(),
+                    "folder": cases.relative(library.root())}
+
+    def asset(self, query) -> dict:
+        with self.files_lock:
+            return self._asset(library.get(query["id"]), full=True)
+
+    def asset_update(self, body) -> dict:
+        with self.files_lock:
+            return self._asset(library.update(str(body.get("id", "")), tags=str(body.get("tags", "")),
+                                              note=str(body.get("note", ""))), full=True)
+
+    def asset_reuse(self, body) -> dict:
+        with self.files_lock:
+            folder = library.reuse(str(body.get("id", "")), footage=body.get("footage") is True)
+        return {"run": folder.name}
+
+    def asset_index(self, _body) -> dict:
+        skipped: list[str] = []
+        with self.files_lock:
+            added = library.index(say=skipped.append)
+        return {"added": added, "log": skipped}
 
     # ----------------------------------------------------------------- jobs
     def quote(self, body) -> dict:
@@ -271,13 +311,15 @@ class App:
 
 
 GET = {"/api/status": App.status, "/api/runs": App.runs, "/api/run": App.run, "/api/text": App.text,
-       "/api/job": App.job, "/api/trends": App.trends, "/api/tests": App.tests, "/api/report": App.report}
+       "/api/job": App.job, "/api/trends": App.trends, "/api/tests": App.tests, "/api/report": App.report,
+       "/api/assets": App.assets, "/api/asset": App.asset}
 POST = {"/api/quote": App.quote, "/api/start": App.start, "/api/save": App.save,
         "/api/trends/paste": App.trends_paste, "/api/trends/import": App.trends_import,
         "/api/trends/collect": App.trends_collect, "/api/trends/theme": App.trends_theme,
         "/api/trends/status": App.trends_status, "/api/tests/run": App.tests_run,
         "/api/tests/review": App.tests_review, "/api/tests/rerun": App.tests_rerun,
-        "/api/tests/sweep": App.tests_sweep}
+        "/api/tests/sweep": App.tests_sweep, "/api/asset/update": App.asset_update,
+        "/api/asset/reuse": App.asset_reuse, "/api/asset/index": App.asset_index}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -399,9 +441,27 @@ class Handler(BaseHTTPRequestHandler):
         def work():
             if kind == "face":
                 return {"face": uploads.save_face(self.rfile.read(length), name)}
-            return {"video": "inbox/" + uploads.save_video(self.rfile, length, name)}
+            saved = uploads.save_video(self.rfile, length, name)
+            try:
+                with self.app.files_lock:
+                    library.add(cases.inbox_dir() / saved, "imported", title=Path(name).stem[:120])
+            except (OSError, ValueError, measure.MeasureError):
+                pass                                   # "Add what is on this computer" tries again
+            return {"video": "inbox/" + saved}
 
         self._answer(work)
+
+    @staticmethod
+    def _library_file(name: str) -> Path:
+        """<checksum>.<ext> or <checksum>.thumb.jpg, looked up in the library, never built from the request."""
+        match = re.fullmatch(r"([0-9a-f]{64})(\.thumb\.jpg|\.[a-z0-9]{3,4})", name)
+        if not match:
+            raise ValueError("not a library file")
+        asset = library.get(match.group(1))
+        path = library.thumb_of(asset) if match.group(2) == ".thumb.jpg" else library.file_of(asset)
+        if path.name != name or not path.is_file():
+            raise FileNotFoundError(name)
+        return path
 
     def _file(self, ref: str) -> None:
         """Videos, audio and text from a run folder or the inbox, with byte ranges so a player can seek."""
@@ -411,9 +471,11 @@ class Handler(BaseHTTPRequestHandler):
                 path = uploads.inside(flow.run_path(parts[1]), parts[2])
             elif len(parts) == 2 and parts[0] == "inbox":
                 path = uploads.inside(cases.inbox_dir(), parts[1])
+            elif len(parts) == 2 and parts[0] == "library":
+                path = self._library_file(parts[1])
             else:
                 raise ValueError("not a file reference")
-        except (ValueError, OSError):
+        except (ValueError, OSError, KeyError):
             return self._refuse(404, "no such file")
         size = path.stat().st_size
         start, end, code = 0, size - 1, 200
@@ -453,8 +515,14 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True      # the player moved on
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows "reuse address" lets a second program listen on a port that is already taken: a --demo studio
+    # could then share it with the real one, and clicks meant for the demo would spend money.
+    allow_reuse_address = os.name != "nt"
+
+
 def serve(app: App, port: int = 8787) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = Server(("127.0.0.1", port), Handler)
     server.app = app
-    server.daemon_threads = True
     return server

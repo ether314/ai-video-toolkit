@@ -107,6 +107,47 @@ class StoreTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             self.store.theme("missing")
 
+    def paste(self, text, day, **more):
+        self.store.add(sources.parse_paste(text, observed_at=day, **more), "paste")
+
+    def test_a_mention_without_numbers_does_not_hide_the_numbers(self):
+        self.paste("#snow 100 Posts", "2026-12-18")
+        self.paste("#snow 150 Posts", "2026-12-20")
+        self.paste("#snow", "2026-12-23")
+        row = self.store.momentum()[0]
+        self.assertEqual((row["posts"], row["change"], row["observed_at"], row["last_seen"], row["days_seen"]),
+                         (150, 0.5, "2026-12-20", "2026-12-23", 3))
+
+    def test_only_numbers_for_the_same_window_are_compared(self):
+        self.paste("#snow 900 Posts", "2026-12-18", window="30d")
+        self.paste("#snow 100 Posts", "2026-12-20", window="7d")
+        row = self.store.momentum()[0]
+        self.assertEqual((row["change"], row["window"]), (None, "7d"))
+        self.paste("#snow 120 Posts", "2026-12-23", window="7d")
+        self.assertEqual(self.store.momentum()[0]["change"], 0.2)
+
+    def test_falling_and_stale_hashtags_add_nothing_to_a_theme(self):
+        today = date(2026, 12, 23)
+        self.store.save_theme({"name": "T", "hashtags": ["#snow"],
+                               "sources": [{"url": "https://a.example/1", "date": "2026-12-22"}]})
+        plain = self.store.themes(today=today)[0]["score"]
+        self.paste("#snow 900 Posts", "2025-12-01")                       # a year old
+        self.assertEqual(self.store.themes(today=today)[0]["score"], plain)
+        self.paste("#snow 100 Posts", "2026-12-22")                       # falling
+        ranked = self.store.themes(today=today)[0]
+        self.assertEqual((ranked["score"], ranked["seen_in_your_data"]), (plain, []))
+        self.paste("#snow 10 Posts", "2026-12-20", region="CA")           # rising in another region
+        self.paste("#snow 30 Posts", "2026-12-22", region="CA")
+        self.assertEqual(self.store.themes(today=today)[0]["seen_in_your_data"], ["snow"])
+
+    def test_themes_named_in_other_alphabets_do_not_replace_each_other(self):
+        for name in ("\u732b\u30c0\u30f3\u30b9", "\u0422\u0430\u043d\u0435\u0446", "AI \u732b", "AI \u72ac"):
+            saved = self.store.save_theme({"name": name})
+            self.assertTrue(saved["id"].isascii())
+            self.assertEqual(self.store.theme(saved["id"])["name"], name)
+            self.store.set_status(saved["id"], "ignored")          # saving again keeps the same id
+        self.assertEqual(len(self.store.themes(include_ignored=True)), 4)
+
     def test_built_in_themes_load_and_make_prompts(self):
         themes = Store(Path(self.tmp.name)).themes()
         self.assertGreaterEqual(len(themes), 10)

@@ -1,0 +1,57 @@
+{
+  "id": "inbox-extra-arm-653e23a2",
+  "sha256": "653e23a2fceca25277afa1eb32e7215e1bbaf31b8b7cb57ddc0a65bea5eb8d8d",
+  "reviews": {
+    "looks_body": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "extra arm around 4.8s"
+    },
+    "looks_morphing": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "limbs stretch and dissolve in the second half"
+    }
+  },
+  "added": "2026-12-23",
+  "note": "Sample: Limbs warp and multiply while a person jumps. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/extra-arm.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": ""
+  },
+  "results": {
+    "format": "fail",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_physics": "skip"
+  }
+}

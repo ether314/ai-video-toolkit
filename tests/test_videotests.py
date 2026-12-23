@@ -2,6 +2,7 @@
 Clips are made with ffmpeg; nothing goes online."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -11,7 +12,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from videotests import cases, checks, looks, measure, synth  # noqa: E402
+from videotests import cases, checks, looks, measure, samples, synth  # noqa: E402
 from vlogkit import media  # noqa: E402
 
 
@@ -25,7 +26,8 @@ class PlantedDefectsTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_each_defect_is_caught_and_the_clean_clip_passes(self):
-        for name, (_, _, target) in synth.DEFECTS.items():
+        for name in synth.NAMES:
+            target = synth.target(name)
             with self.subTest(name):
                 clip = synth.make(name, Path(self.tmp.name))
                 found = {r["id"]: r["status"] for r in checks.run_free(measure.measure(clip), synth.spec(name))}
@@ -49,6 +51,26 @@ class PlantedDefectsTest(unittest.TestCase):
         self.assertEqual(result["status"], "warn")
         self.assertIn("caption area", result["detail"])
         self.assertIn("right-hand buttons", result["detail"])
+
+    def test_a_saved_web_page_is_named_as_one(self):
+        page = Path(self.tmp.name) / "page.webm"
+        page.write_text("<!DOCTYPE html>\n<title>429 Too many requests</title>")
+        with self.assertRaisesRegex(measure.MeasureError, "web page"):
+            measure.info(page)
+
+    def test_a_dark_edge_is_a_warning_and_padding_is_a_failure(self):
+        def bars(y, height):
+            last = {"crop_w": 720, "crop_h": height, "crop_x": 0, "crop_y": y}
+            return checks.check_bars({"info": {"width": 720, "height": 1280}, "frames": [last]}, {})["status"]
+
+        self.assertEqual(bars(0, 1280), "pass")
+        self.assertEqual(bars(280, 1000), "warn")            # a night sky across the top
+        self.assertEqual(bars(140, 1000), "fail")            # bars above and below
+
+    def test_the_size_models_render_at_passes(self):
+        for (width, height), expected in (((1280, 704), "pass"), ((720, 1280), "pass"), ((512, 512), "fail")):
+            info = {"info": {"width": width, "height": height, "fps": 24.0}}
+            self.assertEqual(checks.check_format(info, {})["status"], expected, (width, height))
 
     def test_a_playlist_named_like_a_video_is_refused(self):
         trap = Path(self.tmp.name) / "trap.mp4"
@@ -89,6 +111,18 @@ class CasesTest(unittest.TestCase):
         self.clip.write_bytes(b"changed")
         self.assertEqual(cases.rerun_case(case)["state"], "missing")
 
+    def test_what_you_saw_can_be_marked_without_a_paid_look(self):
+        report = cases.run_tests(self.clip, synth.spec("quiet"))
+        case = cases.review(report, "looks_body", "fail", "four arms")
+        self.assertIn("looks", report["unchecked"])
+        self.assertEqual(cases.rerun_case(case)["state"], "ok")    # nothing has looked, so nothing disagrees
+        self.assertEqual(cases.score(), [])
+
+        report = cases.add_looks(report, looks.to_results({"findings": []}, [0.5, 1.5]), "clean")
+        case = cases.save_case(report)                             # once it has looked, it is held to what was seen
+        self.assertEqual(cases.rerun_case(case)["mismatches"], [("looks_body", "fail", "pass")])
+        self.assertEqual(cases.score()[0]["missed"], 1)
+
     def test_bad_ids_and_answers_are_refused(self):
         report = cases.run_tests(self.clip, synth.spec("quiet"))
         for check, answer in (("loudness", "maybe"), ("../x", "pass"), ("nosuchcheck", "pass")):
@@ -106,6 +140,18 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(len(cases.sweep(self.runs, say=said.append)), 0)
         self.assertTrue(any("broken.mp4" in line for line in said))
 
+    def test_a_transcript_of_an_earlier_render_is_not_used(self):
+        folder = self.clip.parent
+        (folder / "run.json").write_text(json.dumps({"duration": 6, "aspect": "9:16"}))
+        (folder / "plan.json").write_text(json.dumps({"lines": [{"beat": "hook", "text": "Hi", "pause_after": 0}]}))
+        sound = media.extract_audio(self.clip, folder / "stt_video.wav").read_bytes()
+        words = [{"word": "Hi", "start": 0.1, "end": 0.4}]
+        (folder / f"heard_video_{hashlib.sha1(sound).hexdigest()[:10]}.json").write_text(json.dumps(words))
+        self.assertEqual(cases.spec_for(self.clip).get("heard"), words)
+        other = synth.make("good", folder)                      # a new render with different sound
+        other.replace(self.clip)
+        self.assertNotIn("heard", cases.spec_for(self.clip))
+
     def test_what_is_expected_comes_from_the_run_folder(self):
         folder = self.clip.parent
         (folder / "run.json").write_text(json.dumps({"duration": 30, "aspect": "9:16", "reveal": "director"}))
@@ -118,6 +164,22 @@ class CasesTest(unittest.TestCase):
         self.assertEqual((spec["duration"], spec["single_take"], spec["loop"]), (30, True, True))
         self.assertEqual(spec["script"], "Hello there Stop.")
         self.assertEqual(spec["change_windows"], [[9.5, 11.8]])
+
+
+class SamplesTest(unittest.TestCase):
+    """The committed list of sample videos and their cases. Nothing is downloaded here."""
+
+    def test_every_sample_is_pinned_licensed_and_has_a_case(self):
+        kept = [json.loads(p.read_text(encoding="utf-8")) for p in (cases.ROOT / "testcases").glob("*.json")]
+        by_hash = {case["sha256"]: case for case in kept}
+        listed = samples.listing()
+        self.assertGreaterEqual(len(listed), 6)
+        for item in listed:
+            with self.subTest(item["file"]):
+                self.assertRegex(item["sha256"], r"^[0-9a-f]{64}$")
+                self.assertTrue(item["url"].startswith("https://"))
+                self.assertTrue(item["license"] and item["credit"] and item["page"])
+                self.assertEqual(by_hash[item["sha256"]]["video"], f"inbox/{item['file']}")
 
 
 class LooksTest(unittest.TestCase):

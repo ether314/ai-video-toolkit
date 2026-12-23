@@ -18,6 +18,7 @@ import mock_server as mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from vlogkit import config  # noqa: E402
+from webui import flow  # noqa: E402
 from webui.server import App, serve  # noqa: E402
 
 
@@ -56,6 +57,7 @@ class StudioTest(unittest.TestCase):
             VLOG_RUNS_DIR=str(self.work / "runs"), TRENDS_DATA_DIR=str(self.work / "trends"),
             VTEST_CASES_DIR=str(self.work / "cases"), VTEST_REPORTS_DIR=str(self.work / "reports"),
             VTEST_INBOX_DIR=str(self.work / "inbox"), STUDIO_UPLOADS_DIR=str(self.work / "uploads"),
+            ASSETS_DIR=str(self.work / "library"),
         )
         os.environ.pop("CARTESIA_VOICE_ID", None)
         config.RUNS_DIR = self.work / "runs"
@@ -208,6 +210,72 @@ class StudioTest(unittest.TestCase):
         status, _, data = self.request("POST", "/api/upload?kind=video&name=..%2F..%2Fclip.mp4", self.video)
         self.assertEqual(status, 200, data)
         self.assertRegex(json.loads(data)["video"], r"^inbox/clip-[0-9a-f]{8}\.mp4$")
+
+    def test_a_review_that_fails_is_not_reported_as_done(self):
+        status, _, data = self.request("POST", "/api/upload?kind=video&name=clip.mp4", self.video)
+        self.assertEqual(status, 200, data)
+        ref = json.loads(data)["video"]
+        request = {"step": "looks", "video": ref}
+        os.environ["OPENROUTER_API_KEY"] = "not-the-key"
+        quote = self.post("/api/quote", request)
+        job = self.finish_job(self.post("/api/start", {**request, "quote_id": quote["quote_id"]}))
+        self.assertEqual(job["state"], "failed", job["lines"])
+        os.environ["OPENROUTER_API_KEY"] = mock.OR_KEY
+        self.step_video("looks", ref)                              # a review that ran is done, whatever it found
+
+    def step_video(self, name, ref):
+        request = {"step": name, "video": ref}
+        quote = self.post("/api/quote", request)
+        job = self.finish_job(self.post("/api/start", {**request, "quote_id": quote["quote_id"]}))
+        self.assertEqual(job["state"], "done", "\n".join(job["lines"]))
+
+    def test_a_video_with_a_hashtag_in_its_name_plays(self):
+        (self.work / "inbox").mkdir()
+        (self.work / "inbox" / "cat dance #fyp.mp4").write_bytes(self.video)
+        url = self.get("/api/report?video=inbox%2Fcat%20dance%20%23fyp.mp4")["url"]
+        self.assertEqual(self.request("GET", url, headers={"Range": "bytes=0-3"})[0], 206)
+
+    def test_a_clip_that_would_send_a_photo_says_so(self):
+        _, _, data = self.request("POST", "/api/upload?kind=face&name=me.png", self.face)
+        theme = self.get("/api/trends")["themes"][0]["id"]
+        for face, sends in (("", False), (json.loads(data)["face"], True)):
+            _, job = self.step("clip", theme=theme, face=face, duration=5)
+            price = self.post("/api/quote", {"step": "video", "run": job["result"]["run"], "options": {}})["price"]
+            self.assertEqual("face photo" in price, sends, price)
+            time.sleep(1.1)                                        # run folders are named by the second
+
+    def test_a_step_that_rewrites_the_prompt_keeps_what_was_there(self):
+        run = self.new_run()
+        self.step("voice", run)
+        self.step("direct", run, claude=False)
+        self.post("/api/save", {"run": run, "name": "video_prompt.txt", "text": "my own words"})
+        self.step("direct", run, claude=False)
+        folder = self.work / "runs" / run
+        self.assertNotEqual((folder / "video_prompt.txt").read_text(encoding="utf-8"), "my own words")
+        kept = [p.read_text(encoding="utf-8") for p in (folder / "previous").glob("*-video_prompt.txt")]
+        self.assertIn("my own words", kept)
+        price = self.post("/api/quote", {"step": "video", "run": run, "options": {"allow_native_voice": True}})
+        self.assertIn("Claude rewrites the prompt", price["price"])
+
+    def test_finish_is_judged_by_the_newest_cuts(self):
+        run = self.new_run()
+        folder = self.work / "runs" / run
+        now = time.time()
+
+        def made(name, age):
+            (folder / name).write_bytes(b"x")
+            os.utime(folder / name, (now - age, now - age))
+
+        for name, age in (("plan.json", None), ("voice.wav", 500), ("muse_raw.mp4", 400), ("final_native.mp4", 300),
+                          ("retouch.json", 250), ("muse_edit.mp4", 200), ("final_native_edit.mp4", 100)):
+            if age is None:
+                os.utime(folder / name, (now - 600, now - 600))
+            else:
+                made(name, age)
+        finish = lambda: next(s for s in flow.describe(run)["stages"] if s["id"] == "finish")["state"]  # noqa: E731
+        self.assertNotEqual(finish(), "stale")          # the older plain cut does not matter any more
+        made("muse_edit.mp4", 50)                       # repaired again after the cuts were made
+        self.assertEqual(finish(), "stale")
 
     def test_a_trend_clip_with_no_face(self):
         themes = self.get("/api/trends")["themes"]

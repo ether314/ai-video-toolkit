@@ -9,12 +9,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from vlogkit import playbook as pb
+from vlogkit import media, playbook as pb
 
-from . import checks, measure
+from . import checks, looks, measure
 
 ROOT = Path(__file__).resolve().parent.parent
 STATUSES = (checks.PASS, checks.WARN, checks.FAIL)
@@ -79,11 +80,6 @@ def _write(path: Path, obj) -> None:
 
 
 # --------------------------------------------------------------------------- what was expected
-def _newest(folder: Path, pattern: str):
-    found = sorted(folder.glob(pattern), key=lambda p: p.stat().st_mtime)
-    return _read(found[-1]) if found else None
-
-
 def _caption_windows(ass: Path) -> list[list[float]]:
     """The split screen at the end of a finished cut is two planned changes; its labels mark them."""
     def seconds(stamp: str) -> float:
@@ -136,9 +132,37 @@ def _vlog_spec(video: Path, meta: dict, spec: dict) -> None:
             sync = _read(folder / f"sync_report{tag}.json")
             if sync and sync.get("fitted"):
                 spec["sync_worst_s"] = sync.get("worst_offset_s")
-    heard = _newest(folder, "heard_track_*.json" if final and final.group(1) == "joe" else "heard_video_*.json")
+    heard = _heard_in(video, final)
     if heard:
         spec["heard"] = heard
+
+
+def _transcript_of(folder: Path, source: Path, label: str) -> list | None:
+    """The transcript made from exactly this file's sound. vlog.py names it by a hash of that sound."""
+    if not source.is_file():
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            sound = media.extract_audio(source, Path(tmp) / "sound.wav").read_bytes()
+        except (OSError, RuntimeError):
+            return None
+    return _read(folder / f"heard_{label}_{hashlib.sha1(sound).hexdigest()[:10]}.json")
+
+
+def _heard_in(video: Path, final: re.Match | None) -> list | None:
+    """What was heard in this video's own sound, or None. Never an earlier render's transcript."""
+    folder = video.parent
+    if not final:
+        return _transcript_of(folder, video, "video")
+    if final.group(1) == "joe":                         # its sound is the recorded voice track
+        source, label = folder / "voice.wav", "track"
+    else:
+        made = next((e for e in reversed(_read(folder / "manifest.json") or [])
+                     if e.get("step") == "finish" and video.name in e.get("outputs", [])), {})
+        source, label = folder / Path(made.get("source") or "muse_raw.mp4").name, "video"
+    if not source.is_file() or source.stat().st_mtime > video.stat().st_mtime:
+        return None                                     # recorded or rendered again since this cut was made
+    return _transcript_of(folder, source, label)
 
 
 def spec_for(video: Path, overrides: dict | None = None) -> dict:
@@ -167,8 +191,13 @@ def report_path(sha256: str) -> Path:
     return reports_dir() / f"{sha256[:20]}.json"
 
 
+def report_for(sha256: str) -> dict | None:
+    """The last report on the file with this checksum, if it has been tested."""
+    return _read(report_path(sha256))
+
+
 def load_report(video: Path) -> dict | None:
-    return _read(report_path(file_hash(video)))
+    return report_for(file_hash(video))
 
 
 def run_tests(video: Path, overrides: dict | None = None) -> dict:
@@ -183,6 +212,8 @@ def run_tests(video: Path, overrides: dict | None = None) -> dict:
     results = checks.run_free(measures, live)
     old = _read(report_path(sha)) or {}
     results += [r for r in old.get("results", []) if r["category"] == "looks"]
+    have = {r["id"] for r in results}
+    results += [r for r in looks.placeholders() if r["id"] not in have]
     report = {
         "video": relative(video), "sha256": sha, "info": measures["info"], "spec": spec, "results": results,
         "verdict": checks.verdict(results), "unchecked": checks.unchecked(results),
@@ -199,6 +230,8 @@ def add_looks(report: dict, results: list[dict], summary: str) -> dict:
     report["unchecked"] = checks.unchecked(report["results"])
     report["looks_summary"] = summary
     _write(report_path(report["sha256"]), report)
+    if case_for(report["sha256"]):
+        save_case(report)
     return report
 
 
@@ -280,6 +313,8 @@ def score(cases: list[dict] | None = None) -> list[dict]:
             row = table.setdefault(check_id, {"check": check_id, "reviewed": 0, "agreed": 0,
                                               "false_alarms": 0, "missed": 0})
             said = case.get("results", {}).get(check_id, entry.get("said"))
+            if said not in STATUSES:
+                continue                        # nothing has answered yet, so there is nothing to score
             row["reviewed"] += 1
             if said == entry["should_be"]:
                 row["agreed"] += 1
@@ -287,7 +322,8 @@ def score(cases: list[dict] | None = None) -> list[dict]:
                 row["false_alarms"] += 1
             elif said == checks.PASS:
                 row["missed"] += 1
-    return sorted(table.values(), key=lambda r: (r["agreed"] - r["reviewed"], r["check"]))
+    return sorted((r for r in table.values() if r["reviewed"]),
+                  key=lambda r: (r["agreed"] - r["reviewed"], r["check"]))
 
 
 def videos_to_test(runs_dir: Path | None = None) -> list[Path]:

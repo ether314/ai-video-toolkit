@@ -61,9 +61,11 @@ python studio.py            # your own runs, at http://127.0.0.1:8787
   from something that has since changed is marked out of date.
 - **Trends:** the themes, what is rising in your own numbers, headlines, and a preview for a TikTok link you paste.
 - **Tests:** every video's report, with buttons that jump to the second in question.
+- **Library:** every video you made, to search and use again (below).
 
 Free steps start at once. A paid step shows its price and waits for a second click. Before a render is bought again,
-the old one is copied to the run's `previous/` folder. The page listens on your computer only.
+the old one is copied to the run's `previous/` folder, and so is a script or prompt before a step rewrites it. The
+page listens on your computer only.
 
 | Step | Cost |
 |---|---|
@@ -100,7 +102,7 @@ python vtest.py review clip.mp4 frozen pass "why"     # say what a check should 
 python vtest.py run                                   # re-run every case
 python vtest.py score                                 # how often the checks agreed with you
 python vtest.py prove                                 # each check against a planted defect
-python vtest.py samples                               # download openly licensed AI videos to try
+python vtest.py samples                               # download 8 flawed AI videos that have test cases
 ```
 
 | Kind | Checks |
@@ -108,12 +110,38 @@ python vtest.py samples                               # download openly licensed
 | Technical | size, black bars, length, decoding, frozen, blank, flicker, unplanned cuts, sharpness, silence, clipping, loudness, fight-cut flow |
 | Speech and captions | script heard, pace, cut-off last word, lip sync offset, caption placement |
 | Holds viewers | motion and sound in the first second, loop, length |
-| Looks fake (paid) | hands, teeth, faces, same subject throughout, garbled text, morphing, physics |
+| Looks fake (paid, or your own eyes) | limbs, hands, teeth, faces, same subject throughout, garbled text, morphing, physics |
 
-A check that did not run says "not checked", never "pass". The thresholds are starting points proven on generated
-test clips, not yet on real AI renders, so expect to correct them: each correction goes into a case in `testcases/`,
-and `vtest.py run` shows when a change to a check breaks one. Commit `testcases/` to keep them. The videos themselves
-(`runs/`, `inbox/`) and your trend history (`data/`) are ignored by git.
+A check that did not run says "not checked", never "pass". You can mark what you saw on any "looks fake" line
+without paying for a review; when Claude later looks, it is held to your answer.
+
+`testcases/` starts with eight openly licensed AI videos with known flaws (four arms, an extra limb, vanishing hands,
+a missing numeral, a clip that stalls), one of them a clean control. Fetch them with `python vtest.py samples`, then
+`python vtest.py run`. The free checks cannot see the anatomy and text flaws; those cases test the visual review.
+
+The thresholds are starting points, proven on generated clips and spot-checked on those samples, not on your own
+renders, so expect to correct them: each correction goes into a case, and `vtest.py run` shows when a change to a
+check breaks one. Commit `testcases/` to keep them. The videos themselves (`runs/`, `inbox/`) and your trend history
+(`data/`) are ignored by git.
+
+## Asset library
+
+Every render, probe, repaired copy, finished cut, voice and face photo is copied into `library/` with a small SQLite
+database, together with its prompt, script, trend theme and test results. A later render cannot write over it, and
+nothing is deleted. New ones are added by themselves; for videos you made before this, run `index` once.
+
+```
+python assets.py index                      # keep what is already in runs/ and inbox/
+python assets.py add old_videos/            # keep videos from anywhere else
+python assets.py list snow                  # search titles, prompts, scripts, themes, tags, notes
+python assets.py reuse <id>                 # new run: same script, prompt, face and voice
+python assets.py reuse <id> --footage       # new run that starts from the video itself, nothing to render
+python assets.py tag <id> "hook best"
+python assets.py export <id> somewhere/
+```
+
+The same is on the studio's Library tab. `library/` is ignored by git, like `runs/`, because it holds your face and
+voice: back it up yourself, or point `ASSETS_DIR` at a synced folder.
 
 ## Check a fight scene
 

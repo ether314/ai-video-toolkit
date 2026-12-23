@@ -45,6 +45,7 @@ class PipelineTest(unittest.TestCase):
             "CARTESIA_API_KEY": mock.CARTESIA_KEY,
             "VLOG_POLL_INTERVAL": "0.05",
             "VLOG_RUNS_DIR": str(self.runs),
+            "ASSETS_DIR": f"{self.runs}-library",
             "VLOG_X264_PRESET": "ultrafast",
             "VLOG_ENV_FILE": str(Path(self.tmp.name) / "tests-never-read-the-real.env"),
         }

@@ -1,0 +1,52 @@
+{
+  "id": "inbox-sphere-torn-edges-16d823e2",
+  "sha256": "16d823e25b58571b6223fedb443dffcb26a88c3659cf3217de3c90c824c3c0e5",
+  "reviews": {
+    "other": {
+      "should_be": "warn",
+      "said": null,
+      "note": "blocky black and red corruption down both edges; no check covers it"
+    }
+  },
+  "added": "2026-12-23",
+  "note": "Sample: Blocky black and red corruption down both edges. The only sample with sound. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/sphere-torn-edges.mp4",
+  "spec": {
+    "expect_audio": true,
+    "aspect": ""
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "pass",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "pass",
+    "dead_air": "pass",
+    "clipping": "pass",
+    "loudness": "pass",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "pass",
+    "loop": "skip",
+    "length": "pass",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_physics": "skip"
+  }
+}

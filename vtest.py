@@ -29,7 +29,7 @@ def show(report: dict) -> None:
     print(f"\n{report['video']}: {report['verdict'].upper()}")
     for category, label in checks.CATEGORIES.items():
         rows = [r for r in report["results"] if r["category"] == category]
-        if rows:
+        if rows and not (category == "looks" and category in report.get("unchecked", [])):
             print(f"\n  {label}")
             for r in rows:
                 print(f"    {MARK[r['status']]} {r['id']:16} {r['detail']}")
@@ -50,6 +50,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--fight", action="store_true", help="a multi-shot action clip: judge its cuts with fight-flow")
     p.add_argument("--plan", type=Path, help="fight plan to compare the cuts with")
     p.add_argument("--save", action="store_true", help="keep the result as a test case")
+    p.add_argument("--report-only", action="store_true", help="exit 0 whatever the verdict; errors still exit 1")
     sub.add_parser("sweep", help="test new videos and keep them as cases")
     p = sub.add_parser("review", help="correct one check's answer")
     p.add_argument("video", type=Path)
@@ -88,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             show(report)
             if args.save:
                 print(f"\nKept as case {cases.save_case(report)['id']}.")
-            return 1 if report["verdict"] == checks.FAIL else 0
+            return 1 if report["verdict"] == checks.FAIL and not args.report_only else 0
         if args.cmd == "sweep":
             added = cases.sweep()
             print(f"{len(added)} new case(s).")
@@ -104,6 +105,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{outcome['state']:8} {outcome['case']}")
                 for check_id, wanted, got in outcome["mismatches"]:
                     print(f"           {check_id}: should be {wanted}, got {got}")
+            if any(o["state"] == "missing" for o in outcomes):
+                print("A missing case has no video on this computer. `python vtest.py samples` fetches the sample ones.")
             return 1 if any(o["state"] == "changed" for o in outcomes) else 0
         elif args.cmd == "score":
             rows = cases.score()
@@ -115,13 +118,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "prove":
             wrong = 0
             with tempfile.TemporaryDirectory() as tmp:
-                for name, (_, _, target) in synth.DEFECTS.items():
+                for name in synth.NAMES:
+                    target = synth.target(name)
                     clip = synth.make(name, Path(tmp))
                     found = {r["id"]: r["status"] for r in checks.run_free(measure.measure(clip), synth.spec(name))}
                     bad = sorted(k for k, v in found.items() if v in ("warn", "fail"))
                     ok = (not bad) if target is None else target in bad
                     wrong += not ok
-                    print(f"{'ok  ' if ok else 'FAIL'} {name:11} flagged: {', '.join(bad) or 'nothing'}")
+                    print(f"{'ok  ' if ok else 'FAIL'} {name:12} flagged: {', '.join(bad) or 'nothing'}")
             return 1 if wrong else 0
         elif args.cmd == "samples":
             return samples.download(print)

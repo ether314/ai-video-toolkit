@@ -80,8 +80,9 @@ def main(argv: list[str] | None = None) -> int:
             if not rows:
                 print("No numbers yet. Use `paste` or `import` (feeds only give hashtag mentions).")
             for row in rows:
-                change = "new" if row["change"] is None else f"{row['change']:+.0%} {row['change_basis']}"
-                print(f"{row['observed_at']}  {row['kind']:7} {row['name'][:40]:40} {change:14} "
+                span = f" ({row['window']})" if row["window"] else ""
+                change = "new" if row["change"] is None else f"{row['change']:+.0%} {row['change_basis']}{span}"
+                print(f"{row['last_seen']}  {row['kind']:7} {row['name'][:40]:40} {change:18} "
                       f"views={row['views'] or '-'} posts={row['posts'] or '-'} [{row['authorization']}]")
         elif args.cmd == "themes":
             for item in store.themes(include_ignored=args.all):

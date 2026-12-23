@@ -1,0 +1,52 @@
+{
+  "id": "inbox-vanishing-hands-87837336",
+  "sha256": "87837336961df386fbc4c090625a149736b70bcc3899628d98d2d3734918c73b",
+  "reviews": {
+    "looks_hands": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "hands smear away between about 1.0s and 1.6s"
+    }
+  },
+  "added": "2026-12-23",
+  "note": "Sample: Hands smear away while tying a shoe, then come back. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/vanishing-hands.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": ""
+  },
+  "results": {
+    "format": "fail",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "warn",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_physics": "skip"
+  }
+}

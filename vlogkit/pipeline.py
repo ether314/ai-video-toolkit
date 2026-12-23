@@ -12,6 +12,8 @@ import hashlib
 import json
 import math
 import re
+import secrets
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +33,27 @@ AI_NOTE = "AI-generated video: picture by Muse Video 2, voice by Cartesia, made 
 
 def say(message: str = "") -> None:
     print(message, flush=True)
+
+
+def _keep(run: "Run") -> None:
+    """Copy what this run holds into the asset library. A failure here never stops a step: the run folder is
+    untouched, and `python assets.py index` picks it up later."""
+    from assetlib import library                      # here, because the library itself reads run folders
+
+    try:
+        if run.dir.resolve().parent == library.runs_dir().resolve():
+            library.record_run(run.dir)
+    except Exception as err:                          # noqa: BLE001
+        say(f"  note: not added to the asset library yet ({type(err).__name__}: {str(err)[:200]})")
+
+
+def _set_aside(run: "Run", name: str, replacement: str) -> None:
+    """Keep a copy of a file that is about to be written over, so that edits made by hand are not lost."""
+    old = run.p(name)
+    if old.is_file() and old.read_text(encoding="utf-8", errors="replace") != replacement:
+        run.p("previous").mkdir(exist_ok=True)
+        shutil.copy2(old, run.p("previous") / f"{secrets.token_hex(3)}-{name}")
+        say(f"  the {name} that was there is kept in previous/")
 
 
 # --------------------------------------------------------------------------- run folder
@@ -232,6 +255,7 @@ def step_voice(st: Settings, run: Run, *, use_claude: bool = True) -> dict:
         ]
         plan["lines"] = claude.trim_script(st, plan=plan, spans=measured, budget_s=budget, duration=duration)
         plan, notes = pb.validate_plan(plan)
+        _set_aside(run, "plan.json", json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
         run.write_json("plan.json", plan)
         show_plan(plan, duration, notes)
     media.assemble_voice(clips, pauses, lead_in=LEAD_IN, total=duration, out=run.p("voice.wav"))
@@ -246,6 +270,7 @@ def step_voice(st: Settings, run: Run, *, use_claude: bool = True) -> dict:
     run.write_json("timings.json", timings)
     run.log({"step": "voice", "voice_id": voice_id, "speech_end_s": timings["speech_end"]})
     say(f"Voice track ready: speech ends at {speech_end:.1f}s of {duration}s.  ({run.p('voice.mp3').name})")
+    _keep(run)
     return timings
 
 
@@ -273,6 +298,7 @@ def step_direct(st: Settings, run: Run, *, use_claude: bool = True, audio_ref: b
             {"t": round(max(s["start"], end - 0.3), 1), "expect": ln["visual"]}
             for s, end, ln in zip(spans, ends, plan["lines"])
         ]
+    _set_aside(run, "video_prompt.txt", prompt)
     run.p("video_prompt.txt").write_text(prompt, encoding="utf-8")
     run.write_json("frame_checks.json", checks)
     say(f"\n--- Muse prompt ({len(prompt)} chars) ---\n{prompt}\n--- end ---")
@@ -313,6 +339,7 @@ def _generate(
         audio_ref, mode = (None, "none")
         if audio_source or audio_url:
             audio_ref, mode = _audio_ref(run, audio_url, audio_source)
+        _keep(run)                                    # an earlier render is about to be written over
         payload = muse.build_payload(
             st, prompt=prompt, duration=duration, aspect=aspect, face_data_url=face_url, audio_ref_url=audio_ref
         )
@@ -340,6 +367,7 @@ def _generate(
     cost = (done.get("usage") or {}).get("cost")
     run.log({"step": label, "job_id": job["id"], "voice_reference": mode, "cost_usd": cost, "file": out_name})
     say(f"  saved {out_name}" + (f"  (billed ${cost})" if cost is not None else ""))
+    _keep(run)
     return {"mode": mode, "cost": cost}
 
 
@@ -638,6 +666,7 @@ def step_finish(
     })
     run.log({"step": "finish", "source": source, "outputs": [o.name for o in outputs], "fitted": bool(joe),
              "worst_lip_offset_s": worst})
+    _keep(run)
     say(f"\nFinished cuts for phones ({width}x{height}, captions inside the app-safe area):")
     say(f"  {outputs[0]}   <- the video's own voice; lips are in sync by construction")
     if joe:
@@ -701,6 +730,7 @@ def step_retouch(st: Settings, run: Run, *, config: str = "retouch.json", source
     say(f"Wrote {run.p(out)}: {report['frames_out']} frames ({report['frames_out'] / report['fps']:.2f}s)"
         + (f", frames {cut[0]}-{cut[1] - 1} cut out" if cut else "")
         + f", {report['zones']} tooth zone(s)" + (", snow layer" if report["snow"] else "") + ".")
+    _keep(run)
     say(f"Next: python vlog.py finish --source {out}")
     return run.p(out)
 

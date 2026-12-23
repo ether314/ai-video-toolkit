@@ -10,7 +10,7 @@ from pathlib import Path
 from . import cases
 
 MANIFEST = Path(__file__).with_name("samples.json")
-USER_AGENT = "ai-video-toolkit-samples/1.0"
+USER_AGENT = "sample-downloader/1.0"
 MAX_BYTES = 40_000_000
 
 

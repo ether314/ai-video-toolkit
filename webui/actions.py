@@ -140,7 +140,7 @@ def build(step: str, run_id: str | None, video: str | None, options: dict) -> di
         info = measure.info(path)
         spec = cases.spec_for(path)
         usd = looks.estimate_usd(info["duration"], reference=bool(spec.get("reference")))
-        job.update(script="vtest.py", key=video, args=["check", str(path), "--looks", "--yes"], ok_codes=(0, 1))
+        job.update(script="vtest.py", key=video, args=["check", str(path), "--looks", "--yes", "--report-only"])
         paid(f"Claude looks at {len(looks.frame_times(info['duration']))} frames: about ${usd:.2f}",
              "openrouter", usd=usd)
         return job
@@ -163,14 +163,18 @@ def build(step: str, run_id: str | None, video: str | None, options: dict) -> di
             args.append("--no-claude")
     elif step in ("probe", "video"):
         args += _audio_url(options) + ["--yes"]
+        fallback = ""
         if step == "video" and _flag(options, "allow_native_voice", False):
             args.append("--allow-native-voice")
+            fallback = (". If Muse rejects the recorded voice, Claude rewrites the prompt (a few cents; yours is kept "
+                        "in previous/) and Muse voices the speaker")
         if (folder / f"{step}.job.json").is_file():
             job.update(needs=["openrouter"], price="free: collects the render already paid for")
         else:
             seconds = 4 if step == "probe" else int(meta.get("duration") or 0)
             usd = round(seconds * price_per_second(st), 2)
-            paid(f"{seconds}s of Muse Video 2: about ${usd:.2f}", "openrouter", usd=usd)
+            sends = ", sending the face photo" if meta.get("kind") == "clip" and (folder / "face.jpg").is_file() else ""
+            paid(f"{seconds}s of Muse Video 2: about ${usd:.2f}{sends}{fallback}", "openrouter", usd=usd)
     elif step == "critique":
         paid(f"Claude reviews keyframes: {CENTS}", "openrouter")
     elif step == "finish":

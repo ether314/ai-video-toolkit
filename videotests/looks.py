@@ -12,9 +12,10 @@ from pathlib import Path
 from vlogkit import claude, media
 from vlogkit.config import Settings
 
-from .checks import FAIL, PASS, WARN, result
+from .checks import FAIL, PASS, SKIP, WARN, result
 
 DEFECTS = {
+    "body": "Arms, legs and body look right",
     "hands": "Hands look right",
     "teeth": "Teeth and mouth look right",
     "face": "Faces look right",
@@ -50,7 +51,7 @@ SCHEMA = {
     },
 }
 
-SYSTEM = """You review still frames from an AI-generated video before it is posted. Report only defects you can actually see in a frame, each with the frame number. "major" means an ordinary viewer scrolling on a phone would notice it; "minor" means only a careful look finds it. Do not report style choices, motion blur, or a change the creator asked for (listed under "intended"). For "identity", compare how the subject looks from frame to frame and against the reference picture if one is given: hair, facial features, clothing and proportions. Never say or guess who anyone is. An empty findings list is a good answer when the frames are clean."""
+SYSTEM = """You review still frames from an AI-generated video before it is posted. Report only defects you can actually see in a frame, each with the frame number. "major" means an ordinary viewer scrolling on a phone would notice it; "minor" means only a careful look finds it. "body" covers extra, missing, merged or impossibly bent limbs. Do not report style choices, motion blur, or a change the creator asked for (listed under "intended"). For "identity", compare how the subject looks from frame to frame and against the reference picture if one is given: hair, facial features, clothing and proportions. Never say or guess who anyone is. An empty findings list is a good answer when the frames are clean."""
 
 
 def frame_times(duration: float, count: int = MAX_FRAMES) -> list[float]:
@@ -80,6 +81,12 @@ def judge(st: Settings, video: Path, *, duration: float, reference: Path | None 
         reply = claude.chat_json(st, system=SYSTEM, user=user, schema=SCHEMA, name="video_looks", images=images,
                                  max_tokens=16000)
     return to_results(reply, [t for t, _ in frames]), str(reply.get("summary", ""))[:600]
+
+
+def placeholders() -> list[dict]:
+    """One skipped result per defect kind, so that a person can mark what they saw without paying for a look."""
+    return [result(f"looks_{kind}", "looks", title, SKIP, "not checked: ask for a look, or mark what you see")
+            for kind, title in DEFECTS.items()]
 
 
 def to_results(reply: dict, times: list[float]) -> list[dict]:

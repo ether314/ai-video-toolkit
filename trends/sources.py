@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .records import Signal, count, web_url
 
-USER_AGENT = "ai-video-toolkit-feed-reader/1.0"
+USER_AGENT = "feed-reader/1.0"
 MAX_BYTES = 4_000_000
 FEEDS_FILE = Path(__file__).with_name("feeds.json")
 

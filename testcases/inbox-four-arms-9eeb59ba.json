@@ -1,0 +1,57 @@
+{
+  "id": "inbox-four-arms-9eeb59ba",
+  "sha256": "9eeb59ba54a75f83e2188772e2d807c321e64969b4b3f5b31422595ef44a5ed8",
+  "reviews": {
+    "looks_body": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "four arms in every frame"
+    },
+    "flicker": {
+      "should_be": "fail",
+      "said": "fail",
+      "note": "frame brightness swings by up to 11 levels"
+    }
+  },
+  "added": "2026-12-23",
+  "note": "Sample: A jumping jack with four arms in every frame; brightness flickers. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/four-arms.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": ""
+  },
+  "results": {
+    "format": "fail",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "fail",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "warn",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_physics": "skip"
+  }
+}

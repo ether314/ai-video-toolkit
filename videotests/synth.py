@@ -1,6 +1,6 @@
 """Clips with one known defect each, made by ffmpeg, so every check can be shown to work.
 
-`good` passes everything; each other clip is `good` with one thing wrong.
+`good` passes everything; each other defect is `good` with one thing wrong. Lookalikes must pass too.
 """
 from __future__ import annotations
 
@@ -40,12 +40,41 @@ DEFECTS: dict[str, tuple[str, str, str | None]] = {
 }
 
 
+_FRAMES = SECONDS * 24
+_MOUTH = "drawbox=x=320:y={y}:w=80:h={h}:color=0x441111:t=fill:enable='{when}(mod(t,0.3),0.15)'"
+# Good clips that a cruder check once called broken: name -> (picture source, video filter)
+LOOKALIKES: dict[str, tuple[str, str]] = {
+    # a smooth 4 pixels a second: every step is tiny, so frame to frame it looks held
+    "slow_pan": ("mandelbrot=size=820x1280:rate=24",
+                 f"trim=end_frame=1,loop=loop={_FRAMES - 1}:size=1,setpts=N/24/TB,perspective=eval=frame:"
+                 "x0='4*on/24':y0=0:x1='W+4*on/24':y1=0:x2='4*on/24':y2=H:x3='W+4*on/24':y3=H,"
+                 f"crop={SIZE.replace('x', ':')}:0:0,setsar=1"),
+    "talking_head": (f"color=c=0x8899aa:size={SIZE}:rate=24:duration={SECONDS}",
+                     "drawbox=x=200:y=380:w=320:h=420:color=0xc99a7a:t=fill,"
+                     "drawbox=x=200:y=300:w=320:h=90:color=0x3b2a1f:t=fill,"
+                     "drawbox=x=260:y=500:w=50:h=24:color=0x222222:t=fill,"
+                     "drawbox=x=410:y=500:w=50:h=24:color=0x222222:t=fill,"
+                     + _MOUTH.format(y=680, h=16, when="lt") + "," + _MOUTH.format(y=670, h=42, when="gte")),
+}
+NAMES = [*DEFECTS, *LOOKALIKES]
+
+
+def target(name: str) -> str | None:
+    """The check a clip must trip, or None for a clip that nothing may flag."""
+    return DEFECTS[name][2] if name in DEFECTS else None
+
+
 def make(name: str, folder: Path) -> Path:
-    video_filter, audio_filter, _ = DEFECTS[name]
+    if name in LOOKALIKES:
+        picture, chain = LOOKALIKES[name]
+        audio_filter = "volume=2.5"
+    else:
+        video_filter, audio_filter, _ = DEFECTS[name]
+        picture, chain = _PICTURE, _video_filter(video_filter)
     out = Path(folder) / f"{name}.mp4"
     subprocess.run(
-        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", _PICTURE,
-         "-f", "lavfi", "-i", _TONE, "-filter_complex", f"[0:v]{_video_filter(video_filter)}[v];[1:a]{audio_filter}[a]",
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", picture,
+         "-f", "lavfi", "-i", _TONE, "-filter_complex", f"[0:v]{chain}[v];[1:a]{audio_filter}[a]",
          "-map", "[v]", "-map", "[a]", "-t", str(SECONDS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
          "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", str(out)],
         check=True,
@@ -54,5 +83,6 @@ def make(name: str, folder: Path) -> Path:
 
 
 def spec(name: str) -> dict:
-    """What every synthetic clip was meant to be."""
-    return {"expect_audio": True, "aspect": "9:16", "duration": SECONDS, "single_take": True, "loop": True}
+    """What a synthetic clip was meant to be. Only the moving test picture is made to loop."""
+    return {"expect_audio": True, "aspect": "9:16", "duration": SECONDS, "single_take": True,
+            "loop": name not in LOOKALIKES}

@@ -1,0 +1,57 @@
+{
+  "id": "inbox-clock-missing-two-21842e4e",
+  "sha256": "21842e4e73d95e1a307611a9bf395216d63020dc86a098dc1234696b98c714e2",
+  "reviews": {
+    "looks_text": {
+      "should_be": "warn",
+      "said": "skip",
+      "note": "no numeral II between I and III"
+    },
+    "opening_motion": {
+      "should_be": "pass",
+      "said": "pass",
+      "note": "hands and gears visibly turn from the first frame"
+    }
+  },
+  "added": "2026-12-23",
+  "note": "Sample: A clock face with no numeral II, barely moving. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/clock-missing-two.webm",
+  "spec": {
+    "expect_audio": false,
+    "aspect": ""
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_physics": "skip"
+  }
+}

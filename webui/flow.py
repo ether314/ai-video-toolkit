@@ -119,6 +119,7 @@ def describe(run_id: str, jobs: list[dict] | None = None) -> dict:
     plan = read_json(folder / "plan.json")
     theme = meta.get("theme") or None
     clip = meta.get("kind") == "clip"
+    cut_from = "muse_raw.mp4"                      # the picture the newest finished cuts were made from
     p = folder.joinpath
 
     stages = [{
@@ -161,8 +162,14 @@ def describe(run_id: str, jobs: list[dict] | None = None) -> dict:
                                            [p("muse_raw.mp4")], optional=True),
               "repair teeth, snow, cut dead air", _files(folder, "muse_edit.mp4"), editable="retouch.json")
         finals = sorted(f.name for f in folder.glob("final_*.mp4") if FINALS.fullmatch(f.name))
+        # Cuts made from different pictures sit side by side, so only the newest set says where this stands.
+        sets: dict[str, list[str]] = {}
+        for name in finals:
+            sets.setdefault(FINALS.fullmatch(name).group(2) or "", []).append(name)
+        tag, newest = max(sets.items(), key=lambda s: max(_mtime(p(n)) for n in s[1]), default=("", []))
+        cut_from = "muse_edit.mp4" if tag == "_edit" else "muse_raw.mp4"
         stage("finish", "Finish",
-              _state([p(n) for n in finals] or [p("final_native.mp4")], [p("muse_raw.mp4"), p("plan.json")],
+              _state([p(n) for n in newest] or [p("final_native.mp4")], [p(cut_from), p("plan.json")],
                      [p("muse_raw.mp4"), p("voice.wav")]),
               "captions, loudness, phone size", _files(folder, *finals))
 
@@ -177,7 +184,10 @@ def describe(run_id: str, jobs: list[dict] | None = None) -> dict:
     # Something made from an out-of-date step is out of date too, even if its own inputs look older.
     states = {item["id"]: item["state"] for item in stages}
     for item in stages:
-        behind = [n for n in MADE_FROM.get(item["id"], ()) if states.get(n) == "stale"]
+        made_from = MADE_FROM.get(item["id"], ())
+        if item["id"] == "finish" and cut_from == "muse_edit.mp4":
+            made_from += ("retouch",)
+        behind = [n for n in made_from if states.get(n) == "stale"]
         if behind and item["state"] == "done":
             item["state"] = states[item["id"]] = "stale"
 

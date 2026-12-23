@@ -1,0 +1,52 @@
+{
+  "id": "inbox-stalls-at-end-f3d95581",
+  "sha256": "f3d955815ab31b8115adf8d879a6fa0faf3f3fa25411edaaf2decc44707aec7d",
+  "reviews": {
+    "frozen": {
+      "should_be": "fail",
+      "said": "fail",
+      "note": "the picture stops for the last second and a half"
+    }
+  },
+  "added": "2026-12-23",
+  "note": "Sample: Paper folding that stops moving for the last second and a half. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/stalls-at-end.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": ""
+  },
+  "results": {
+    "format": "fail",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "fail",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_physics": "skip"
+  }
+}

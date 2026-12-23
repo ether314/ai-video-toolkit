@@ -5,6 +5,7 @@ A theme is something you could make a video about. Signals pile up over time; th
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import asdict, dataclass, fields
 from datetime import date
@@ -59,7 +60,12 @@ def web_url(url: str) -> bool:
 
 
 def slug(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", text.casefold()).strip("-")[:60] or "theme"
+    """A short ASCII id. Names that a-z cannot spell get a few characters of their hash, so that two never collide."""
+    folded = text.casefold()
+    plain = re.sub(r"[^a-z0-9]+", "-", folded).strip("-")[:60]
+    if plain and not any(c.isalnum() and not c.isascii() for c in folded):
+        return plain
+    return f"{plain[:50].strip('-') or 'theme'}-{hashlib.sha1(folded.encode('utf-8')).hexdigest()[:8]}"
 
 
 _SUFFIX = {"": 1, "k": 1_000, "m": 1_000_000, "b": 1_000_000_000}

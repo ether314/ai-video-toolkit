@@ -1,1 +1,85 @@
-{"videos": []}
+{
+  "note": "AI-generated videos with known flaws, fetched by `python vtest.py samples` into inbox/. They are not stored in this repository. The licenses are as each publisher states them (checked December 23, 2026). The matching test cases are in testcases/.",
+  "videos": [
+    {
+      "file": "four-arms.mp4",
+      "shows": "A jumping jack with four arms in every frame; brightness flickers.",
+      "url": "https://huggingface.co/datasets/faridlab/deepaction_v1/resolve/476932c3369424ca59dc1f8fb758cb3c13fe63fe/BDAnimateDiffLightning/60/a.mp4",
+      "sha256": "9eeb59ba54a75f83e2188772e2d807c321e64969b4b3f5b31422595ef44a5ed8",
+      "model": "AnimateDiff-Lightning",
+      "license": "CC BY 4.0",
+      "credit": "Bohacek and Farid, DeepAction Dataset v1.0, arXiv:2412.00526",
+      "page": "https://huggingface.co/datasets/faridlab/deepaction_v1"
+    },
+    {
+      "file": "extra-arm.mp4",
+      "shows": "Limbs warp and multiply while a person jumps.",
+      "url": "https://huggingface.co/datasets/faridlab/deepaction_v1/resolve/476932c3369424ca59dc1f8fb758cb3c13fe63fe/VideoPoet/60/a.mp4",
+      "sha256": "653e23a2fceca25277afa1eb32e7215e1bbaf31b8b7cb57ddc0a65bea5eb8d8d",
+      "model": "VideoPoet",
+      "license": "CC BY 4.0",
+      "credit": "Bohacek and Farid, DeepAction Dataset v1.0, arXiv:2412.00526",
+      "page": "https://huggingface.co/datasets/faridlab/deepaction_v1"
+    },
+    {
+      "file": "paper-from-nowhere.mp4",
+      "shows": "An empty table for the first second, then paper appears and changes into different paper.",
+      "url": "https://huggingface.co/datasets/faridlab/deepaction_v1/resolve/476932c3369424ca59dc1f8fb758cb3c13fe63fe/RunwayML/68/a.mp4",
+      "sha256": "3297d3eb8ff8a496fe03072a6b3e4c6c7d692fe430af4a667f3619589a43f3be",
+      "model": "RunwayML",
+      "license": "CC BY 4.0",
+      "credit": "Bohacek and Farid, DeepAction Dataset v1.0, arXiv:2412.00526",
+      "page": "https://huggingface.co/datasets/faridlab/deepaction_v1"
+    },
+    {
+      "file": "vanishing-hands.mp4",
+      "shows": "Hands smear away while tying a shoe, then come back.",
+      "url": "https://huggingface.co/datasets/faridlab/deepaction_v1/resolve/476932c3369424ca59dc1f8fb758cb3c13fe63fe/StableDiffusion/21/a.mp4",
+      "sha256": "87837336961df386fbc4c090625a149736b70bcc3899628d98d2d3734918c73b",
+      "model": "Stable Diffusion video",
+      "license": "CC BY 4.0",
+      "credit": "Bohacek and Farid, DeepAction Dataset v1.0, arXiv:2412.00526",
+      "page": "https://huggingface.co/datasets/faridlab/deepaction_v1"
+    },
+    {
+      "file": "stalls-at-end.mp4",
+      "shows": "Paper folding that stops moving for the last second and a half.",
+      "url": "https://huggingface.co/datasets/faridlab/deepaction_v1/resolve/476932c3369424ca59dc1f8fb758cb3c13fe63fe/CogVideoX5B/59/a.mp4",
+      "sha256": "f3d955815ab31b8115adf8d879a6fa0faf3f3fa25411edaaf2decc44707aec7d",
+      "model": "CogVideoX-5B",
+      "license": "CC BY 4.0",
+      "credit": "Bohacek and Farid, DeepAction Dataset v1.0, arXiv:2412.00526",
+      "page": "https://huggingface.co/datasets/faridlab/deepaction_v1"
+    },
+    {
+      "file": "hair-brushing.mp4",
+      "shows": "A control: moving, sharp, 2048x1152. The free checks should pass it.",
+      "url": "https://huggingface.co/datasets/faridlab/deepaction_v1/resolve/476932c3369424ca59dc1f8fb758cb3c13fe63fe/Veo/20/a.mp4",
+      "sha256": "45cc90537cb0e16df72d8ea3729dde5fd1ba219c82f465ccfd97df3166f658c8",
+      "model": "Veo",
+      "license": "CC BY 4.0",
+      "credit": "Bohacek and Farid, DeepAction Dataset v1.0, arXiv:2412.00526",
+      "page": "https://huggingface.co/datasets/faridlab/deepaction_v1"
+    },
+    {
+      "file": "clock-missing-two.webm",
+      "shows": "A clock face with no numeral II, barely moving.",
+      "url": "https://upload.wikimedia.org/wikipedia/commons/0/03/Clock_by_Veo_2.webm",
+      "sha256": "21842e4e73d95e1a307611a9bf395216d63020dc86a098dc1234696b98c714e2",
+      "model": "Veo 2",
+      "license": "CC0 1.0",
+      "credit": "Veo 2, prompted by FallingGravity",
+      "page": "https://commons.wikimedia.org/wiki/File:Clock_by_Veo_2.webm"
+    },
+    {
+      "file": "sphere-torn-edges.mp4",
+      "shows": "Blocky black and red corruption down both edges. The only sample with sound.",
+      "url": "https://archive.org/download/6989b-74b-0bc-0819190a-0b-24adce-097da/gen_01k75hsrxte4mbqrsgast3w7z5.mp4",
+      "sha256": "16d823e25b58571b6223fedb443dffcb26a88c3659cf3217de3c90c824c3c0e5",
+      "model": "Sora 2",
+      "license": "CC0 1.0 as marked by the uploader",
+      "credit": "Maen, on the Internet Archive",
+      "page": "https://archive.org/details/6989b-74b-0bc-0819190a-0b-24adce-097da"
+    }
+  ]
+}
