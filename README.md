@@ -6,8 +6,9 @@ Tools for making short vertical videos with Meta's Muse Video 2, and for checkin
 |---|---|---|
 | `fightflow/` | Checks an action scene's plan before you pay for a render, then measures whether the cuts in the finished clip flow | Node |
 | `vlogkit/` + `vlog.py` | Turns one photo and a cloned voice into a 30-second vlog: script, voice, render, captions, repair | Python |
+| `editkit/` + `edit.py` | Cuts beat-synced TikTok edits from a song and a folder of clips | Python |
 | `fitvideo.py` | Splits big videos so they fit on GitHub, automatically on every commit, and joins them back | Python |
-| `tests/` | Runs the vlog pipeline against a local mock server, and tests `fitvideo.py`, at no cost | Python |
+| `tests/` | Runs the vlog pipeline against a local mock server, and tests `edit.py` and `fitvideo.py`, at no cost | Python |
 
 ## Setup
 
@@ -53,6 +54,73 @@ node fightflow/bin/fightflow.cjs check clip.mp4 --sheet cuts.png
 
 `lint` checks the plan, `build` prints the prompt, and `check` measures a finished clip. The checker is tuned for
 fights, so a quiet scene can fail just for holding still. See [fightflow/SKILL.md](fightflow/SKILL.md).
+
+## Make a TikTok edit
+
+```
+pip install -r requirements.txt -r requirements-edit.txt
+```
+
+Put some clips in `library/` (your own, or downloaded stock) and a song anywhere, then:
+
+```
+python edit.py make --music music/song.mp3 --footage library/night-drive --style phonk --title "NIGHT DRIVE"
+```
+
+The video lands in `edits/<name>/edit.mp4` at 1080x1920, with its loudness matched, the cuts on the beat and the
+drop where the style wants it. It is a whole number of bars long, so it loops cleanly.
+
+| Style | Looks like |
+|---|---|
+| `phonk` | Dark car and gym edit: slow muffled build, then hard cuts, punch zooms, shake and flashes |
+| `velocity` | Speed ramps: each shot rushes in, hangs in slow motion, rushes out |
+| `cinematic` | Travel film: long slow-motion shots, letterbox, grain, soft fades |
+| `y2016` | The 2016 throwback: warm faded colour, glow and grain |
+| `clean` | Plain beat cuts for products and vlogs |
+
+### Making many of them quickly
+
+```
+python edit.py make --music music/song.mp3 --draft --variants 3   # three quick takes; pick one
+python edit.py reroll edits/NAME/plan.json 3 7                     # new footage for shots 3 and 7 only
+python edit.py render edits/NAME/plan.json                         # full quality, or after editing the plan by hand
+```
+
+- `sheet.jpg` numbers every shot, so you can say which one to change.
+- `plan.json` holds the whole edit: the clip, start second, speed ramp and effects of each shot.
+- Shots are cached. After a change, only the shots that differ are rendered again.
+- `--fx slowed-reverb`, `--fx sped-up` or `--fx bass-boost` reworks the song first, and the cuts follow the new tempo.
+- `--behind` tucks the title behind the car or person. It works on a whole subject that stands out; on roads,
+  traffic and close-ups the title stays on top.
+- `--title-look 3d` renders the title in Blender, and `python edit.py background grid` (or `tunnel`) makes looping
+  footage of your own.
+
+Styles are a few lines each in [editkit/styles.py](editkit/styles.py). Add your own there.
+
+### Stock footage
+
+With a free [Pexels](https://www.pexels.com/api/) or [Pixabay](https://pixabay.com/api/docs/) key in `.env`:
+
+```
+python edit.py fetch "red sports car night" --count 8
+```
+
+Clips are saved under `library/`, with their authors and licences in `credits.json`. Both licences allow commercial
+use without credit, but not passing the clips on as they are, so keep `library/` out of public places (git already
+ignores it). Pexels asks you to credit it where you can.
+
+[Mixkit](https://mixkit.co/free-stock-video/) has good free clips and music too. Download those by hand: its
+[terms](https://mixkit.co/terms/) forbid scripted bulk downloads. Check each item's licence, since some videos are
+for personal use only.
+
+### Before you post
+
+- **Music:** a licence for a file does not stop TikTok's copyright check from muting it. To use a trending sound, run
+  with `--silent`, then add the sound inside TikTok; the tool prints where in the song to start it. Business accounts
+  can only use TikTok's Commercial Music Library for in-app sounds.
+- **Originality:** TikTok keeps unoriginal or reused material out of For You unless you add something new. Mix in
+  your own footage.
+- **AI label:** turn it on for generated or heavily altered footage that looks real.
 
 ## Fit big videos on GitHub
 

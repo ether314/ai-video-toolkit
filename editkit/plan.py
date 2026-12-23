@@ -1,0 +1,204 @@
+"""Turns a song's beats and a pile of shots into a cut list.
+
+The result is plain JSON, so one bad shot can be swapped by hand and only that shot is rendered again.
+"""
+from __future__ import annotations
+
+import random
+
+import numpy as np
+
+from editkit import styles
+
+FPS = 30
+_EDGE = 0.06        # seconds kept clear of each end of a shot, so a neighbouring scene never flashes through
+
+
+def source_times(frames: int, fps: float, speed: list[float]) -> tuple[np.ndarray, float]:
+    """For each output frame, how many seconds into the shot's source to sample, and the total used.
+
+    `speed` is one playback speed, or several spread evenly across the shot and eased between.
+    """
+    fine = np.linspace(0.0, 1.0, frames * 4 + 1)
+    knots = np.asarray(speed, dtype=float)
+    rate = np.interp(fine, np.linspace(0.0, 1.0, len(knots)), knots) if len(knots) > 1 else np.full_like(fine, knots[0])
+    step = (frames / fps) / (frames * 4)
+    elapsed = np.concatenate([[0.0], np.cumsum((rate[1:] + rate[:-1]) / 2) * step])
+    return elapsed[:-1:4], float(elapsed[-1])
+
+
+def _beat_time(times: list[float], index: int, period: float) -> float:
+    return times[index] if index < len(times) else times[-1] + (index - len(times) + 1) * period
+
+
+def song_window(beats, style: styles.Style, seconds: float, start: float | None) -> tuple[int, int]:
+    """(first beat, number of beats): whole bars, so the edit loops, with the drop where the style wants it."""
+    period = 60.0 / beats.bpm
+    count = max(8, round(seconds / period / 4) * 4)
+    phase = beats.drop % 4
+    if start is not None:
+        first = min(range(len(beats.times)), key=lambda i: abs(beats.times[i] - start))
+    else:
+        first = beats.drop - round(style.drop_at * count / 4) * 4
+    last_fit = len(beats.times) - 1 - count
+    if start is None and first > last_fit:
+        first = last_fit - (last_fit - phase) % 4
+    if first < 0:
+        first = phase
+    return first, max(4, min(count, len(beats.times) - first + 3))
+
+
+def _window(values: list[float], shot, t_in: float, length: float) -> float:
+    """The mean of a per-half-second measure of `shot` over one stretch of it."""
+    if not values:
+        return 0.0
+    a = int(max(t_in - shot.start, 0.0) / 0.5)
+    b = max(a + 1, int(np.ceil((t_in + length - shot.start) / 0.5)))
+    part = values[a:b] or values[-1:]
+    return float(sum(part) / len(part))
+
+
+def _motion(shot, t_in: float, length: float) -> float:
+    return _window(shot.motion, shot, t_in, length)
+
+
+def _glare(shot, t_in: float, length: float) -> float:
+    """How much a stretch is spoiled by headlights or sky burnt out to white; a little is normal."""
+    return max(0.0, _window(getattr(shot, "blown", []), shot, t_in, length) - 0.12)
+
+
+def _pick(shots: list, need: float, rng: random.Random, used: dict, previous: str | None, hot: bool):
+    """A shot and where to start in it: fresh footage first, never the same file twice running,
+    and after the drop the busiest moments."""
+    def room(shot) -> float:
+        return shot.end - shot.start - 2 * _EDGE
+
+    def score(shot) -> float:
+        taken = used.get(shot.path, [])
+        busy = _motion(shot, shot.start, shot.end - shot.start)
+        return (rng.random() + (1.6 * busy if hot else -0.3 * busy) - 6 * _glare(shot, shot.start, shot.end - shot.start)
+                - 1.5 * len(taken) - (10 if shot.path == previous else 0) - (3 if room(shot) < need else 0))
+
+    shot = max(shots, key=score)
+    first, last = shot.start + _EDGE, shot.end - _EDGE - need
+    if shot.is_image or last <= first:
+        return shot, first if not shot.is_image else 0.0
+    if shot.end - shot.start > 600:                 # a still, or something with no real end
+        last = first
+    taken = used.get(shot.path, [])
+
+    def worth(t: float) -> float:
+        overlap = sum(max(0.0, min(t + need, b) - max(t, a)) for a, b in taken) / max(need, 1e-6)
+        return rng.random() * 0.35 + (_motion(shot, t, need) if hot else 0.0) - 2.0 * overlap - 12 * _glare(shot, t, need)
+
+    spots = [first + i * 0.25 for i in range(int((last - first) / 0.25) + 1)] or [first]
+    return shot, max(spots, key=worth)
+
+
+def reroll(plan: dict, shots: list, numbers: list[int], seed: int) -> dict:
+    """Swap the footage of the given shots (numbered from 1), keeping their timing and effects."""
+    segments = plan["segments"]
+    wrong = [n for n in numbers if not 1 <= n <= len(segments)]
+    if wrong:
+        raise ValueError(f"there is no shot {wrong[0]}; this edit has {len(segments)}")
+    rng = random.Random(seed)
+    drop = plan["music"].get("drop")
+    for number in numbers:
+        index = number - 1
+        segment = segments[index]
+        offset = sum(s["frames"] for s in segments[:index])
+        used: dict[str, list] = {}
+        for other in segments:                       # the shot being replaced counts, so it is not picked again
+            span = source_times(other["frames"], plan["fps"], other["speed"])[1]
+            used.setdefault(other["clip"], []).append((other["in"], other["in"] + span))
+        _, need = source_times(segment["frames"], plan["fps"], segment["speed"])
+        choices = [s for s in shots if s.path != segment["clip"]] or shots
+        previous = segments[index - 1]["clip"] if index else None
+        after = drop is not None and offset >= round(drop * plan["fps"])
+        shot, t_in = _pick(choices, need, rng, used, previous, hot=after)
+        have = shot.end - shot.start - 2 * _EDGE
+        if not shot.is_image and need > have:
+            segment["speed"] = [round(v * max(have, 0.1) / need, 3) for v in segment["speed"]]
+        segment.update(clip=shot.path, image=shot.is_image, fps=round(shot.fps, 3), hdr=shot.hdr, bt601=shot.bt601,
+                       focus=round(shot.focus, 3), **{"in": round(t_in, 3)})
+    return plan
+
+
+def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: int = 0,
+          start: float | None = None, title: str = "", drop_title: str = "", title_look: str = "flat",
+          color: str = "#ff2d95", behind: bool = False, fps: int = FPS) -> dict:
+    """The edit as a dictionary: settings, one entry per shot, and the titles."""
+    style = styles.get(style_name)
+    if not shots:
+        raise ValueError("no footage to cut from")
+    rng = random.Random(seed)
+    period = 60.0 / beats.bpm
+    first, count = song_window(beats, style, seconds, start)
+    origin = _beat_time(beats.times, first, period)
+
+    def frame_at(beat: int) -> int:
+        return round((_beat_time(beats.times, first + beat, period) - origin) * fps)
+
+    segments, used, previous = [], {}, None
+    beat, step = 0, 0
+    while beat < count:
+        here = first + beat
+        after = here >= beats.drop
+        if after:
+            length = style.drop_beats[step % len(style.drop_beats)]
+            step += 1
+        else:
+            length = min(style.intro_beats, beats.drop - here)
+        length = min(length, count - beat)
+        frames = frame_at(beat + length) - frame_at(beat)
+        speed = list(style.drop_speed if after else style.intro_speed)
+        _, need = source_times(frames, fps, speed)
+        shot, t_in = _pick(shots, need, rng, used, previous, hot=after)
+        have = shot.end - shot.start - 2 * _EDGE
+        if not shot.is_image and need > have:       # a short clip is slowed to last the whole shot
+            speed = [round(v * max(have, 0.1) / need, 3) for v in speed]
+            need = max(have, 0.1)
+        used.setdefault(shot.path, []).append((t_in, t_in + need))
+        previous = shot.path
+        bar_start = (here - beats.drop) % 4 == 0
+        is_drop = here == beats.drop
+        flash = 0.0
+        if style.flash != "none" and is_drop:
+            flash = 0.95
+        elif style.flash == "bar" and after and bar_start:
+            flash = 0.55
+        push = [1.0, 1.0 + style.zoom]
+        if len(segments) % 2:
+            push.reverse()
+        segments.append({
+            "frames": frames, "clip": shot.path, "in": round(t_in, 3), "speed": speed,
+            "focus": round(shot.focus, 3), "zoom": [round(z, 3) for z in push],
+            "punch": round(style.punch * (1.0 if after else 0.35), 3),
+            "shake": style.shake if after and bar_start else 0.0,
+            "flash": flash, "rgb": style.rgb if after else 0.0, "dip": style.dip,
+            "image": shot.is_image, "fps": round(shot.fps, 3), "hdr": shot.hdr, "bt601": shot.bt601,
+        })
+        beat += length
+
+    total = frame_at(count)
+    drop_beat = beats.drop - first
+    drop_frame = frame_at(drop_beat) if 0 <= drop_beat < count else None
+    titles = []
+    if title:
+        end = drop_frame if drop_frame and drop_frame >= fps else min(total, round(2.5 * fps))
+        titles.append({"text": title, "from": 0, "to": end, "look": title_look, "color": color, "behind": behind})
+    if drop_title and drop_frame is not None:
+        end = min(total, frame_at(drop_beat + 4))
+        titles.append({"text": drop_title, "from": drop_frame, "to": end, "look": title_look, "color": color,
+                       "behind": behind})
+
+    return {
+        "version": 1, "style": style_name, "seed": seed, "fps": fps, "frames": total,
+        "music": {
+            "start": round(origin, 3), "bpm": round(beats.bpm, 2), "muffle": style.muffle, "sfx": style.sfx,
+            "drop": None if drop_frame is None else round(_beat_time(beats.times, beats.drop, period) - origin, 3),
+        },
+        "look": {"grade": style.grade, "grain": style.grain, "vignette": style.vignette,
+                 "bloom": style.bloom, "letterbox": style.letterbox},
+        "segments": segments, "titles": titles,
+    }

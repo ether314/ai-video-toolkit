@@ -1,0 +1,16 @@
+# Extra packages for edit.py, the beat-synced editor. ffmpeg must also be on your PATH.
+#   pip install -r requirements.txt -r requirements-edit.txt
+numpy>=1.26
+opencv-python>=4.9
+librosa>=0.11
+scenedetect>=0.6.4
+pedalboard>=0.9        # audio effects; this library is GPL-3.0
+soundfile>=0.12
+soxr>=0.3
+scipy>=1.10
+Pillow>=10
+onnxruntime>=1.17      # `--behind`: titles behind the car or person
+
+# Blender is only needed for `--title-look 3d` and `edit.py background`. Either of these works:
+#   pip install bpy        (needs Python 3.13)
+#   or install the app from https://www.blender.org and put `blender` on your PATH (or set BLENDER=...)
