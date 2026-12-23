@@ -101,6 +101,10 @@ class LibraryTest(unittest.TestCase):
         cases.run_tests(library.file_of(library.get(sha)), synth.spec("good"))   # results follow the file
         self.assertIsNotNone(library.search()[0]["verdict"])
         self.assertEqual(library.search(verdict="fail"), [])
+        tested = library.search()[0]
+        self.assertEqual(library.search(format_verdict=tested["format_verdict"]), [tested])
+        other = "pass" if tested["format_verdict"] != "pass" else "fail"
+        self.assertEqual(library.search(format_verdict=other), [])
 
     def test_making_it_again_and_starting_from_its_footage(self):
         self.vlog()

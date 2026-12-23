@@ -26,7 +26,7 @@ MARK = {"pass": "ok  ", "warn": "WARN", "fail": "FAIL", "skip": "  - "}
 
 
 def show(report: dict) -> None:
-    print(f"\n{report['video']}: {report['verdict'].upper()}")
+    print(f"\n{report['video']}: {checks.summary(report)}")
     for category, label in checks.CATEGORIES.items():
         rows = [r for r in report["results"] if r["category"] == category]
         if rows and not (category == "looks" and category in report.get("unchecked", [])):
@@ -89,7 +89,8 @@ def main(argv: list[str] | None = None) -> int:
             show(report)
             if args.save:
                 print(f"\nKept as case {cases.save_case(report)['id']}.")
-            return 1 if report["verdict"] == checks.FAIL and not args.report_only else 0
+            failed = checks.FAIL in (report["verdict"], report["format_verdict"], report["hook_verdict"])
+            return 1 if failed and not args.report_only else 0
         if args.cmd == "sweep":
             added = cases.sweep()
             print(f"{len(added)} new case(s).")

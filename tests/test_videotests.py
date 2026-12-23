@@ -72,6 +72,30 @@ class PlantedDefectsTest(unittest.TestCase):
             info = {"info": {"width": width, "height": height, "fps": 24.0}}
             self.assertEqual(checks.check_format(info, {})["status"], expected, (width, height))
 
+    def test_wrong_format_is_not_called_broken(self):
+        def row(check_id, category, status):
+            return checks.result(check_id, category, check_id, status, "")
+
+        shape, frozen = row("format", "format", "fail"), row("frozen", "technical", "fail")
+        fine, weak = row("blank", "technical", "pass"), row("opening_motion", "hold", "warn")
+        self.assertEqual(checks.judged([shape, fine]),
+                         {"verdict": "pass", "format_verdict": "fail", "hook_verdict": "pass"})
+        self.assertEqual(checks.judged([frozen, fine]),
+                         {"verdict": "fail", "format_verdict": "pass", "hook_verdict": "pass"})
+        self.assertEqual(checks.judged([weak, fine])["verdict"], "pass")
+        self.assertEqual(checks.summary(checks.judged([shape, frozen, weak])),
+                         "BROKEN, WRONG FORMAT, may lose viewers")
+        info = {"info": {"width": 512, "height": 512, "fps": 24.0, "duration": 8.0}}
+        self.assertEqual(checks.check_format(info, {})["category"], "format")
+        self.assertEqual(checks.check_length(info, {})["category"], "format")
+
+    def test_a_silent_render_is_broken_but_a_silent_clip_from_elsewhere_only_needs_sound(self):
+        silent = {"audio": None}
+        ours = checks.check_audio(silent, {"from_run": True})
+        theirs = checks.check_audio(silent, {})
+        self.assertEqual((ours["status"], ours["category"]), ("fail", "technical"))
+        self.assertEqual((theirs["status"], theirs["category"]), ("fail", "format"))
+
     def test_a_playlist_named_like_a_video_is_refused(self):
         trap = Path(self.tmp.name) / "trap.mp4"
         trap.write_text("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:1/x.ts\n#EXT-X-ENDLIST\n")
@@ -113,7 +137,9 @@ class CasesTest(unittest.TestCase):
 
     def test_what_you_saw_can_be_marked_without_a_paid_look(self):
         report = cases.run_tests(self.clip, synth.spec("quiet"))
+        self.assertEqual(checks.summary(report).split(",")[0], "passes free checks")
         case = cases.review(report, "looks_body", "fail", "four arms")
+        self.assertEqual(cases.report_for(report["sha256"])["verdict"], "fail")       # what you saw counts
         self.assertIn("looks", report["unchecked"])
         self.assertEqual(cases.rerun_case(case)["state"], "ok")    # nothing has looked, so nothing disagrees
         self.assertEqual(cases.score(), [])
@@ -122,6 +148,18 @@ class CasesTest(unittest.TestCase):
         case = cases.save_case(report)                             # once it has looked, it is held to what was seen
         self.assertEqual(cases.rerun_case(case)["mismatches"], [("looks_body", "fail", "pass")])
         self.assertEqual(cases.score()[0]["missed"], 1)
+
+    def test_a_report_saved_before_the_split_is_read_the_new_way(self):
+        def row(check_id, status):
+            return {"id": check_id, "category": "technical", "title": check_id, "status": status,
+                    "detail": "", "times": []}
+
+        old = {"video": "inbox/x.mp4", "sha256": "ab" * 32, "verdict": "fail",
+               "results": [row("format", "fail"), row("audio", "fail"), row("frozen", "pass")]}
+        cases.report_path(old["sha256"]).parent.mkdir(parents=True, exist_ok=True)
+        cases.report_path(old["sha256"]).write_text(json.dumps(old), encoding="utf-8")
+        read = cases.report_for(old["sha256"])
+        self.assertEqual((read["verdict"], read["format_verdict"]), ("pass", "fail"))
 
     def test_bad_ids_and_answers_are_refused(self):
         report = cases.run_tests(self.clip, synth.spec("quiet"))

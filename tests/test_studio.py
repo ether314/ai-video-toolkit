@@ -3,6 +3,7 @@ Runs against the local mock of the paid services. No network, no spend."""
 from __future__ import annotations
 
 import http.client
+import importlib.util
 import json
 import os
 import subprocess
@@ -17,6 +18,8 @@ import mock_server as mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+HAVE_CV = all(importlib.util.find_spec(name) for name in ("cv2", "numpy"))
+from videotests import synth  # noqa: E402
 from vlogkit import config  # noqa: E402
 from webui import flow  # noqa: E402
 from webui.server import App, serve  # noqa: E402
@@ -92,7 +95,8 @@ class StudioTest(unittest.TestCase):
         return json.loads(data)
 
     def finish_job(self, job):
-        for _ in range(1200):
+        deadline = time.monotonic() + 600          # captioning 30 seconds of video takes minutes on a busy machine
+        while time.monotonic() < deadline:
             job = self.get(f"/api/job?id={job['id']}")
             if job["state"] != "running":
                 return job
@@ -229,6 +233,22 @@ class StudioTest(unittest.TestCase):
         job = self.finish_job(self.post("/api/start", {**request, "quote_id": quote["quote_id"]}))
         self.assertEqual(job["state"], "done", "\n".join(job["lines"]))
 
+    def test_a_wrong_shape_is_told_apart_from_a_broken_video(self):
+        wide = synth.make("good", self.work)
+        landscape = wide.with_name("wide.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wide), "-vf", "scale=1280:720", "-c:a", "copy",
+                        str(landscape)], check=True)
+        status, _, data = self.request("POST", "/api/upload?kind=video&name=wide.mp4", landscape.read_bytes())
+        self.assertEqual(status, 200, data)
+        ref = json.loads(data)["video"]
+        self.post("/api/tests/run", {"video": ref})
+        row = next(v for v in self.get("/api/tests")["videos"] if v["video"] == ref)
+        self.assertEqual((row["verdict"], row["format_verdict"]), ("pass", "fail"), row)
+        self.assertEqual((row["problems"], row["format_problems"]), ([], ["Size and shape"]))
+        kept = self.get("/api/assets?format=fail")["assets"]
+        self.assertEqual((len(kept), kept[0]["problems"], kept[0]["format_problems"]), (1, [], ["Size and shape"]))
+        self.assertEqual(self.get("/api/assets?verdict=fail")["assets"], [])
+
     def test_a_video_with_a_hashtag_in_its_name_plays(self):
         (self.work / "inbox").mkdir()
         (self.work / "inbox" / "cat dance #fyp.mp4").write_bytes(self.video)
@@ -276,6 +296,26 @@ class StudioTest(unittest.TestCase):
         self.assertNotEqual(finish(), "stale")          # the older plain cut does not matter any more
         made("muse_edit.mp4", 50)                       # repaired again after the cuts were made
         self.assertEqual(finish(), "stale")
+
+    @unittest.skipUnless(HAVE_CV, "numpy and opencv-python are optional")
+    def test_retouching_from_the_page_and_finishing_the_repaired_copy(self):
+        run = self.new_run()
+        self.step("voice", run)
+        self.step("direct", run, claude=False)
+        self.step("video", run)
+        state = lambda: {s["id"]: s["state"] for s in self.get(f"/api/run?id={run}")["stages"]}  # noqa: E731
+        example = self.get(f"/api/text?id={run}&name=retouch.json")
+        self.assertFalse(example["saved"])
+        self.post("/api/save", {"run": run, "name": "retouch.json", "text": json.dumps({"cut": {"from": 60, "to": 72}})})
+        self.assertTrue(self.get(f"/api/text?id={run}&name=retouch.json")["saved"])
+        quote, _ = self.step("retouch", run)
+        self.assertFalse(quote["paid"])
+        self.assertEqual(state()["retouch"], "done")
+        self.step("finish", run, stt=False, source="muse_edit.mp4")
+        folder = self.work / "runs" / run
+        self.assertEqual(sorted(p.name for p in folder.glob("final_*.mp4")),
+                         ["final_joe_edit.mp4", "final_native_edit.mp4"])
+        self.assertEqual(state()["finish"], "done")
 
     def test_a_trend_clip_with_no_face(self):
         themes = self.get("/api/trends")["themes"]

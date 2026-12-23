@@ -64,7 +64,16 @@ function guard(work) {
 }
 
 const chip = (text, kind) => h("span", { class: `chip ${kind || ""}` }, text);
-const verdictChip = (verdict) => verdict ? chip(verdict, verdict) : chip("not tested", "hollow");
+// Three separate answers about a video: is it broken, does its format fit, will it hold viewers.
+const CONDITION = { pass: ["no flaws found", "pass"], warn: ["possible flaw", "warn"], fail: ["broken", "fail"] };
+const SHAPE = { pass: ["format ok", "hollow"], warn: ["small format issue", "hollow"], fail: ["wrong format", "shape"] };
+const verdictChips = (item, always) => !item?.verdict ? [chip("not tested", "hollow")] : [
+  // The free checks cannot see an extra arm or garbled text, so say so until something has looked.
+  item.verdict === "pass" && item.unchecked?.includes("looks")
+    ? chip("passes free checks", "pass") : chip(...CONDITION[item.verdict]),
+  always || item.format_verdict !== "pass" ? chip(...SHAPE[item.format_verdict]) : null,
+  item.hook_verdict !== "pass" ? chip("may lose viewers", "hollow") : null,
+];
 const option = (value, label, chosen) => h("option", { value, selected: value === chosen }, label ?? value);
 const select = (values, chosen, props) =>
   h("select", props || {}, values.map((v) => Array.isArray(v) ? option(v[0], v[1], chosen) : option(v, v, chosen)));
@@ -239,7 +248,7 @@ async function stagePanel(run, stage) {
     if (run.kind === "vlog") buttons.append(url, stage.id === "video" ? label : "");
   } else if (stage.id === "retouch") {
     buttons.append(action("Apply retouch (free)", "retouch", () => ({})),
-      h("span", { class: "muted small" }, "Needs numpy and opencv-python. See README, “Repairing a render”."));
+      h("span", { class: "muted small" }, "Needs numpy and opencv-python. The settings are described in README, “Repairing a render”."));
   } else if (stage.id === "finish") {
     const captions = select([["full", "every phrase"], ["punch", "emphasis only"], ["none", "none"]], "full");
     // the repaired copy comes first only while it is up to date with the render
@@ -254,7 +263,7 @@ async function stagePanel(run, stage) {
   } else if (stage.id === "tests") {
     panel.append(h("div", { class: "list" }, (stage.videos || []).map((t) =>
       h("a", { class: "item", href: `#/report/${encodeURIComponent(t.video)}` },
-        h("div", { class: "row" }, h("b", {}, t.name), verdictChip(t.verdict),
+        h("div", { class: "row" }, h("b", {}, t.name), verdictChips(t),
           t.problems ? chip(`${t.problems} to look at`, "warn") : null,
           t.unchecked.includes("looks") ? chip("looks: not checked", "hollow") : null)))));
     if (!stage.videos?.length) panel.append(h("p", { class: "muted" }, "Render the video first."));
@@ -276,7 +285,7 @@ async function stagePanel(run, stage) {
 
 async function editor(run, stage) {
   const name = stage.editable;
-  const { text } = await api(`/api/text?id=${encodeURIComponent(run.id)}&name=${name}`);
+  const { text, saved } = await api(`/api/text?id=${encodeURIComponent(run.id)}&name=${name}`);
   if (!text) return h("p", { class: "muted" }, name === "video_prompt.txt" ? "No prompt yet." : "Nothing to edit yet.");
 
   const raw = h("textarea", { rows: name === "video_prompt.txt" ? 14 : 10, spellcheck: "false" });
@@ -319,8 +328,12 @@ async function editor(run, stage) {
     h("div", { class: "row" }, h("button", { onclick: guard(() => save(raw.value)) }, "Save " + name)));
   const loaded = raw.value;
   box.flush = async () => {
+    if (!saved && raw.value === loaded) {
+      throw new Error("These are example values. Set the frames to cut or the spots to repair, then apply.");
+    }
     if (raw.value !== loaded) await api("/api/save", { run: run.id, name, text: raw.value });
   };
+  if (!saved) box.prepend(h("p", { class: "muted small" }, "An example to edit: “cut” removes frames “from” up to “to” (24 frames are one second)."));
   return box;
 }
 
@@ -569,9 +582,10 @@ async function testsView() {
         : h("p", { class: "muted" }, "Nothing reviewed yet.")),
     h("div", { class: "list" }, data.videos.map((v) =>
       h("a", { class: "item", href: `#/report/${encodeURIComponent(v.video)}` },
-        h("div", { class: "row" }, verdictChip(v.verdict), h("span", {}, v.video),
+        h("div", { class: "row" }, verdictChips(v), h("span", {}, v.video),
           v.unchecked.includes("looks") ? chip("looks: not checked", "hollow") : null),
-        v.problems.length ? h("div", { class: "muted small" }, v.problems.join(" · ")) : null))),
+        v.problems.length ? h("div", { class: "muted small" }, v.problems.join(" · ")) : null,
+        v.format_problems?.length ? h("div", { class: "muted small" }, "Format: " + v.format_problems.join(" · ")) : null))),
     data.videos.length ? null : h("p", { class: "muted" }, "No videos yet. Render one, or upload one above.")));
 }
 
@@ -611,7 +625,7 @@ async function reportView(ref) {
       } catch (error) { toast(error.message, true); }
     });
     return h("div", { class: "check-row" },
-      chip(unseen ? "not checked" : r.status, r.status === "skip" ? "hollow" : r.status),
+      unseen ? chip("not checked", "hollow") : statusChip(r, r.status),
       h("div", {}, h("b", {}, r.title), review ? chip(`you: ${review.should_be}`, review.should_be) : null, h("div", { class: "muted small" }, r.detail),
         h("div", { class: "row" }, r.times.map(([a, b]) =>
           h("button", { class: `chip ${r.status}`, onclick: () => seek(a) }, `▶ ${a.toFixed(1)}–${b.toFixed(1)}s`))),
@@ -620,14 +634,24 @@ async function reportView(ref) {
   };
 
   const order = { fail: 0, warn: 1, pass: 2, skip: 3 };
+  // A format check is never "fail": the video is not broken, it is the wrong shape or level.
+  const statusChip = (r, status) => r.category === "format" && (status === "fail" || status === "warn")
+    ? chip(status === "fail" ? "wrong" : "check", status === "fail" ? "shape" : "hollow")
+    : chip(status, status === "skip" ? "hollow" : status);
   // What a person marked counts over what a check said.
   const seen = (r) => data.case?.reviews?.[r.id]?.should_be || r.status;
   const problems = (report?.results || []).filter((r) => seen(r) === "fail" || seen(r) === "warn")
     .sort((a, b) => order[seen(a)] - order[seen(b)]);
+  const toLook = [["Broken or flawed", ["technical", "speech", "looks"]], ["Wrong format", ["format"]],
+    ["May lose viewers", ["hold"]]]
+    .map(([title, keys]) => [title, problems.filter((r) => keys.includes(r.category))])
+    .filter(([, rows]) => rows.length);
   const groups = report ? Object.entries(data.categories).map(([key, label]) => {
     const rows = report.results.filter((r) => r.category === key).sort((a, b) => order[a.status] - order[b.status]);
     return h("div", { class: "card" },
       h("div", { class: "row" }, h("h2", {}, label), report.unchecked?.includes(key) ? chip("not checked", "hollow") : null),
+      key === "format" ? h("p", { class: "muted small" },
+        "These do not mean the video is broken. It needs reshaping or a sound change before it is posted.") : null,
       rows.map(checkRow),
       key === "looks" ? h("div", { class: "row" },
         h("button", { class: "paid", onclick: guard(look) },
@@ -639,12 +663,12 @@ async function reportView(ref) {
     h("div", { class: "stack" },
       h("a", { href: data.folder === "inbox" ? "#/tests" : `#/flow/${data.folder.slice(5)}/tests` }, "← back"),
       player,
-      h("div", { class: "row" }, verdictChip(report?.verdict),
-        h("button", { onclick: guard(run) }, report ? "Test again" : "Run the free tests")),
-      problems.length ? h("div", { class: "card" }, h("h3", {}, "To look at"), problems.map((r) =>
-        h("div", { class: "row" }, chip(seen(r), seen(r)),
+      h("div", { class: "row" }, verdictChips(report, true)),
+      h("div", { class: "row" }, h("button", { onclick: guard(run) }, report ? "Test again" : "Run the free tests")),
+      toLook.length ? h("div", { class: "card" }, toLook.map(([title, rows]) => [h("h3", {}, title), rows.map((r) =>
+        h("div", { class: "row" }, statusChip(r, seen(r)),
           r.times.length ? h("button", { class: "chip", onclick: () => seek(r.times[0][0]) }, `▶ ${r.times[0][0].toFixed(1)}s`) : null,
-          h("span", {}, r.title)))) : null,
+          h("span", {}, r.title)))])) : null,
       h("div", { class: "muted small" }, ref),
       report ? h("div", { class: "muted small" }, `${report.info.width}×${report.info.height} · ${report.info.duration.toFixed(1)}s · ${report.info.fps} fps`) : null,
       log),
@@ -654,7 +678,7 @@ async function reportView(ref) {
 // --------------------------------------------------------------------------- library
 const ROLES = [["", "all videos"], ["final", "finished cuts"], ["render", "renders"], ["retouched", "repaired"],
   ["probe", "probes"], ["imported", "imported"], ["voice", "voices"], ["face", "face photos"]];
-const libraryFilter = { q: "", role: "", verdict: "" };      // kept while moving between a video and the list
+const libraryFilter = { q: "", role: "", verdict: "", format: "" };      // kept while moving to a video and back
 
 const when = (stamp) => stamp.slice(0, 16).replace("T", " ");
 const length = (a) => a.duration ? `${a.duration.toFixed(1)}s · ${a.width}×${a.height}` : a.kind;
@@ -664,11 +688,14 @@ async function libraryView() {
   const results = h("div", { class: "stack" });
   const search = h("input", { type: "search", placeholder: "Search titles, prompts, scripts, themes, tags", size: 40, value: libraryFilter.q });
   const role = select(ROLES, libraryFilter.role);
-  const verdict = select([["", "any test result"], ["pass", "passed"], ["warn", "warnings"], ["fail", "failed"]], libraryFilter.verdict);
+  const verdict = select([["", "any condition"], ["pass", "nothing flagged"], ["warn", "possible flaw"], ["fail", "broken"]],
+    libraryFilter.verdict, { "aria-label": "Condition" });
+  const format = select([["", "any format"], ...Object.entries(SHAPE).map(([key, [text]]) => [key, text])],
+    libraryFilter.format, { "aria-label": "Format" });
   let asked = 0;
 
   const load = async () => {
-    Object.assign(libraryFilter, { q: search.value, role: role.value, verdict: verdict.value });
+    Object.assign(libraryFilter, { q: search.value, role: role.value, verdict: verdict.value, format: format.value });
     const turn = ++asked;
     const data = await api(`/api/assets?${new URLSearchParams(libraryFilter)}`);
     if (mine !== visit || turn !== asked) return;
@@ -680,19 +707,19 @@ async function libraryView() {
           a.thumb || a.kind === "image" ? h("img", { class: "shot", src: a.thumb || a.url, alt: "", loading: "lazy" })
             : h("div", { class: "shot" }, a.kind),
           h("b", { title: a.title }, a.title || a.name),
-          h("div", { class: "row" }, chip(a.role), a.kind === "video" ? verdictChip(a.verdict) : null),
+          h("div", { class: "row" }, chip(a.role), a.kind === "video" ? verdictChips(a) : null),
           h("div", { class: "muted small" }, `${length(a)} · ${when(a.made)}`),
           a.tags ? h("div", { class: "small" }, a.tags) : null)))
         : h("p", { class: "muted" }, narrowed ? "Nothing matches." : "Nothing kept yet. New renders are added by themselves; older ones with the button above."));
   };
   let pause;
   search.addEventListener("input", () => { clearTimeout(pause); pause = setTimeout(() => load().catch((e) => toast(e.message, true)), 250); });
-  for (const node of [role, verdict]) node.addEventListener("change", () => load().catch((e) => toast(e.message, true)));
+  for (const node of [role, verdict, format]) node.addEventListener("change", () => load().catch((e) => toast(e.message, true)));
 
   view.replaceChildren(h("div", { class: "stack" },
     h("div", { class: "card stack" },
       h("h2", {}, "Library"),
-      h("div", { class: "row" }, search, role, verdict,
+      h("div", { class: "row" }, search, role, verdict, format,
         h("button", {
           onclick: guard(async () => {
             toast("Looking through runs/ and inbox/…");
@@ -725,7 +752,7 @@ async function assetView(id) {
     h("div", { class: "stack" },
       h("a", { href: "#/library" }, "← library"),
       show,
-      h("div", { class: "row" }, chip(a.role), a.kind === "video" ? verdictChip(a.verdict) : null),
+      h("div", { class: "row" }, chip(a.role), a.kind === "video" ? verdictChips(a, true) : null),
       h("div", { class: "muted small" }, `${length(a)} · made ${when(a.made)}`),
       h("div", { class: "muted small" }, [a.name, a.run_id].filter(Boolean).join(" · ")),
       h("a", { href: a.url, download: a.name }, "Download")),
@@ -748,7 +775,10 @@ async function assetView(id) {
             route();
           }),
         }, "Save"))),
-      a.problems.length ? h("div", { class: "card" }, h("h3", {}, "Test results to look at"), a.problems.map((p) => h("div", {}, p))) : null,
+      a.problems.length || a.format_problems.length ? h("div", { class: "card" },
+        [["Broken, flawed or may lose viewers", a.problems], ["Wrong format", a.format_problems]]
+          .filter(([, list]) => list.length)
+          .map(([title, list]) => [h("h3", {}, title), list.map((p) => h("div", {}, p))])) : null,
       block("Script", a.script),
       block("Prompt", a.prompt),
       a.uses.length ? h("div", { class: "card" }, h("h3", {}, "Used again in"), a.uses.map((u) =>

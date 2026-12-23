@@ -244,8 +244,12 @@ def _public(row: sqlite3.Row) -> dict:
     asset = dict(row)
     asset["recipe"] = json.loads(asset["recipe"])
     report = cases.report_for(asset["sha256"]) if asset["kind"] == "video" else None
-    asset["verdict"] = report["verdict"] if report else None
-    asset["problems"] = [r["title"] for r in report["results"] if r["status"] in ("warn", "fail")] if report else []
+    for key in ("verdict", "format_verdict", "hook_verdict"):
+        asset[key] = report[key] if report else None
+    asset["unchecked"] = report.get("unchecked", []) if report else []
+    flagged = [r for r in report["results"] if r["status"] in ("warn", "fail")] if report else []
+    asset["problems"] = [r["title"] for r in flagged if r["category"] != "format"]
+    asset["format_problems"] = [r["title"] for r in flagged if r["category"] == "format"]
     return asset
 
 
@@ -254,7 +258,8 @@ def count() -> int:
         return db.execute("SELECT COUNT(*) FROM assets").fetchone()[0]
 
 
-def search(text: str = "", *, role: str = "", verdict: str = "", limit: int = 200) -> list[dict]:
+def search(text: str = "", *, role: str = "", verdict: str = "", format_verdict: str = "",
+           limit: int = 200) -> list[dict]:
     """Newest first. Every word must appear somewhere in the name, title, prompt, script, theme, tags or note."""
     where, values = [], []
     if role:
@@ -271,7 +276,8 @@ def search(text: str = "", *, role: str = "", verdict: str = "", limit: int = 20
     found = []
     for row in rows:
         asset = _public(row)
-        if not verdict or asset["verdict"] == verdict:
+        if (not verdict or asset["verdict"] == verdict) and \
+                (not format_verdict or asset["format_verdict"] == format_verdict):
             found.append(asset)
         if len(found) >= limit:
             break

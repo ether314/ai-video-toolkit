@@ -104,10 +104,13 @@ def _video_tests(folder: Path, names: list[str]) -> list[dict]:
     rows = []
     for name in names:
         report = cases.load_report(folder / name)
-        row = {"video": f"runs/{folder.name}/{name}", "name": name, "verdict": None, "problems": 0, "unchecked": []}
+        row = {"video": f"runs/{folder.name}/{name}", "name": name, "verdict": None, "format_verdict": None,
+               "hook_verdict": None, "problems": 0, "unchecked": []}
         if report:
-            row.update(verdict=report["verdict"], unchecked=report.get("unchecked", []),
-                       problems=sum(r["status"] in ("warn", "fail") for r in report["results"]))
+            row.update(verdict=report["verdict"], format_verdict=report["format_verdict"],
+                       hook_verdict=report["hook_verdict"], unchecked=report.get("unchecked", []),
+                       problems=sum(r["status"] in ("warn", "fail") and r["category"] != "format"
+                                    for r in report["results"]))
         rows.append(row)
     return rows
 
@@ -177,8 +180,12 @@ def describe(run_id: str, jobs: list[dict] | None = None) -> dict:
     untested = [t for t in tested if t["verdict"] is None]
     worst = "fail" if any(t["verdict"] == "fail" for t in tested) else \
         "warn" if any(t["verdict"] == "warn" for t in tested) else "pass"
+    broken = sum(t["verdict"] == "fail" for t in tested)
+    misshapen = sum(t["format_verdict"] == "fail" for t in tested)
+    said = f"{broken} broken" if broken else "possible flaws" if worst == "warn" else "no defects found"
+    said += f", {misshapen} wrong format" if misshapen else ""
     stage("tests", "Tests", "blocked" if not tested else "ready" if untested else "done",
-          "no video yet" if not tested else f"{len(untested)} not tested" if untested else f"worst result: {worst}",
+          "no video yet" if not tested else f"{len(untested)} not tested" if untested else said,
           videos=tested, verdict=None if not tested or untested else worst)
 
     # Something made from an out-of-date step is out of date too, even if its own inputs look older.

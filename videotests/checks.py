@@ -20,7 +20,12 @@ CATEGORIES = {
     "speech": "Speech and captions",
     "hold": "Holds viewers",
     "looks": "Looks fake",
+    "format": "Format for TikTok",
 }
+BROKEN = ("technical", "speech", "looks")      # something is wrong with the picture or sound itself
+FORMAT_CHECKS = ("format", "bars", "loudness", "length")   # it only needs reshaping or a level change to post
+CONDITION = {PASS: "no flaws found", WARN: "possible flaw", FAIL: "BROKEN"}
+SHAPE = {PASS: "format ok", WARN: "small format issue", FAIL: "WRONG FORMAT"}
 FIGHTFLOW = Path(__file__).resolve().parent.parent / "fightflow" / "bin" / "fightflow.cjs"
 
 T = {
@@ -97,7 +102,7 @@ def check_format(m: dict, spec: dict) -> dict:
         soft.append(f"only {info['fps']:g} frames a second")
     status = FAIL if bad else WARN if soft else PASS
     detail = "; ".join(bad + soft) or f"{info['width']}x{info['height']} at {info['fps']:g} fps"
-    return result("format", "technical", "Size and shape", status, detail)
+    return result("format", "format", "Size and shape", status, detail)
 
 
 def check_duration(m: dict, spec: dict) -> dict:
@@ -119,7 +124,7 @@ def check_bars(m: dict, spec: dict) -> dict:
     title = "No black bars"
     info, last = m["info"], m["frames"][-1]
     if not last["crop_w"] or not last["crop_h"] or last["crop_w"] <= 0 or last["crop_h"] <= 0:
-        return result("bars", "technical", title, SKIP, "the picture is too dark to tell")
+        return result("bars", "format", title, SKIP, "the picture is too dark to tell")
     # (share of each side, share of both together). Padding sits on both sides; a dark sky sits on one.
     axes = []
     for size, kept, offset in (("width", "crop_w", "crop_x"), ("height", "crop_h", "crop_y")):
@@ -137,7 +142,7 @@ def check_bars(m: dict, spec: dict) -> dict:
         detail = f"{either:.0%} of the frame along one edge is always black (a bar, or just a dark scene)"
     else:
         status, detail = PASS, "the picture fills the frame"
-    return result("bars", "technical", title, status, detail)
+    return result("bars", "format", title, status, detail)
 
 
 def check_av_length(m: dict, spec: dict) -> dict:
@@ -284,13 +289,15 @@ def check_sharpness(m: dict, spec: dict) -> dict:
 
 def check_audio(m: dict, spec: dict) -> dict:
     title = "Has sound"
+    # One of our own renders without sound is broken. A silent clip from elsewhere only needs sound before posting.
+    category = "technical" if spec.get("from_run") else "format"
     if m["audio"] is None:
         status = FAIL if spec.get("expect_audio", True) else SKIP
-        return result("audio", "technical", title, status, "there is no audio track")
+        return result("audio", category, title, status, "there is no audio track")
     lufs = m["audio"]["lufs"]
     if lufs is None or lufs < T["lufs_silent"]:
-        return result("audio", "technical", title, FAIL, "the audio track is silent")
-    return result("audio", "technical", title, PASS, "audio is present")
+        return result("audio", category, title, FAIL, "the audio track is silent")
+    return result("audio", category, title, PASS, "audio is present")
 
 
 def check_dead_air(m: dict, spec: dict) -> dict:
@@ -317,9 +324,9 @@ def check_loudness(m: dict, spec: dict) -> dict:
     title = "Loud enough for phones"
     lufs = (m["audio"] or {}).get("lufs")
     if lufs is None:
-        return result("loudness", "technical", title, SKIP, "no audio to measure")
+        return result("loudness", "format", title, SKIP, "no audio to measure")
     status = PASS if T["lufs_low"] <= lufs <= T["lufs_high"] else WARN
-    return result("loudness", "technical", title, status, f"{lufs:.1f} LUFS (apps aim for about -14)")
+    return result("loudness", "format", title, status, f"{lufs:.1f} LUFS (apps aim for about -14)")
 
 
 def check_flow(m: dict, spec: dict) -> dict:
@@ -483,9 +490,9 @@ def check_length(m: dict, spec: dict) -> dict:
     got, typical = m["info"]["duration"], spec.get("typical_seconds")
     if typical:
         status = PASS if 0.6 * typical <= got <= 1.6 * typical else WARN
-        return result("length", "hold", title, status, f"{got:.0f}s; this theme usually runs about {typical}s")
+        return result("length", "format", title, status, f"{got:.0f}s; this theme usually runs about {typical}s")
     status = PASS if 5 <= got <= 60 else WARN
-    return result("length", "hold", title, status, f"{got:.0f}s")
+    return result("length", "format", title, status, f"{got:.0f}s")
 
 
 FREE_CHECKS = [
@@ -496,9 +503,24 @@ FREE_CHECKS = [
 ]
 
 
-def verdict(results: list[dict]) -> str:
-    states = {r["status"] for r in results}
+def _worst(results: list[dict], categories: tuple) -> str:
+    states = {r["status"] for r in results if r["category"] in categories}
     return FAIL if FAIL in states else WARN if WARN in states else PASS
+
+
+def judged(results: list[dict]) -> dict:
+    """Three separate answers: is it broken, does its format fit, and will it hold viewers."""
+    return {"verdict": _worst(results, BROKEN), "format_verdict": _worst(results, ("format",)),
+            "hook_verdict": _worst(results, ("hold",))}
+
+
+def summary(report: dict) -> str:
+    """The three answers in words."""
+    condition = CONDITION[report["verdict"]]
+    if report["verdict"] == PASS and "looks" in report.get("unchecked", []):
+        condition = "passes free checks"                  # nobody has looked for anatomy or text flaws yet
+    text = f"{condition}, {SHAPE[report['format_verdict']]}"
+    return text + (", may lose viewers" if report["hook_verdict"] != PASS else "")
 
 
 def unchecked(results: list[dict]) -> list[str]:

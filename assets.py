@@ -31,7 +31,8 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("list", help="search the library")
     p.add_argument("words", nargs="*")
     p.add_argument("--role", default="", choices=["", "render", "probe", "retouched", "final", "imported", "face", "voice"])
-    p.add_argument("--verdict", default="", choices=["", "pass", "warn", "fail"])
+    p.add_argument("--verdict", default="", choices=["", "pass", "warn", "fail"], help="fail: broken")
+    p.add_argument("--format", default="", choices=["", "pass", "warn", "fail"], help="fail: wrong format for TikTok")
     p = sub.add_parser("show", help="one asset in full")
     p.add_argument("id")
     p = sub.add_parser("reuse", help="start a new run from an asset")
@@ -48,8 +49,10 @@ def parser() -> argparse.ArgumentParser:
 
 def line(asset: dict) -> str:
     size = f"{asset['width']}x{asset['height']} {asset['duration']:.0f}s" if asset["width"] else asset["kind"]
+    condition = {"fail": "BROKEN", "warn": "check", "pass": "ok"}.get(asset["verdict"], "-")
+    shape = "wrong format" if asset["format_verdict"] == "fail" else ""
     return (f"{asset['sha256'][:8]}  {asset['made'][:16].replace('T', ' ')}  {asset['role']:9} {size:16}"
-            f" {asset['verdict'] or '-':5} {asset['title'] or asset['name']}")
+            f" {condition:6} {shape:12} {asset['title'] or asset['name']}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -71,7 +74,8 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"  skipped {video}: {err}", file=sys.stderr)
             print(f"{added} file(s) in the library.")
         elif args.cmd == "list":
-            found = library.search(" ".join(args.words), role=args.role, verdict=args.verdict)
+            found = library.search(" ".join(args.words), role=args.role, verdict=args.verdict,
+                                   format_verdict=args.format)
             for asset in found:
                 print(line(asset))
             if not found:
@@ -85,6 +89,8 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{key + ':':8} {asset[key]}")
             if asset["problems"]:
                 print("checks:  " + "; ".join(asset["problems"]))
+            if asset["format_problems"]:
+                print("format:  " + "; ".join(asset["format_problems"]))
             for use in asset["uses"]:
                 print(f"used:    {use['at'][:16].replace('T', ' ')}  {use['how']} -> {use['run_id']}")
         elif args.cmd == "reuse":

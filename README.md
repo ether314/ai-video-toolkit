@@ -107,10 +107,17 @@ python vtest.py samples                               # download 8 flawed AI vid
 
 | Kind | Checks |
 |---|---|
-| Technical | size, black bars, length, decoding, frozen, blank, flicker, unplanned cuts, sharpness, silence, clipping, loudness, fight-cut flow |
+| Technical | length asked for, decoding, frozen, blank, flicker, unplanned cuts, sharpness, silence, clipping, fight-cut flow |
 | Speech and captions | script heard, pace, cut-off last word, lip sync offset, caption placement |
-| Holds viewers | motion and sound in the first second, loop, length |
+| Holds viewers | motion and sound in the first second, loop |
 | Looks fake (paid, or your own eyes) | limbs, hands, teeth, faces, same subject throughout, garbled text, morphing, physics |
+| Format for TikTok | shape and size, black bars, loudness, length |
+
+Each video gets separate answers. **Broken** comes from the technical, speech and looks checks, plus anything you
+marked yourself. A clip that nothing has looked at says **passes free checks**, because those cannot see an extra arm
+or garbled text. **Wrong format** means it is not broken but needs reshaping or a sound change before posting.
+**May lose viewers** is advice. A silent clip that this toolkit did not make counts as wrong format; one of its own
+renders with no sound counts as broken.
 
 A check that did not run says "not checked", never "pass". You can mark what you saw on any "looks fake" line
 without paying for a review; when Claude later looks, it is held to your answer.
@@ -142,6 +149,37 @@ python assets.py export <id> somewhere/
 
 The same is on the studio's Library tab. `library/` is ignored by git, like `runs/`, because it holds your face and
 voice: back it up yourself, or point `ASSETS_DIR` at a synced folder.
+
+## Repairing a render
+
+`retouch` fixes a finished render without paying for a new one. It needs `pip install numpy opencv-python`. It reads
+`retouch.json` from the run folder, writes `muse_edit.mp4` and leaves `muse_raw.mp4` as it was. On the studio's Flow
+tab, the Retouch stage edits the same file.
+
+```
+python vlog.py retouch                          # muse_raw.mp4 -> muse_edit.mp4
+python vlog.py finish --source muse_edit.mp4    # the phone cuts, from the repaired copy
+```
+
+Frame numbers count from 0 in the original; a render has 24 frames a second.
+
+```json
+{
+  "cut": {"from": 240, "to": 264, "fade": 0.12},
+  "snow": {"start": 2.0, "end": 9.0, "fade_in": 1.2, "fade_out": 0.8, "count": 230},
+  "zones": []
+}
+```
+
+- `cut` removes frames `from` up to, not including, `to`, from picture and sound, with a crossfade of `fade` seconds.
+- `snow` adds falling flakes between `start` and `end` (seconds). Most fall behind the speaker, over the blue parts.
+- `zones` repairs a ragged or missing tooth. Each entry needs `ref` (a frame where the face is clear), `k0` and `k1`
+  (first and last frame to repair), and six pixel rectangles `[left, top, right, bottom]` measured on frame `ref`:
+  `box` (the head, used to follow it), `win` (the mouth window), `wide` (the teeth), `notch` (where gaps are bridged),
+  `odd` (the bad tooth) and `smooth` (where its outline is smoothed). Other settings and their defaults are listed in
+  `vlogkit/retouch.py`.
+
+Leave out what you do not need.
 
 ## Check a fight scene
 

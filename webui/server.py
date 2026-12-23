@@ -71,7 +71,8 @@ class App:
         return described
 
     def text(self, query) -> dict:
-        return {"text": flow.editable_text(query["id"], query["name"])}
+        text = flow.editable_text(query["id"], query["name"])          # checks both values first
+        return {"text": text, "saved": (flow.run_path(query["id"]) / query["name"]).is_file()}
 
     def job(self, query) -> dict:
         return self.jobs.view(query["id"])
@@ -94,11 +95,14 @@ class App:
                 if not ref:
                     continue
                 report = cases.load_report(path)
+                flagged = [r for r in report["results"] if r["status"] in ("warn", "fail")] if report else []
                 videos.append({
                     "video": ref, "verdict": report and report["verdict"],
+                    "format_verdict": report and report["format_verdict"],
+                    "hook_verdict": report and report["hook_verdict"],
                     "unchecked": report.get("unchecked", []) if report else [],
-                    "problems": [r["title"] for r in report["results"] if r["status"] in ("warn", "fail")]
-                    if report else [],
+                    "problems": [r["title"] for r in flagged if r["category"] != "format"],
+                    "format_problems": [r["title"] for r in flagged if r["category"] == "format"],
                 })
             kept = cases.load_cases()
             return {
@@ -131,7 +135,8 @@ class App:
 
     def assets(self, query) -> dict:
         with self.files_lock:
-            found = library.search(query.get("q", "")[:200], role=query.get("role", ""), verdict=query.get("verdict", ""))
+            found = library.search(query.get("q", "")[:200], role=query.get("role", ""), verdict=query.get("verdict", ""),
+                                   format_verdict=query.get("format", ""))
             return {"assets": [self._asset(a) for a in found], "total": library.count(),
                     "folder": cases.relative(library.root())}
 
@@ -201,7 +206,7 @@ class App:
                 report = cases.run_tests(folder / name)
                 cases.save_case(report)
             found = [r["title"] for r in report["results"] if r["status"] in ("warn", "fail")]
-            self.jobs.note(job, f"  {report['verdict'].upper()}" + (f": {'; '.join(found)}" if found else ""))
+            self.jobs.note(job, f"  {checks.summary(report)}" + (f" ({'; '.join(found)})" if found else ""))
 
     def _find_new_run(self, job: dict) -> None:
         for line in reversed(self.jobs.view(job["id"])["lines"]):

@@ -171,6 +171,7 @@ def spec_for(video: Path, overrides: dict | None = None) -> dict:
     spec: dict = {"expect_audio": True, "aspect": "9:16"}
     meta = _read(video.parent / "run.json")
     if meta:
+        spec["from_run"] = True
         if meta.get("kind") == "clip":
             spec.update(profile=meta.get("profile", "clip"), duration=meta.get("duration"), aspect=meta.get("aspect"),
                         single_take=meta.get("single_take", True), loop=meta.get("loop", True),
@@ -193,7 +194,21 @@ def report_path(sha256: str) -> Path:
 
 def report_for(sha256: str) -> dict | None:
     """The last report on the file with this checksum, if it has been tested."""
-    return _read(report_path(sha256))
+    report = _read(report_path(sha256))
+    if report and "format_verdict" not in report:         # saved before format and broken were told apart
+        ours = str(report.get("video", "")).startswith("runs/")
+        for row in report["results"]:
+            if row["id"] in checks.FORMAT_CHECKS or (row["id"] == "audio" and not ours):
+                row["category"] = "format"
+    return _judge(report) if report else None
+
+
+def _judge(report: dict) -> dict:
+    """The answers for a video: what the checks said, overridden by what a person marked."""
+    reviews = (case_for(report["sha256"]) or {}).get("reviews", {})
+    rows = [dict(r, status=reviews[r["id"]]["should_be"]) if r["id"] in reviews else r for r in report["results"]]
+    report.update(checks.judged(rows))
+    return report
 
 
 def load_report(video: Path) -> dict | None:
@@ -216,20 +231,19 @@ def run_tests(video: Path, overrides: dict | None = None) -> dict:
     results += [r for r in looks.placeholders() if r["id"] not in have]
     report = {
         "video": relative(video), "sha256": sha, "info": measures["info"], "spec": spec, "results": results,
-        "verdict": checks.verdict(results), "unchecked": checks.unchecked(results),
+        "unchecked": checks.unchecked(results),
         "looks_summary": old.get("looks_summary", ""),
         "measured_at": datetime.now().isoformat(timespec="seconds"),
     }
-    _write(report_path(sha), report)
+    _write(report_path(sha), _judge(report))
     return report
 
 
 def add_looks(report: dict, results: list[dict], summary: str) -> dict:
     report["results"] = [r for r in report["results"] if r["category"] != "looks"] + results
-    report["verdict"] = checks.verdict(report["results"])
     report["unchecked"] = checks.unchecked(report["results"])
     report["looks_summary"] = summary
-    _write(report_path(report["sha256"]), report)
+    _write(report_path(report["sha256"]), _judge(report))
     if case_for(report["sha256"]):
         save_case(report)
     return report
@@ -248,7 +262,9 @@ def load_cases() -> list[dict]:
 
 
 def case_for(sha256: str) -> dict | None:
-    return next((case for case in load_cases() if case["sha256"] == sha256), None)
+    # a case's file name ends in the start of its video's checksum, so only those need reading
+    found = (_read(path) for path in sorted(cases_dir().glob(f"*-{sha256[:8]}.json")))
+    return next((case for case in found if case and case.get("sha256") == sha256), None)
 
 
 def save_case(report: dict, *, note: str | None = None) -> dict:
@@ -352,5 +368,5 @@ def sweep(runs_dir: Path | None = None, say=print) -> list[dict]:
             continue
         added.append(save_case(report))
         known.add(sha)
-        say(f"  {report['verdict'].upper():4}  {relative(video)}")
+        say(f"  {relative(video)}: {checks.summary(report)}")
     return added
