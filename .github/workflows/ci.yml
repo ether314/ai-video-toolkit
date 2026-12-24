@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci-tests:
+    name: ci-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install ffmpeg and the libraries the packages load
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libgl1 libatomic1
+
+      - name: Install Python packages
+        run: python -m pip install -r requirements.txt -r requirements-edit.txt
+
+      # The tests skip themselves when one of these will not import, and the run would still pass.
+      - name: Check that the test packages import
+        run: python -c "import cv2, librosa, numpy, onnxruntime, pedalboard, PIL, requests, scenedetect, scipy.signal, soundfile, soxr, tokenizers"
+
+      - name: Python tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Fightflow tests
+        run: node fightflow/test/run.cjs
