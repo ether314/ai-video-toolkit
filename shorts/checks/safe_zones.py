@@ -10,6 +10,8 @@ which text matters. Skipped, never passed, when a model is missing or no text ca
 All thresholds are guesses to tune on real results, overridable in platforms.json.
 
     text.safe_zone    tolerance 12 (px on 1080x1920 that a box may stick out: the detector's boxes are not exact)
+                      margin 0.15 (of the text's height, allowed instead where that is more: the detector's box has
+                      a margin around the letters that grows with their size)
                       min_height 0.015 (of the frame height; smaller text is not judged)
                       min_score 0.5 (the reader's confidence)
 """
@@ -20,6 +22,7 @@ from shorts.checks import check, failed, passed, skipped, warned
 from shorts.vision import text
 
 TOLERANCE = 12
+MARGIN = 0.15
 MIN_HEIGHT = 0.015
 MIN_SCORE = 0.5
 
@@ -30,9 +33,9 @@ def _outside(box, zone) -> float:
     return max(0.0, zone[0] - left * 1080, zone[1] - top * 1920, right * 1080 - zone[2], bottom * 1920 - zone[3])
 
 
-def _held(times: list, flags: list) -> list:
-    """Where each stretch of two or more flagged samples in a row begins."""
-    return [times[i] for i in range(len(flags) - 1) if flags[i] and flags[i + 1] and not (i and flags[i - 1])]
+def _held(flags: list) -> list:
+    """The samples that are flagged together with a neighbor: a stretch of two or more in a row."""
+    return [i for i, flag in enumerate(flags) if flag and (any(flags[i - 1:i]) or any(flags[i + 1:i + 2]))]
 
 
 def _judge(media, samples):
@@ -54,20 +57,28 @@ def _judge(media, samples):
             lines[index, box] = line.text.strip() if readable else None
         return lines[index, box]
 
-    times = [sample.time for sample in samples]
-    expected = f"no two samples in a row with text more than {tolerance:g} px outside the safe zone (on 1080x1920)"
+    margin = media.spec.get("text.safe_zone", "margin", MARGIN)
+    expected = (f"no two samples in a row with text outside the safe zone by more than {tolerance:g} px "
+                f"(on 1080x1920) or {margin:.0%} of its height")
+
+    def slack(box) -> float:
+        left, top, right, bottom = box.box
+        return max(tolerance, margin * min((right - left) * 1080, (bottom - top) * 1920))
+
     worst = 0.0
     for level, result in (("hard", failed), ("strict", warned)):
         zone = media.spec.get("safe_zone", level)
         if not zone:
             continue
-        out = [[(_outside(box, zone), read(index, box)) for box in boxes
-                if _outside(box, zone) > tolerance and read(index, box)] for index, boxes in enumerate(judged)]
+        out = []                                    # per sample: (px outside, words) of each text that sticks out
+        for index, boxes in enumerate(judged):
+            far = [(_outside(box, zone), box) for box in boxes]
+            out.append([(over, read(index, box)) for over, box in far if over > slack(box) and read(index, box)])
         worst = max((over for found in out for over, _ in found), default=0.0)
-        starts = _held(times, [bool(found) for found in out])
-        if starts:
-            held = [item for time, found in zip(times, out) if time >= starts[0] for item in found]
-            over, words = max(held, key=lambda item: item[0])
+        held = _held([bool(found) for found in out])
+        if held:
+            _, words = max((item for i in held for item in out[i]), key=lambda item: item[0])
+            starts = [samples[i].time for i in held if i - 1 not in held]
             at = ", ".join(f"{time:.1f}s" for time in starts[:5])
             return result(f"text is outside the {level} safe zone at {at}: {words[:40]!r}", measured=round(worst),
                           expected=expected)

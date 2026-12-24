@@ -129,6 +129,12 @@ class SafeZoneTest(unittest.TestCase):
                 self.assertIn("hard safe zone at 1.0s: 'HI'", result.message)
                 self.assertGreater(result.measured, 12)
 
+    def test_large_text_may_overlap_by_its_own_margin(self):
+        # About 40 px (on 1080x1920) past the hard box: nothing for a 400 px block of letters, too much for a line.
+        self.patch(text, "UNCLIP", 0.0)
+        self.assertEqual(self.result(((150, 540, 200, 198), "white", 0, 3)).status, "warn")
+        self.assertEqual(self.result(((150, 712, 200, 26), "white", 0, 3)).status, "fail")
+
     def test_text_outside_for_one_sample_passes_and_says_how_far(self):
         result = self.result((MIDDLE, "white", 0, 3), (UNDER, "white", 1.0, 1.4))
         self.assertEqual(result.status, "pass", result)
