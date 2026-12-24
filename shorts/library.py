@@ -41,7 +41,7 @@ SAMPLE_FPS = 4
 HASH_BITS = 10                   # of 63: mean perceptual-hash distance that still reads as the same picture
 THUMB_MEAN = 8.0                 # of 255: mean difference of the small color pictures
 THUMB_FRAME = 20.0               # the same for the worst single frame of a video
-THUMB_CELL = 64                  # no single cell may differ by more: a changed caption is another picture
+THUMB_CELL = {"image": 64, "video": 96}    # no one cell may differ by more (a changed caption); video leaves room for motion
 ASPECT = 0.02                    # relative difference in width / height
 
 SOUND_RATE = 8000
@@ -189,7 +189,7 @@ def near(a: Entry, b: Entry) -> bool:
         gaps = [np.abs(_bytes(x[1]) - _bytes(y[1])) for x, y in zip(frames, others)]
         means = [gap.mean() for gap in gaps]
         if (np.mean(bits) > HASH_BITS or np.mean(means) > THUMB_MEAN or max(means) > THUMB_FRAME
-                or max(gap.max() for gap in gaps) > THUMB_CELL):
+                or max(gap.max() for gap in gaps) > THUMB_CELL[a.kind]):
             return False
     sound, other = a.fingerprint["sound"], b.fingerprint["sound"]
     if sound is None or other is None:
