@@ -178,7 +178,9 @@ python fitvideo.py install --repo path/to/your/repo
 ```
 
 Then use git as usual. `clip.mp4` stays on your disk, and `clip.mp4.parts/` is committed in its place. Git keeps
-listing `clip.mp4` as untracked, which is expected.
+listing `clip.mp4` as untracked, which is expected. Commit without naming the video's path (`git add clip.mp4`, then
+`git commit -m "message"`): a commit that names it, such as `git commit -m "message" clip.mp4`, is refused, because git would
+leave its index out of step with the commit.
 
 To rebuild a video after downloading the repository, or to split one by hand:
 

@@ -296,10 +296,22 @@ def staged_videos(root: Path, limit: int) -> list[str]:
             and int(git("cat-file", "-s", f":{n}", cwd=root)) > limit]
 
 
+def partial_commit() -> bool:
+    """True for a commit that names paths (git commit <file>, -o, -i). Git then runs the hook on a temporary index
+    called next-index-<pid>.lock, and afterwards updates the real index only for the named paths, so a swap made in
+    the temporary index leaves the real index out of step with HEAD."""
+    return Path(os.environ.get("GIT_INDEX_FILE", "")).name.startswith("next-index-")
+
+
 def hook(limit: int) -> int:
     """Runs before each commit: swaps every staged video over the limit for its parts."""
     root = Path(git("rev-parse", "--show-toplevel").decode().strip())
     big = staged_videos(root, limit)
+    if big and partial_commit():
+        print(f"fitvideo: {', '.join(big)} is over the limit, and a commit that names its path would leave git's index "
+              "inconsistent, so nothing was committed. Run git add on it, then commit without naming paths, for example: "
+              "git commit -m \"message\"")
+        return 1
     for name in big:
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp) / "staged"            # the version being committed, which may not be the one on disk
