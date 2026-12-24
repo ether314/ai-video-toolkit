@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import sys
@@ -137,6 +138,48 @@ class CheckTest(unittest.TestCase):
             self.assertIn("audio.normalize", outcome.applied)
             self.assertIn("audio.loudness", outcome.after.ids("pass"))
             self.assertGreater(outcome.after.score, outcome.before.score)
+
+    def check(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["check", *map(str, args)])
+        return code, out.getvalue()
+
+    def test_an_unknown_check_name_is_refused(self):
+        for option in ("--only", "--skip"):
+            code, out = self.check(self.good, option, "audio", "audoi")
+            self.assertEqual(code, 2, out)
+            self.assertIn("'audoi'", out)
+            self.assertIn("audio.loudness", out)
+            self.assertNotIn("Quality report", out)
+
+    def test_nothing_checked_is_not_a_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mute = make_video(Path(tmp) / "mute.mp4", size="540x960", seconds=1, sound=None)
+            for args in ((mute, "--only", "audio"), (self.good, "--only", "audio", "--skip", "audio")):
+                code, out = self.check(*args)
+                self.assertEqual(code, 1, out)
+                self.assertIn("nothing was checked", out)
+                self.assertNotIn("PASS", out)
+                code, out = self.check(*args, "--json")
+                self.assertEqual((code, json.loads(out)[0]["verdict"]), (1, "unchecked"))
+
+    def test_an_unreadable_file_does_not_lose_the_other_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp) / "broken.mp4"
+            broken.write_bytes(b"not a video")
+            files = (broken, Path(tmp) / "nope.mp4", self.good)
+            code, out = self.check(*files)
+            self.assertEqual(code, 2, out)
+            self.assertEqual(out.count("UNREADABLE"), 2, out)
+            self.assertIn("No such file", out)
+            self.assertIn("PASS 100/100", out)
+            code, out = self.check(*files, "--json")
+            self.assertEqual(code, 2, out)
+            self.assertEqual([r["verdict"] for r in json.loads(out)], ["unreadable", "unreadable", "pass"])
+            self.assertTrue(json.loads(out)[0]["error"])
+            code, out = self.check(broken, "--only", "audio", "--skip", "audio")
+            self.assertEqual(code, 2, out)
 
     def test_command_line(self):
         out = io.StringIO()
