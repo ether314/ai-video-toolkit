@@ -1,0 +1,325 @@
+"""The renderer: a Timeline in, a finished MP4 out. All media is generated here."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+NEEDED = ("numpy", "cv2", "PIL")
+MISSING = [name for name in NEEDED if importlib.util.find_spec(name) is None]
+READY = not MISSING and shutil.which("ffmpeg") and shutil.which("ffprobe")
+
+if READY:
+    import cv2
+    import numpy as np
+
+    from shorts.media import Media
+    from shorts.render import render, sound
+    from shorts.timeline import Clip, Text, Timeline, Track
+    from shorts_media import ffmpeg
+
+RED, GREEN, BLUE, WHITE, BLACK = (0, 0, 255), (0, 255, 0), (255, 0, 0), (255, 255, 255), (0, 0, 0)   # BGR
+
+
+@unittest.skipUnless(READY, "needs ffmpeg, numpy, opencv and Pillow")
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def image(self, name: str, picture) -> str:
+        path = self.dir / name
+        cv2.imencode(".png", picture)[1].tofile(path)
+        return str(path)
+
+    def flat(self, name: str, color, width: int = 180, height: int = 320) -> str:
+        return self.image(name, np.full((height, width, 3), color, np.uint8))
+
+    def halves(self, name: str, left, right, width: int = 640, height: int = 320) -> str:
+        picture = np.full((height, width, 3), left, np.uint8)
+        picture[:, width // 2:] = right
+        return self.image(name, picture)
+
+    def tone(self, name: str, frequency: int, seconds: float, volume: float = 0.5, silent_until: float = 0.0,
+             silent_from: float | None = None) -> str:
+        path = self.dir / name
+        gate = f"between(t,{silent_until},{silent_from if silent_from is not None else seconds})"
+        ffmpeg("-f", "lavfi", "-i", f"sine=frequency={frequency}:sample_rate=48000:duration={seconds}",
+               "-af", f"volume='{volume}*{gate}':eval=frame", str(path))
+        return str(path)
+
+    def draw(self, name: str, clips, *, texts=(), tracks=(), size=(180, 320), fps=10, meta=None, draft=False):
+        timeline = Timeline(clips=list(clips), texts=list(texts), tracks=list(tracks), width=size[0],
+                            height=size[1], fps=fps, meta=meta or {})
+        out = render(timeline, self.dir / name, draft=draft)
+        return Media(out)
+
+    def frames(self, media):
+        return media.frames(fps=0, width=media.video.width)[1]
+
+    def assertColor(self, pixel, color, within: int = 40):
+        self.assertTrue(np.all(np.abs(pixel.astype(int) - np.array(color)) <= within), f"{pixel} is not {color}")
+
+
+class Delivery(Base):
+    def test_the_file_is_what_the_platforms_take(self):
+        meta = {"format": "photo_slideshow", "title": "A title", "ai_generated": False}
+        media = self.draw("final.mp4", [Clip(self.flat("a.png", RED), 0, 1.0)], size=(1080, 1920), fps=30, meta=meta,
+                          tracks=[Track(self.tone("t.wav", 440, 2), gain_db=-20)])
+        video, audio = media.video, media.audio
+        self.assertEqual((video.width, video.height, video.codec, video.profile, video.pix_fmt),
+                         (1080, 1920, "h264", "High", "yuv420p"))
+        self.assertEqual(video.fps, 30)
+        stream = next(s for s in media.probe["streams"] if s["codec_type"] == "video")
+        self.assertEqual([stream.get(k) for k in ("color_space", "color_primaries", "color_transfer")], ["bt709"] * 3)
+        self.assertEqual((audio.codec, audio.sample_rate, audio.channels), ("aac", 48000, 2))
+        self.assertAlmostEqual(media.duration, 1.0, delta=0.1)
+        self.assertEqual(len(self.frames(media)), 30)
+        data = media.path.read_bytes()
+        self.assertLess(data.index(b"moov"), data.index(b"mdat"), "the index is not at the front")
+        sidecar = json.loads(media.path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+        self.assertEqual({k: sidecar[k] for k in meta}, meta)
+        self.assertEqual(sidecar["timeline"]["clips"][0]["duration"], 1.0)
+        self.assertNotIn("draft", sidecar)
+        self.assertEqual(sorted(p.name for p in self.dir.glob("*render*")), [], "work files were left behind")
+
+    def test_a_draft_is_half_size_and_says_so(self):
+        media = self.draw("draft.mp4", [Clip(self.flat("d.png", RED), 0, 0.5)], size=(360, 640), draft=True)
+        self.assertEqual((media.video.width, media.video.height), (180, 320))
+        self.assertTrue(media.meta["draft"])
+        self.assertIsNotNone(media.audio, "a timeline without tracks still gets a silent track")
+
+    def test_a_plan_that_cannot_be_drawn_is_refused_and_the_old_file_is_kept(self):
+        out = self.dir / "kept.mp4"
+        out.write_bytes(b"earlier")
+        good = self.flat("g.png", RED)
+        broken = self.dir / "broken.mp4"
+        broken.write_bytes(b"not a video")
+        for timeline in (Timeline(clips=[]),
+                         Timeline(clips=[Clip(good, 0, 1, region=(0.5, 0, 0.8, 1))]),
+                         Timeline(clips=[Clip(str(broken), 0, 1)], width=180, height=320),
+                         Timeline(clips=[Clip(good, 0, 1)], tracks=[Track(good)], width=180, height=320)):
+            with self.assertRaises((ValueError, RuntimeError)):
+                render(timeline, out)
+            self.assertEqual(out.read_bytes(), b"earlier")
+        with self.assertRaises(ValueError):
+            render(Timeline(clips=[Clip(good, 0, 1)]), good)
+        self.assertEqual(list(self.dir.glob(".render-*")), [])
+
+
+class StillsAndClips(Base):
+    def test_cover_keeps_the_focus_contain_letterboxes_and_blur_fills_the_bars(self):
+        wide = self.halves("wide.png", RED, GREEN)
+        media = self.draw("fit.mp4", [Clip(wide, 0, 0.3, focus=(0.0, 0.5)), Clip(wide, 0.3, 0.3, focus=(1.0, 0.5)),
+                                      Clip(wide, 0.6, 0.3, fit="contain"), Clip(wide, 0.9, 0.3, fit="blur")])
+        frames = self.frames(media)
+        self.assertEqual(len(frames), 12)
+        self.assertColor(frames[1][160, 90], RED)
+        self.assertColor(frames[4][160, 90], GREEN)
+        self.assertColor(frames[7][160, 40], RED)
+        self.assertColor(frames[7][160, 140], GREEN)
+        self.assertColor(frames[7][20, 90], BLACK)
+        self.assertColor(frames[10][160, 40], RED)
+        bar = frames[10][20, 20].astype(int)
+        self.assertGreater(bar[2], 80, "the bar should show a blurred copy")
+        self.assertLess(bar[2], 210, "the blurred copy should be dimmed")
+
+    def test_a_clip_starts_at_source_in_plays_at_speed_and_holds_its_last_picture(self):
+        path = self.dir / "colors.mp4"
+        parts = [f"color=c={c}:size=180x320:rate=20:duration=1" for c in ("red", "lime", "blue")]
+        ffmpeg("-f", "lavfi", "-i", parts[0], "-f", "lavfi", "-i", parts[1], "-f", "lavfi", "-i", parts[2],
+               "-filter_complex", "[0][1][2]concat=n=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path))
+        media = self.draw("speed.mp4", [Clip(str(path), 0, 1.0, source_in=1.0),
+                                        Clip(str(path), 1.0, 1.0, speed=2.0),
+                                        Clip(str(path), 2.0, 1.0, source_in=2.5)])
+        frames = self.frames(media)
+        self.assertColor(frames[2][160, 90], GREEN)
+        self.assertColor(frames[13][160, 90], RED)         # 0.6 s into the source
+        self.assertColor(frames[17][160, 90], GREEN)       # 1.4 s into the source
+        self.assertColor(frames[29][160, 90], BLUE)        # past the end: held
+
+    def test_split_screen_regions_are_drawn_over_the_full_frame(self):
+        media = self.draw("split.mp4", [
+            Clip(self.flat("s1.png", RED), 0, 0.5, region=(0, 0, 1, 0.5)),
+            Clip(self.flat("s2.png", GREEN), 0, 0.5, region=(0, 0.5, 1, 0.5)),
+            Clip(self.flat("s0.png", BLUE), 0, 0.5)])
+        frame = self.frames(media)[2]
+        self.assertColor(frame[80, 90], RED)
+        self.assertColor(frame[240, 90], GREEN)
+
+
+class Motion(Base):
+    def square(self) -> str:
+        picture = np.zeros((640, 360, 3), np.uint8)
+        picture[220:420, 80:280] = WHITE
+        return self.image("square.png", picture)
+
+    def test_zooms_grow_and_shrink(self):
+        media = self.draw("zoom.mp4", [Clip(self.square(), 0, 1.0, motion="zoom_in"),
+                                       Clip(self.square(), 1.0, 1.0, motion="zoom_out")])
+        lit = [int((f[:, :, 1] > 128).sum()) for f in self.frames(media)]
+        self.assertGreater(lit[9], lit[0] * 1.2)
+        self.assertLess(lit[19], lit[10] * 0.85)
+
+    def test_pans_move_the_view_the_way_they_are_named(self):
+        picture = np.zeros((640, 640, 3), np.uint8)
+        picture[280:360, 280:360] = WHITE
+        source = self.image("dot.png", picture)
+        for motion, axis, sign in (("pan_right", 1, -1), ("pan_left", 1, 1), ("pan_down", 0, -1), ("pan_up", 0, 1)):
+            if axis == 0:                       # a tall picture, so there is something to travel over
+                tall = np.zeros((1280, 360, 3), np.uint8)
+                tall[600:680, 140:220] = WHITE
+                source = self.image("tall.png", tall)
+            frames = self.frames(self.draw(f"{motion}.mp4", [Clip(source, 0, 1.0, motion=motion)]))
+            first, last = (np.argwhere(f[:, :, 1] > 128).mean(axis=0)[axis] for f in (frames[0], frames[-1]))
+            self.assertGreater((last - first) * sign, 15, f"{motion}: the dot went from {first} to {last}")
+
+
+class Transitions(Base):
+    def pair(self, transition: str):
+        clips = [Clip(self.flat("r.png", RED), 0, 1.0), Clip(self.flat("g.png", GREEN), 1.0, 1.0,
+                                                             transition=transition)]
+        frames = self.frames(self.draw(f"{transition}.mp4", clips, fps=20))
+        self.assertEqual(len(frames), 40, "a transition adds or removes no time")
+        self.assertColor(frames[19][160, 90], RED)
+        self.assertColor(frames[32][160, 90], GREEN)
+        return frames
+
+    def test_cut(self):
+        self.assertColor(self.pair("cut")[20][160, 90], GREEN)
+
+    def test_fade_and_zoom_mix_both_pictures(self):
+        for transition in ("fade", "zoom"):
+            middle = self.pair(transition)[22][160, 90].astype(int)
+            self.assertTrue(60 < middle[1] < 220 and 40 < middle[2] < 220, f"{transition}: {middle}")
+
+    def test_flash_whitens_then_clears(self):
+        self.assertGreater(int(self.pair("flash")[20][160, 90].min()), 120)
+
+    def test_wipe_and_slide_show_both_side_by_side(self):
+        for transition in ("wipe", "slide"):
+            frame = self.pair(transition)[22]
+            self.assertColor(frame[160, 5], GREEN if transition == "wipe" else RED)
+            self.assertColor(frame[160, 175], RED if transition == "wipe" else GREEN)
+
+    def test_the_first_frame_is_never_a_fade_from_black_or_a_flash(self):
+        for transition in ("fade", "flash"):
+            media = self.draw(f"first-{transition}.mp4",
+                              [Clip(self.flat("r.png", RED), 0, 0.5, transition=transition)])
+            self.assertColor(self.frames(media)[0][160, 90], RED)
+
+
+class Overlays(Base):
+    def lit(self, frame):
+        """Where the picture differs from the flat dark blue behind the text."""
+        return np.argwhere(np.abs(frame.astype(int) - np.array((90, 40, 20))).max(axis=2) > 60)
+
+    def over(self, name: str, text, seconds: float = 1.0):
+        back = self.flat("back.png", (90, 40, 20), 540, 960)
+        return self.frames(self.draw(name, [Clip(back, 0, seconds)], texts=[text], size=(540, 960)))
+
+    def test_every_position_stays_inside_the_safe_zone_only_while_it_is_on(self):
+        long = "WAIT FOR IT because this caption is far too long to sit on a single line \U0001F525" * 2
+        left, top, right, bottom = 60, 135, 470, 624          # safe_zone.strict at half size
+        heights = []
+        for position in ("top", "center", "bottom"):
+            frames = self.over(f"text-{position}.mp4", Text(long, 0.3, 0.4, role="hook", position=position))
+            self.assertEqual(len(self.lit(frames[1])), 0)
+            self.assertEqual(len(self.lit(frames[8])), 0)
+            ink = self.lit(frames[4])
+            self.assertGreater(len(ink), 500)
+            (y0, x0), (y1, x1) = ink.min(axis=0), ink.max(axis=0)
+            self.assertTrue(left - 2 <= x0 and x1 <= right + 2 and top - 2 <= y0 and y1 <= bottom + 2,
+                            f"{position}: {x0},{y0} to {x1},{y1}")
+            heights.append((y0 + y1) / 2)
+        self.assertLessEqual(heights, sorted(heights))
+        self.assertLess(heights[0] + 50, heights[2])
+
+    def test_the_word_being_said_is_colored(self):
+        words = [["ONE", 0.0, 0.5], ["TWO", 0.5, 1.0]]
+        frames = self.over("words.mp4", Text("ONE TWO", 0, 1.0, words=words))
+
+        def yellow_at(frame) -> float:
+            b, g, r = (frame[:, :, i].astype(int) for i in range(3))
+            found = np.argwhere((r > 190) & (g > 170) & (b < 120))
+            self.assertGreater(len(found), 20)
+            return float(found[:, 1].mean())
+
+        self.assertLess(yellow_at(frames[2]) + 30, yellow_at(frames[7]))
+
+    def test_text_with_nothing_to_draw_is_an_error(self):
+        with self.assertRaises(ValueError):
+            self.over("emoji.mp4", Text("\U0001F525", 0, 0.5))
+
+
+class Sound(Base):
+    def picture(self, seconds: float) -> Clip:
+        return Clip(self.flat("p.png", RED), 0, seconds)
+
+    def level(self, samples, start: float, end: float, frequency: int) -> float:
+        piece = samples[int(start * 48000):int(end * 48000), 0]
+        wave = np.exp(-2j * np.pi * frequency * np.arange(len(piece)) / 48000)
+        return float(20 * np.log10(abs(np.dot(piece, wave)) * 2 / len(piece) + 1e-9))
+
+    def test_the_mix_is_mastered_to_the_platform_level(self):
+        for name, gain in (("quiet.mp4", -30.0), ("loud.mp4", 20.0)):
+            media = self.draw(name, [self.picture(4.0)],
+                              tracks=[Track(self.tone("m.wav", 440, 4, volume=4), gain_db=gain)])
+            from shorts.checks.loudness import measure
+
+            heard = measure(media)
+            self.assertAlmostEqual(heard["lufs"], -14.0, delta=1.0)
+            self.assertLessEqual(heard["true_peak"], -1.0)
+
+    def test_the_limiter_holds_peaks_between_samples(self):
+        rng = np.random.default_rng(1)
+        noise = (rng.normal(0, 0.05, (48000 * 2, 2))).astype(np.float32)
+        noise[::4000] = 0.9
+        out = sound.master(noise)
+        self.assertLessEqual(float(sound._true_peak(out).max()), 10 ** (-1.5 / 20) + 1e-3)
+
+    def test_music_ducks_under_the_voice_and_gain_sets_the_balance(self):
+        music = self.tone("bed.wav", 300, 6)
+        voice = self.tone("voice.wav", 1000, 6, silent_until=2.0, silent_from=4.0)
+        fx = self.tone("fx.wav", 3000, 6)
+        media = self.draw("duck.mp4", [self.picture(6.0)], tracks=[
+            Track(music, duck=True), Track(voice, role="voice"), Track(fx, role="sfx", gain_db=-12)])
+        heard = media.samples()
+        alone, under = self.level(heard, 0.5, 1.5, 300), self.level(heard, 2.5, 3.5, 300)
+        self.assertAlmostEqual(alone - under, 12, delta=2)
+        self.assertAlmostEqual(self.level(heard, 5.0, 5.8, 300), alone, delta=1.5)
+        self.assertAlmostEqual(alone - self.level(heard, 0.5, 1.5, 3000), 12, delta=2)
+
+    def test_start_duration_and_source_in_place_a_track(self):
+        late = self.tone("late.wav", 500, 4, silent_until=2.0)
+        media = self.draw("place.mp4", [self.picture(4.0)],
+                          tracks=[Track(late, start=1.0, duration=1.0, source_in=2.0)])
+        heard = media.samples()
+        self.assertGreater(self.level(heard, 1.2, 1.8, 500), -30)
+        self.assertLess(self.level(heard, 0.2, 0.8, 500), -60)
+        self.assertLess(self.level(heard, 2.3, 3.8, 500), -60)
+
+    def test_a_source_track_without_sound_is_reported_not_hidden(self):
+        mute = self.dir / "mute.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=c=red:size=180x320:rate=10:duration=1", "-c:v", "libx264",
+               "-pix_fmt", "yuv420p", str(mute))
+        media = self.draw("mute-out.mp4", [Clip(str(mute), 0, 1.0)], tracks=[Track(str(mute), role="source")])
+        self.assertIn("mute.mp4", media.meta["render_warnings"][0])
+        with self.assertRaises(ValueError):
+            self.draw("mute-music.mp4", [Clip(str(mute), 0, 1.0)], tracks=[Track(str(mute))])
+
+
+if __name__ == "__main__":
+    unittest.main()
