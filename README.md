@@ -106,6 +106,20 @@ python edit.py render edits/NAME/plan.json                         # full qualit
 - `--title-look 3d` renders the title in Blender, and `python edit.py background grid` (or `tunnel`) makes looping
   footage of your own.
 
+### Every shot on theme
+
+The title is also the theme: with `--title "NIGHT DRIVE"`, footage that does not look like a night drive is left out,
+including anything in daylight. Use `--theme "city at night"` to say it differently, or `--theme none` to use
+everything.
+
+```bash
+python edit.py make --music phonk --footage my-clips --title "NIGHT DRIVE"
+python edit.py check edits/NAME/plan.json          # test every shot again, for instance after editing the plan
+```
+
+It lists what it left out and why, and it looks at each finished shot before drawing the video. The judge is a small
+image model (CLIP, about 155 MB, downloaded once). It can be wrong, so glance over `sheet.jpg` before posting.
+
 ### Steering an edit
 
 | Option | What it does |

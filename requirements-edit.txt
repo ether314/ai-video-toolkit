@@ -9,6 +9,8 @@ soundfile>=0.12
 soxr>=0.3
 scipy>=1.10
 Pillow>=10
+onnxruntime>=1.17      # the theme check (downloads a 155 MB model once)
+tokenizers>=0.19       # the theme check
 
 # Blender is only needed for `--title-look 3d` and `edit.py background`. Either of these works:
 #   pip install bpy        (needs Python 3.13)

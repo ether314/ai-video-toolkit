@@ -6,6 +6,7 @@
   python edit.py reroll edits/NAME/plan.json 3 7    new footage for shots 3 and 7 (numbers are on sheet.jpg)
   python edit.py reroll edits/NAME/plan.json 3 --never    and never use what shot 3 showed again
   python edit.py render edits/NAME/plan.json        draw it again after editing plan.json by hand
+  python edit.py check edits/NAME/plan.json         test that every shot matches the theme
   python edit.py fetch "red sports car night"       stock clips from Pexels or Pixabay into library/
   python edit.py background grid                    make your own footage in Blender (grid or tunnel)
   python edit.py beats song.mp3                     tempo and where the drop is
@@ -52,6 +53,8 @@ def build_parser() -> argparse.ArgumentParser:
     make.add_argument("--style", choices=list(STYLES), default="phonk")
     make.add_argument("--seconds", type=float, default=15.0, help="rounded to whole bars so it loops")
     make.add_argument("--title", default="", help="hook text shown until the drop")
+    make.add_argument("--theme", help="what every shot has to show, such as 'night drive' (default: the title; "
+                                      "'none' to skip the check)")
     make.add_argument("--drop-title", default="", help="text that hits on the drop")
     make.add_argument("--title-look", choices=["flat", "3d"], default="flat", help="3d renders in Blender")
     make.add_argument("--color", default="#ff2d95", help="title glow color")
@@ -75,6 +78,10 @@ def build_parser() -> argparse.ArgumentParser:
     roll.add_argument("shots", type=int, nargs="+")
     roll.add_argument("--never", action="store_true", help="never use what these shots show now, here or later")
     add_render(roll)
+
+    chk = sub.add_parser("check", help="test that every shot of a saved plan matches its theme")
+    chk.add_argument("plan", type=Path)
+    chk.add_argument("--theme", help="check against this instead of the plan's own theme")
 
     fetch = sub.add_parser("fetch", help="download stock clips (needs a free Pexels or Pixabay key in .env)")
     fetch.add_argument("query")
@@ -209,6 +216,47 @@ def used_before() -> list:
     return found
 
 
+def on_theme(judge, shots: list) -> list:
+    """The footage that fits the theme, saying what was left out and why."""
+    files = len({s.path for s in shots})
+    kept, left_out = judge.review(shots)
+    print(f"  theme '{judge.theme}': {len({s.path for s in kept})} of {files} files fit")
+    for name, why in sorted(left_out.items()):
+        print(f"    left out {name}: {why}")
+    if not kept:
+        raise ValueError(f"no footage matches the theme '{judge.theme}'. Add footage that does, name the theme "
+                         "differently with --theme, or pass --theme none to skip the check.")
+    return kept
+
+
+def hold_to_theme(judge, plan: dict, shots: list, avoid: dict, hook: str | None = None) -> None:
+    """Looks at what every shot really shows and swaps any that stray, until all of them fit."""
+    from editkit import plan as planner
+
+    for attempt in range(5):
+        bad = judge.check(plan)
+        if not bad:
+            print(f"  theme check: all {len(plan['segments'])} shots show '{judge.theme}'")
+            return
+        if attempt == 4:
+            break
+        numbers = [number for number, _, _ in bad]
+        for clip, spans in by_file(moments(plan, numbers)).items():       # not these again
+            avoid = {**avoid, clip: [*avoid.get(clip, []), *spans]}
+        if 1 in numbers and hook:                                       # the opening stays on the chosen clip
+            planner.reroll(plan, [s for s in shots if s.path == hook], [1], plan["seed"] + attempt, avoid=avoid)
+            numbers = [n for n in numbers if n != 1]
+        if numbers:
+            planner.reroll(plan, shots, numbers, plan["seed"] + 100 + attempt, avoid=avoid)
+    raise ValueError(f"could not fill every shot with '{judge.theme}': " + ", ".join(
+        f"shot {number} ({name}: {why})" for number, name, why in bad) + ". Add more footage that matches.")
+
+
+def theme_of(text: str | None) -> str | None:
+    text = (text or "").strip()
+    return None if not text or text.lower() == "none" else text
+
+
 def cmd_make(args) -> None:
     from editkit import assets, audio, beats, footage, plan as planner
 
@@ -238,6 +286,15 @@ def cmd_make(args) -> None:
     sources = [*args.footage, Path(hook)] if hook else args.footage      # the opening clip may live elsewhere
     shots = footage.scan(sources)
     print(f"  {len(shots)} shots from {len({s.path for s in shots})} files")
+    theme = theme_of(args.title if args.theme is None else args.theme)
+    judge = None
+    if theme:
+        from editkit.theme import Judge
+
+        judge = Judge(theme)
+        shots = on_theme(judge, shots)
+        if hook and not any(s.path == hook for s in shots):
+            raise ValueError(f"the opening clip {args.hook} does not match the theme '{theme}'")
     name = args.name or f"{args.style}-{time.strftime('%m%d-%H%M%S')}"
     avoid, seen = by_file(rejected()), by_file(used_before()) if args.fresh else {}
     for take in range(max(args.variants, 1)):
@@ -245,14 +302,17 @@ def cmd_make(args) -> None:
                              seed=seed + take, start=args.start, title=args.title, drop_title=args.drop_title,
                              title_look=args.title_look, color=args.color,
                              hook=hook, loop=args.loop, avoid=avoid, seen=seen)
+        plan["theme"] = theme
         plan["music"].update(path=str(args.music.resolve()), fx=fx)
         if composed:                                # it has its own filtered build and impact on the drop
             plan["music"].update(muffle=False, sfx=False)
         plan["footage"] = [os.path.abspath(os.path.expanduser(p)) for p in sources]         # as scan() names them
         folder = EDITS / (name if args.variants <= 1 else f"{name}-{take + 1}")
-        save(plan, folder)
         length = plan["frames"] / plan["fps"]
         print(f"\n{args.style}, seed {plan['seed']}: {len(plan['segments'])} shots, {length:.1f}s")
+        if judge:
+            hold_to_theme(judge, plan, shots, avoid, hook)
+        save(plan, folder)
         if length < max(8, round(args.seconds * track.bpm / 240) * 4) * 60 / track.bpm - 0.5:
             print("note: shorter than --seconds, because the song has no more room from where this starts")
         if args.loop and not plan["loop"]:
@@ -273,12 +333,34 @@ def cmd_reroll(args) -> None:
     turned_down = rejected()
     if args.never:
         turned_down += moments(plan, args.shots)
+    judge = None
+    if plan.get("theme"):
+        from editkit.theme import Judge
+
+        judge = Judge(plan["theme"])
+        shots = on_theme(judge, shots)
     planner.reroll(plan, shots, args.shots, random.randrange(10 ** 6), avoid=by_file(turned_down))
+    if judge:
+        hold_to_theme(judge, plan, shots, by_file(turned_down))
     if args.never:                                  # written once the shot numbers have proved good
         EDITS.mkdir(parents=True, exist_ok=True)
         (EDITS / "rejected.json").write_text(json.dumps(turned_down, indent=1) + "\n", encoding="utf-8")
     save(plan, args.plan.parent)
     finish(plan, args.plan.parent, args)
+
+
+def cmd_check(args) -> int:
+    plan = json.loads(args.plan.read_text(encoding="utf-8"))
+    theme = theme_of(plan.get("theme") if args.theme is None else args.theme)
+    if not theme:
+        raise ValueError("this plan has no theme: name one with --theme")
+    from editkit.theme import Judge
+
+    bad = Judge(theme).check(plan)
+    for number, name, why in bad:
+        print(f"shot {number} ({name}): {why}")
+    print(f"{len(plan['segments']) - len(bad)} of {len(plan['segments'])} shots show '{theme}'")
+    return 1 if bad else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -294,6 +376,8 @@ def main(argv: list[str] | None = None) -> int:
             finish(json.loads(args.plan.read_text(encoding="utf-8")), args.plan.parent.resolve(), args)
         elif args.cmd == "reroll":
             cmd_reroll(args)
+        elif args.cmd == "check":
+            return cmd_check(args)
         elif args.cmd == "fetch":
             from editkit import stock
 

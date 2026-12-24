@@ -356,7 +356,7 @@ class RenderTest(unittest.TestCase):
         said = io.StringIO()
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             code = edit.main(["make", "--music", str(self.song), "--footage", str(self.footage), "--style", "phonk",
-                              "--seconds", "6", "--title", "hello", "--seed", "1", "--draft", "--name", "t",
+                              "--seconds", "6", "--title", "hello", "--theme", "none", "--seed", "1", "--draft", "--name", "t",
                               "--drop", "8", "--hook", str(self.footage / "wide.mp4"), "--loop"])
         self.assertEqual(code, 0, said.getvalue())
         folder = self.dir / "edits" / "t"
