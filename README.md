@@ -76,6 +76,7 @@ drop where the style wants it. It is a whole number of bars long, so it loops cl
 | `velocity` | Speed ramps: each shot rushes in, hangs in slow motion, rushes out |
 | `cinematic` | Travel film: long slow-motion shots, letterbox, grain, soft fades |
 | `y2016` | The 2016 throwback: warm faded color, glow and grain |
+| `festive` | Holiday edit: warm glow, falling snow and bouncing beat cuts |
 | `clean` | Plain beat cuts for products and vlogs |
 
 ### No song? Compose one
@@ -85,7 +86,8 @@ python edit.py make --music phonk --footage library/night-drive --title "NIGHT D
 python edit.py song synthwave --seed 7      # just the track, into music/
 ```
 
-`phonk`, `trap`, `synthwave` and `cinematic` tracks are synthesized from scratch on your computer: no samples and no
+`phonk`, `trap`, `synthwave`, `cinematic` and `christmas` ("Jingle Bells", whose tune is in the public domain)
+tracks are synthesized from scratch on your computer: no samples and no
 one else's recording in your video. The same `--seed` gives the same track, and another gives a new key, riff and
 drum pattern. The beats and drop are saved beside each track, so the cuts land exactly.
 
@@ -119,6 +121,12 @@ python edit.py check edits/NAME/plan.json          # test every shot again, for 
 
 It lists what it left out and why, and it looks at each finished shot before drawing the video. The judge is a small
 image model (CLIP, about 155 MB, downloaded once). It can be wrong, so glance over `sheet.jpg` before posting.
+
+### No video twice
+
+One edit never shows the same video file twice; later edits are free to use it again (`--fresh` prefers ones they have
+not). With few videos the shots simply get longer, so add more for faster cutting. `--repeats` lifts the rule, for
+instance to cut from one long recording of your own, and `--loop` needs it.
 
 ### Steering an edit
 

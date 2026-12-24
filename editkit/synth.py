@@ -1,7 +1,7 @@
 """Original instrumental tracks composed in code, so an edit can have music nobody else owns.
 
-Every sound is synthesized here (no samples) and every riff and drum pattern is generated from the seed.
-compose() returns the track with its exact Beats, so nothing has to be detected. The mix leaves headroom;
+Every sound is synthesized here (no samples) and every riff and drum pattern is generated from the seed; the one
+borrowed tune is the chorus of "Jingle Bells" in the christmas style, long out of copyright. compose() returns the track with its exact Beats, so nothing has to be detected. The mix leaves headroom;
 editkit.audio.master sets the final loudness.
 
 A track is written in two steps: _arrange() writes the notes (in beats), then _stems() plays them.
@@ -22,17 +22,19 @@ STYLES: dict[str, str] = {
     "trap": "Half-time trap for velocity edits: bell melody, long sliding 808, clap on 3, rolling hats",
     "synthwave": "80s night drive: pumping eighth-note bass, wide pads, arpeggios, gated snare",
     "cinematic": "Trailer music: a string ostinato swells into taiko hits, sub booms and brass",
+    "christmas": "Festive dance: sleigh bells and glockenspiel playing Jingle Bells, warm bass, punchy beat",
 }
-_BPM = {"phonk": 140.0, "trap": 145.0, "synthwave": 108.0, "cinematic": 100.0}
+_BPM = {"phonk": 140.0, "trap": 145.0, "synthwave": 108.0, "cinematic": 100.0, "christmas": 128.0}
 _SCALES = {                                    # semitones above the root
     "minor": (0, 2, 3, 5, 7, 8, 10),
     "harmonic minor": (0, 2, 3, 5, 7, 8, 11),
     "phrygian": (0, 1, 3, 5, 7, 8, 10),
     "dorian": (0, 2, 3, 5, 7, 9, 10),
+    "major": (0, 2, 4, 5, 7, 9, 11),
 }
 _DROP_AT = 0.29      # where the drop lands, as a fraction of the track
 _PEAK = 0.7          # -3 dBFS, headroom for audio.master
-_CLIP_DB = {"phonk": 3.0}     # how much of the drum peaks the last clipper rounds off, so the hits sit louder
+_CLIP_DB = {"phonk": 3.0, "christmas": 3.0}     # how much of the drum peaks the last clipper rounds off, so the hits sit louder
 
 
 def compose(kind: str, *, bpm: float | None = None, seconds: float = 30.0, seed: int = 0) -> tuple[np.ndarray, Beats]:
@@ -115,7 +117,8 @@ def _arrange(kind: str, bpm: float | None, seconds: float, seed: int) -> _Score:
     drop_bar = int(min(max(round(_DROP_AT * seconds / bar), 1), max(whole - 1, 1)))
     rng = np.random.default_rng([int(seed) % 2 ** 63, list(STYLES).index(kind)])
     scales = {"phonk": ("minor", "harmonic minor", "phrygian"), "trap": ("minor", "harmonic minor", "phrygian"),
-              "synthwave": ("minor", "dorian"), "cinematic": ("minor", "harmonic minor", "phrygian")}[kind]
+              "synthwave": ("minor", "dorian"), "cinematic": ("minor", "harmonic minor", "phrygian"),
+              "christmas": ("major",)}[kind]
     score = _Score(kind, bpm, samples, int(seed), int(rng.integers(12)), _pick(rng, scales), drop_bar)
     _WRITERS[kind](score, rng)
     return score
@@ -376,7 +379,72 @@ def _cinematic(s: _Score, rng: np.random.Generator) -> None:
                 s.add("taiko", start + beat, high, vel=0.6 + 0.15 * k)
 
 
-_WRITERS = {"phonk": _phonk, "trap": _trap, "synthwave": _synthwave, "cinematic": _cinematic}
+# The chorus of "Jingle Bells" (James Pierpont, 1857; public domain): a tuple per bar of (beat, beats, degree of the
+# major scale), and the chord under each bar.
+_JINGLE_EEE = ((0, 1, 2), (1, 1, 2), (2, 2, 2))
+_JINGLE_WAY = (((0, 1, 2), (1, 1, 4), (2, 1.5, 0), (3.5, 0.5, 1)), ((0, 4, 2),))
+_JINGLE_FUN = (((0, 1, 3), (1, 1, 3), (2, 1.5, 3), (3.5, 0.5, 3)),
+               ((0, 1, 3), (1, 1, 2), (2, 1, 2), (3, 0.5, 2), (3.5, 0.5, 2)))
+_JINGLE = (_JINGLE_EEE, _JINGLE_EEE, *_JINGLE_WAY, *_JINGLE_FUN,
+           ((0, 1, 2), (1, 1, 1), (2, 1, 1), (3, 1, 2)), ((0, 2, 1), (2, 2, 4)),
+           _JINGLE_EEE, _JINGLE_EEE, *_JINGLE_WAY, *_JINGLE_FUN,
+           ((0, 1, 4), (1, 1, 4), (2, 1, 3), (3, 1, 1)), ((0, 4, 0),))
+_JINGLE_CHORDS = (0, 0, 0, 0, 3, 0, 1, 4, 0, 0, 0, 0, 3, 0, 4, 0)
+
+
+def _christmas(s: _Score, rng: np.random.Generator) -> None:
+    octave = 5 if s.root < 6 else 4
+    # The tune is fixed; the seed picks the key, the glockenspiel figure round it, the kick's turn and the stabs.
+    figure = [int(k) for k in rng.integers(4, size=8)]
+    turn = _pick(rng, ((0, 1, 2, 3, 3.5), (0, 1, 2, 2.5, 3), (0, 1, 1.75, 2, 3), (0, 1, 2, 2.75, 3.5),
+                       (0, 1, 2, 3, 3.75)))
+    stabs = _pick(rng, ((0.5, 1.5, 2.5, 3.5), (0.5, 1.5, 2.5, 3, 3.5), (0.5, 1.5, 2.75, 3.5), (0.75, 1.5, 2.5, 3.5)))
+    bounce = int(_pick(rng, (0, 4)))                    # the bass's last note of the bar: the root or the fifth
+    _lead_in(s, rng, hats=0.2, roll="sleigh", roll_vel=0.9)
+    s.add("clap", 4 * s.drop_bar)
+    drop_bars = int(s.total_beats / 4 + 1e-6) - s.drop_bar
+    for bar in range(s.bars):
+        start, since = 4 * bar, bar - s.drop_bar
+        if since < 0:
+            # The build sings "oh what fun it is to ride", so that the drop lands on "jingle bells".
+            index = since + 8 if since >= (-8 if s.drop_bar >= 8 else -4) else None
+        elif drop_bars >= 3 and since >= drop_bars - 2:
+            index = (16 - (drop_bars - since)) % 16      # finish on "one horse open sleigh"
+        else:
+            index = since % 16
+        chord = 0 if index is None else _JINGLE_CHORDS[index]
+        for k in range(8):
+            s.add("sleigh", start + k / 2, vel=(1.0 if k % 2 == 0 else 0.65) * (0.8 if since < 0 else 1.0))
+        for degree in (chord, chord + 2, chord + 4):
+            s.add("pad", start, s.pitch(degree, octave - 1), 4)
+        if index is None:                                # an opening run up the chord
+            for k, degree in enumerate((0, 2, 4, 7, 4, 7, 9, 11)):
+                s.add("arp", start + k / 2, s.pitch(degree, octave), 0.5, 0.9)
+            continue
+        for beat, length, degree in _JINGLE[index]:
+            s.add("melody", start + beat, s.pitch(degree, octave), length,
+                  (1.0 if beat % 1 == 0 else 0.85) * (0.8 if since < 0 else 1.0))
+            if since >= 0:
+                s.add("brass", start + beat, s.pitch(degree, octave - 1), length)
+        if since < 0:
+            continue
+        for k, pick in enumerate(figure):
+            s.add("arp", start + k / 2 + 0.25, s.pitch(chord + (0, 2, 4, 7)[pick], octave), 0.25, 0.8)
+        for beat in turn if since % 4 == 3 else (0, 1, 2, 3):
+            s.add("kick", start + beat, vel=1.0 if beat % 1 == 0 else 0.85)
+        s.add("clap", start + 1)
+        s.add("clap", start + 3)
+        for beat in (0, 1, 2, 3):
+            s.add("openhat", start + beat + 0.5, beats=0.3, vel=0.75)
+            s.add("hat", start + beat + 0.25, vel=0.4)
+            s.add("hat", start + beat + 0.75, vel=0.5)
+            s.add("bass", start + beat + 0.5, s.bass(chord + (bounce if beat == 3 else 0)), 0.38)
+        for beat in stabs:
+            for degree in (chord, chord + 2, chord + 4):
+                s.add("stab", start + beat, s.pitch(degree, octave - 1), 0.25, 0.9)
+
+
+_WRITERS = {"phonk": _phonk, "trap": _trap, "synthwave": _synthwave, "cinematic": _cinematic, "christmas": _christmas}
 
 
 # --------------------------------------------------------------------------- building blocks
@@ -490,6 +558,37 @@ def _phonk_clap(rng) -> np.ndarray:
     out = _filter(_saturate(out / np.abs(out).max(), 2.6), "lowpass", 12000, order=3)     # thick, not fizzy
     out = _shape(out, 0.0004, 0.05)
     return out / np.abs(out).max()
+
+
+def _sleigh(rng) -> np.ndarray:
+    """One shake of a strap of sleigh bells: several small bells struck a few milliseconds apart."""
+    t = _time(0.2)
+    out = np.zeros(t.size)
+    for at in (0.0, 0.009, 0.021, 0.034):
+        env = np.where(t >= at, np.exp(-np.maximum(t - at, 0) / 0.045), 0.0) * np.clip((t - at) / 0.001, 0, 1)
+        for freq in (2350.0, 3140.0, 4250.0, 5600.0, 7300.0):
+            out += env * np.sin(2 * np.pi * freq * rng.uniform(0.97, 1.03) * t + rng.uniform(0, 2 * np.pi))
+    out += 2.0 * _filter(rng.standard_normal(t.size), "highpass", 6500) * np.exp(-t / 0.05)
+    out = _shape(_filter(out, "highpass", 2000), 0.001, 0.02)
+    return out / np.abs(out).max()
+
+
+def _glock(freq: float, seconds: float) -> np.ndarray:
+    """A struck metal bar: the note, and the two out-of-tune overtones that make it ring like a glockenspiel."""
+    t = _time(min(seconds + 0.45, 1.2))
+    tone = np.sin(2 * np.pi * freq * t) * np.exp(-t / 0.38)
+    for ratio, level, decay in ((2.76, 0.35, 0.09), (5.4, 0.15, 0.04)):
+        if ratio * freq < 0.45 * SR:
+            tone += level * np.sin(2 * np.pi * ratio * freq * t) * np.exp(-t / decay)
+    out = _shape(tone, 0.0012, 0.1)
+    return 0.8 * out / np.abs(out).max()
+
+
+def _warm_bass(freq: float, seconds: float) -> np.ndarray:
+    """A round sine with a soft saw an octave up, so small speakers hear it too."""
+    t = _time(seconds + 0.03)
+    tone = np.sin(2 * np.pi * freq * t) + 0.45 * _filter(_osc("saw", 2 * freq, t.size), "lowpass", 700)
+    return 0.7 * _shape(_saturate(tone * np.exp(-t / 0.5), 1.4), 0.006, 0.03)
 
 
 def _snare(rng) -> np.ndarray:
@@ -859,7 +958,33 @@ def _mix_cinematic(s: _Score, rng) -> dict[str, np.ndarray]:
     }
 
 
-_MIXES = {"phonk": _mix_phonk, "trap": _mix_trap, "synthwave": _mix_synthwave, "cinematic": _mix_cinematic}
+def _mix_christmas(s: _Score, rng) -> dict[str, np.ndarray]:
+    claps = [_phonk_clap(rng) for _ in range(3)]
+    buses = _drum_bus(s, rng, {"kick": 1.0, "clap": 0.9, "hat": 0.3, "impact": 0.35, "crash": 0.16, "riser": 0.12},
+                      _phonk_kick(rng), claps)
+    shakes = [_sleigh(rng) for _ in range(6)]
+    buses["sleigh"] = _play(s, "sleigh", lambda note: _pick(rng, shakes), 0.6, pan=-0.15)
+    tune = (_play(s, "melody", lambda note: _glock(_hz(note.midi + 12), note.beats * s.spb), 0.4)
+            + _play(s, "melody", lambda note: _bell(_hz(note.midi), note.beats * s.spb), 0.45)
+            + _play(s, "brass", lambda note: _lead(_hz(note.midi), note.beats * s.spb * 0.9), 0.4)
+            + _play(s, "arp", lambda note: _glock(_hz(note.midi + 12), note.beats * s.spb), 0.14, pan=0.4))
+    # As in phonk, everything else is already out of the way when a drum lands.
+    under_clap = _duck(s, "clap", 0.55, 0.06, 0.12, attack=0.025, gap=0.01)
+    buses["lead"] = ((tune + _reverb(tune, 1.2, 0.2)) * _duck(s, "kick", 0.55, 0.05, 0.11, attack=0.03, gap=0.012)
+                     * under_clap)
+    bass = _play(s, "bass", lambda note: _warm_bass(_hz(note.midi), note.beats * s.spb), 0.55)
+    buses["bass"] = bass * _duck(s, "kick", 0.98, 0.08, 0.1, attack=0.06, gap=0.028)
+    pad = _play(s, "pad", lambda note: _saws(rng, _hz(note.midi), note.beats * s.spb, cutoff=2600, attack=0.04,
+                                             release=0.15), 0.16)
+    stab = _play(s, "stab", lambda note: _pluck(_hz(note.midi), note.beats * s.spb, bright=7000, dark=1500,
+                                                decay=0.12), 0.2)
+    buses["chords"] = (_filter(pad, "highpass", 220) * _duck(s, "kick", 0.8, 0.04, 0.2, attack=0.03, gap=0.012)
+                       + stab) * under_clap
+    return buses
+
+
+_MIXES = {"phonk": _mix_phonk, "trap": _mix_trap, "synthwave": _mix_synthwave, "cinematic": _mix_cinematic,
+          "christmas": _mix_christmas}
 
 
 def _finish(mix: np.ndarray, clip_db: float = 0.0) -> np.ndarray:

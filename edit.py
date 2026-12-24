@@ -8,7 +8,7 @@
   python edit.py render edits/NAME/plan.json        draw it again after editing plan.json by hand
   python edit.py check edits/NAME/plan.json         test that every shot matches the theme
   python edit.py fetch "red sports car night"       stock clips from Pexels or Pixabay into library/
-  python edit.py background grid                    make your own footage in Blender (grid or tunnel)
+  python edit.py background grid                    make footage in Blender (grid, tunnel or baubles)
   python edit.py beats song.mp3                     tempo and where the drop is
   python edit.py song phonk                         compose an original track into music/
   python edit.py make --music phonk                 the same, and cut an edit to it
@@ -48,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     make = sub.add_parser("make", help="cut a new edit")
     make.add_argument("--music", required=True, type=Path,
-                      help="a song (any audio or video file), or phonk, trap, synthwave or cinematic to compose one")
+                      help="a song (any audio or video file), or phonk, trap, synthwave, cinematic or christmas to compose one")
     make.add_argument("--footage", nargs="+", type=Path, default=[LIBRARY], help="folders or files (default: library/)")
     make.add_argument("--style", choices=list(STYLES), default="phonk")
     make.add_argument("--seconds", type=float, default=15.0, help="rounded to whole bars so it loops")
@@ -62,7 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     make.add_argument("--start", type=float, help="start at this second of the song instead of around the drop")
     make.add_argument("--drop", type=float, help="second of your song where the drop hits, if the guess is wrong")
     make.add_argument("--hook", type=Path, help="the clip or photo to open on")
-    make.add_argument("--loop", action="store_true", help="end on the lead-in to the first shot, so it loops unseen")
+    make.add_argument("--repeats", action="store_true",
+                      help="let one video appear more than once (never does by default), say for one long recording")
+    make.add_argument("--loop", action="store_true",
+                      help="end on the lead-in to the first shot, so it loops unseen (needs --repeats)")
     make.add_argument("--fresh", action="store_true", help="prefer footage your earlier edits have not used")
     make.add_argument("--seed", type=int, help="same seed, same edit")
     make.add_argument("--variants", type=int, default=1, help="make this many different takes")
@@ -90,7 +93,8 @@ def build_parser() -> argparse.ArgumentParser:
     fetch.add_argument("--into", type=Path, help="folder (default: library/<query>)")
 
     back = sub.add_parser("background", help="render a looping background in Blender")
-    back.add_argument("kind", choices=["grid", "tunnel"])
+    back.add_argument("kind", choices=["grid", "tunnel", "baubles"],
+                      help="baubles is a Christmas scene (it ignores --color)")
     back.add_argument("--seconds", type=float, default=4.0)
     back.add_argument("--color", default="#ff2d95")
     back.add_argument("--out", type=Path)
@@ -99,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     beats.add_argument("song", type=Path)
 
     song = sub.add_parser("song", help="compose an original track, so there is no one else's music in the video")
-    song.add_argument("kind", help="phonk, trap, synthwave or cinematic")
+    song.add_argument("kind", help="phonk, trap, synthwave, cinematic or christmas")
     song.add_argument("--seconds", type=float, default=30.0)
     song.add_argument("--bpm", type=float, help="tempo, if not the usual one for the kind")
     song.add_argument("--seed", type=int, help="same seed, same track")
@@ -301,7 +305,7 @@ def cmd_make(args) -> None:
         plan = planner.build(beats=track, shots=shots, style_name=args.style, seconds=args.seconds,
                              seed=seed + take, start=args.start, title=args.title, drop_title=args.drop_title,
                              title_look=args.title_look, color=args.color,
-                             hook=hook, loop=args.loop, avoid=avoid, seen=seen)
+                             hook=hook, loop=args.loop, avoid=avoid, seen=seen, repeat=args.repeats)
         plan["theme"] = theme
         plan["music"].update(path=str(args.music.resolve()), fx=fx)
         if composed:                                # it has its own filtered build and impact on the drop
@@ -350,17 +354,26 @@ def cmd_reroll(args) -> None:
 
 
 def cmd_check(args) -> int:
+    from editkit import plan as planner
+
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     theme = theme_of(plan.get("theme") if args.theme is None else args.theme)
-    if not theme:
-        raise ValueError("this plan has no theme: name one with --theme")
-    from editkit.theme import Judge
+    again = [] if plan.get("repeat") else planner.repeats(plan)
+    for number, earlier, clip in again:
+        print(f"shot {number} ({Path(clip).name}): the same video as shot {earlier}")
+    bad = []
+    if theme:
+        from editkit.theme import Judge
 
-    bad = Judge(theme).check(plan)
-    for number, name, why in bad:
-        print(f"shot {number} ({name}): {why}")
-    print(f"{len(plan['segments']) - len(bad)} of {len(plan['segments'])} shots show '{theme}'")
-    return 1 if bad else 0
+        bad = Judge(theme).check(plan)
+        for number, name, why in bad:
+            print(f"shot {number} ({name}): {why}")
+        print(f"{len(plan['segments']) - len(bad)} of {len(plan['segments'])} shots show '{theme}'")
+    else:
+        print("no theme to test: name one with --theme")
+    if not plan.get("repeat"):
+        print(f"{len(again)} shots repeat a video" if again else "no video is used twice")
+    return 1 if bad or again else 0
 
 
 def main(argv: list[str] | None = None) -> int:

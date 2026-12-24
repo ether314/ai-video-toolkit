@@ -28,6 +28,7 @@ class Style:
     dip: float = 0.0                          # seconds faded to black either side of a cut
     muffle: bool = False                      # low-pass the music until the drop
     sfx: bool = False                         # riser into the drop and an impact on it
+    snow: float = 0.0                         # falling snow over the picture, 1 is a steady fall
 
 
 STYLES: dict[str, Style] = {
@@ -48,6 +49,10 @@ STYLES: dict[str, Style] = {
         "The 2016 throwback: warm faded color, glow and grain, flashes on each bar",
         intro_beats=4, drop_beats=(2,), drop_at=0.25, zoom=0.05, punch=0.05, flash="bar",
         grade="faded", grain=11, vignette=0.35, bloom=0.35),
+    "festive": Style(
+        "Holiday edit: warm glow, falling snow, beat cuts with a bounce and a flash on the drop",
+        intro_beats=4, drop_beats=(2,), drop_at=0.25, intro_speed=(0.8,), zoom=0.08, punch=0.08, flash="drop",
+        grade="warm", grain=3, vignette=0.25, bloom=0.3, snow=1.0),
     "clean": Style(
         "Plain beat cuts for products and vlogs: a little zoom and color, nothing else",
         intro_beats=4, drop_beats=(2,), drop_at=0.25, zoom=0.06, grade="punchy"),

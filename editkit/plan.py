@@ -100,12 +100,15 @@ def _allowed(shot, need: float, avoid: dict) -> bool:
 
 
 def _pick(shots: list, need: float, rng: random.Random, used: dict, previous: str | None, hot: bool, *,
-          hook: bool = False, avoid: dict | None = None, seen: dict | None = None):
+          hook: bool = False, avoid: dict | None = None, seen: dict | None = None, once: bool = False):
     """A shot and where to start in it: fresh footage first, never the same file twice running, and after the
-    drop the busiest moments. `hook` asks for an opening shot. `avoid` holds rejected moments and `seen` those
+    drop the busiest moments. With `once`, a file already used is not an option at all. `hook` asks for an opening shot. `avoid` holds rejected moments and `seen` those
     of earlier edits, both as {path: [(from, to), ...]}."""
     avoid, seen = avoid or {}, seen or {}
-    shots = [s for s in shots if _allowed(s, need, avoid)] or shots      # "never" is not a matter of score
+    if once:
+        shots = [s for s in shots if s.path not in used] or shots
+    shots = ([s for s in shots if _allowed(s, need, avoid)]              # "never" is not a matter of score
+             or [s for s in shots if _allowed(s, 0.25, avoid)] or shots)
 
     def room(shot) -> float:
         return shot.end - shot.start - 2 * _EDGE
@@ -134,6 +137,30 @@ def _pick(shots: list, need: float, rng: random.Random, used: dict, previous: st
 
     spots = [first + i * 0.25 for i in range(int((last - first) / 0.25) + 1)] or [first]
     return shot, max(spots, key=worth)
+
+
+def _fit_cuts(cuts: list[int], count: int, drop: int, most: int) -> list[int]:
+    """Join neighboring shots, shortest pairs first, until there are no more than `most`. `cuts` are the beats
+    shots start on; the cut on the drop stays, and cuts on the start of a bar stay as long as they can."""
+    cuts = list(cuts)
+    while len(cuts) > most:
+        ends = cuts[1:] + [count]
+        joinable = [i for i in range(1, len(cuts)) if cuts[i] != drop]
+        if not joinable:
+            break
+        cuts.pop(min(joinable, key=lambda i: (ends[i] - cuts[i - 1], (cuts[i] - drop) % 4 == 0, i)))
+    return cuts
+
+
+def repeats(plan: dict) -> list[tuple[int, int, str]]:
+    """(shot number, the earlier shot, file) for every shot that shows a video the edit has already used."""
+    first: dict[str, int] = {}
+    found = []
+    for number, segment in enumerate(plan["segments"], 1):
+        earlier = first.setdefault(segment["clip"], number)
+        if earlier != number:
+            found.append((number, earlier, segment["clip"]))
+    return found
 
 
 def _close_loop(segments: list, shots: list, fps: int, avoid: dict | None = None) -> bool:
@@ -185,7 +212,15 @@ def reroll(plan: dict, shots: list, numbers: list[int], seed: int, avoid: dict |
         _, need = source_times(segment["frames"], plan["fps"], speed)
         previous = segments[index - 1]["clip"] if index else None
         beside = {previous, segments[index + 1]["clip"] if index + 1 < len(segments) else None}
-        usable = [s for s in shots if _allowed(s, need, avoid or {})] or shots
+        once = not plan.get("repeat", False)
+        pool = shots
+        if once:                                      # nothing any other shot shows
+            elsewhere = {other["clip"] for i, other in enumerate(segments) if i != index}
+            pool = [s for s in shots if s.path not in elsewhere]
+            if not pool:
+                raise ValueError(f"every other video is already in this edit, so there is nothing new for shot "
+                                 f"{number}: add footage")
+        usable = [s for s in pool if _allowed(s, need, avoid or {})] or pool
         apart = [s for s in usable if s.path not in beside]               # not the same file twice running
         choices = [s for s in apart if s.path != segment["clip"]] or apart or usable
         after = drop is not None and offset >= round(drop * plan["fps"])
@@ -216,17 +251,21 @@ def _part_ways(plan: dict, shots: list, seed: int, avoid: dict | None) -> None:
 def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: int = 0,
           start: float | None = None, title: str = "", drop_title: str = "", title_look: str = "flat",
           color: str = "#ff2d95", fps: int = FPS, hook: str | None = None, loop: bool = False,
-          avoid: dict | None = None, seen: dict | None = None) -> dict:
+          avoid: dict | None = None, seen: dict | None = None, repeat: bool = False) -> dict:
     """The edit as a dictionary: settings, one entry per shot, and the titles.
 
-    `hook` is the file the video must open on. `loop` makes the end run into the start (plan["loop"] says
-    whether it could). `avoid` and `seen` are moments to leave out or to use less, {path: [(from, to), ...]}."""
+    No video file appears twice unless `repeat` is set; with too few files for the style's pace, shots get
+    longer. `hook` is the file the video must open on. `loop` makes the end run into the start (plan["loop"]
+    says whether it could), which shows the opening file twice, so it needs `repeat`. `avoid` and `seen` are moments to leave out or to use less, {path: [(from, to), ...]}."""
     style = styles.get(style_name)
     if not shots:
         raise ValueError("no footage to cut from")
     opening = [s for s in shots if s.path == hook] if hook else shots
     if not opening:
         raise ValueError(f"the opening clip is not usable footage: {hook}")
+    if loop and not repeat:
+        raise ValueError("a seamless loop ends on the opening video, which would show it twice: "
+                         "allow that with --repeats, or leave out --loop")
     rng = random.Random(seed)
     period = 60.0 / beats.bpm
     first, count = song_window(beats, style, seconds, start)
@@ -235,22 +274,31 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
     def frame_at(beat: int) -> int:
         return round((_beat_time(beats.times, first + beat, period) - origin) * fps)
 
-    segments, used, previous = [], {}, None
-    beat, step = 0, 0
+    cuts, beat, step = [], 0, 0                   # the beats that shots start on
     while beat < count:
-        here = first + beat
-        after = here >= beats.drop
-        if after:
-            length = style.drop_beats[step % len(style.drop_beats)]
+        cuts.append(beat)
+        if first + beat >= beats.drop:
+            beat += style.drop_beats[step % len(style.drop_beats)]
             step += 1
         else:
-            length = min(style.intro_beats, beats.drop - here)
-        length = min(length, count - beat)
+            beat += min(style.intro_beats, beats.drop - first - beat)
+    if not repeat:
+        files = {s.path for s in [*opening, *shots] if _allowed(s, 0.25, avoid or {})}
+        cuts = _fit_cuts(cuts, count, beats.drop - first, max(1, len(files)))
+        if len(cuts) > max(1, len(files)):
+            raise ValueError("this edit needs at least 2 different videos, one either side of the drop: add footage, "
+                             "or allow repeats with --repeats")
+
+    segments, used, previous = [], {}, None
+    for beat, stop in zip(cuts, cuts[1:] + [count]):
+        here = first + beat
+        after = here >= beats.drop
+        length = stop - beat
         frames = frame_at(beat + length) - frame_at(beat)
         speed = list(style.drop_speed if after else style.intro_speed)
         _, need = source_times(frames, fps, speed)
         shot, t_in = _pick(opening if not segments else shots, need, rng, used, previous, hot=after,
-                           hook=not segments, avoid=avoid, seen=seen)
+                           hook=not segments, avoid=avoid, seen=seen, once=not repeat)
         have = shot.end - shot.start - 2 * _EDGE
         slowed = {}
         if not shot.is_image and need > have:       # a short clip is slowed to last the whole shot
@@ -277,7 +325,6 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
             "flash": flash, "rgb": style.rgb if after else 0.0, "dip": style.dip,
             "image": shot.is_image, "fps": round(shot.fps, 3), "hdr": shot.hdr, "bt601": shot.bt601, **slowed,
         })
-        beat += length
 
     looped = _close_loop(segments, shots, fps, avoid) if loop else False
     total = frame_at(count)
@@ -293,13 +340,13 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
         titles.append({"text": drop_title, "from": drop_frame, "to": end, "look": title_look, "color": color})
 
     plan = {
-        "version": 1, "style": style_name, "seed": seed, "fps": fps, "frames": total, "loop": looped,
+        "version": 1, "style": style_name, "seed": seed, "fps": fps, "frames": total, "loop": looped, "repeat": repeat,
         "music": {
             "start": round(origin, 3), "bpm": round(beats.bpm, 2), "muffle": style.muffle, "sfx": style.sfx,
             "drop": None if drop_frame is None else round(_beat_time(beats.times, beats.drop, period) - origin, 3),
         },
         "look": {"grade": style.grade, "grain": style.grain, "vignette": style.vignette,
-                 "bloom": style.bloom, "letterbox": style.letterbox},
+                 "bloom": style.bloom, "letterbox": style.letterbox, "snow": style.snow},
         "segments": segments, "titles": titles,
     }
     _part_ways(plan, shots, seed, avoid)

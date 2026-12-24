@@ -748,8 +748,261 @@ def build_tunnel(spec: dict):
     return scene, pose
 
 
+# --------------------------------------------------------------------------- christmas baubles
+def _disc(name: str, sides: int = 24):
+    """A unit circle facing the camera."""
+    verts = [(math.cos(math.tau * i / sides), 0, math.sin(math.tau * i / sides)) for i in range(sides)]
+    return mesh_from(name, verts, [tuple(range(sides))])
+
+
+def _soft_disc(name: str, color, strength: float, soft: float, rim: float = 0.0):
+    """A glowing spot that fades out over the outer `soft` of its radius; `rim` brightens the edge like bokeh."""
+    mat, sh = material(name)
+    x, _, z = sh.split(sh.node("ShaderNodeTexCoord").outputs["Object"])
+    away = sh.math("SQRT", sh.add(sh.mul(x, x), sh.mul(z, z)))
+    alpha = sh.clamp(sh.div(sh.sub(1.0, away), soft))
+    alpha = sh.mul(alpha, sh.add(1.0 - rim, sh.mul(sh.math("POWER", away, 3.0), rim)))
+    level = sh.value(strength)
+    sh.surface(sh.cut_out(sh.emission(color), sh.clamp(sh.mul(alpha, level))))
+    return mat, level
+
+
+def _gloss(name: str, body, mark, pattern: str, radius: float, metal: float = 0.0):
+    """A glossy ornament. The reflections are computed from the surface normal, so there is no noise."""
+    mat, sh = material(name)
+    geometry = sh.node("ShaderNodeNewGeometry")
+    normal, view = geometry.outputs["Normal"], geometry.outputs["Incoming"]
+    bounce = sh.vec("SUBTRACT", sh.vec("SCALE", normal, sh.mul(sh.vec("DOT_PRODUCT", normal, view), 2.0)), view)
+
+    paint = lin(body)
+    if pattern:                     # drawn on the ball itself, so it shows the ball turning
+        x, y, z = sh.split(sh.node("ShaderNodeTexCoord").outputs["Object"])
+        up = sh.div(z, radius)
+        around = sh.mul(sh.math("ARCTAN2", y, x), 8 / math.tau)         # eight repeats round the ball
+        cell = sh.sub(sh.math("FRACT", around), 0.5)
+
+        def band(centre, half):
+            return sh.math("LESS_THAN", sh.math("ABSOLUTE", sh.sub(up, centre)), half)
+
+        if pattern == "zigzag":
+            wave = sh.mul(sh.sub(sh.math("ABSOLUTE", cell), 0.25), 0.55)
+            marked = sh.math("MAXIMUM", band(wave, 0.075), sh.math("MAXIMUM", band(0.42, 0.028), band(-0.42, 0.028)))
+        elif pattern == "dots":
+            def dot(centre, size):
+                dx, dz = sh.mul(cell, 0.62), sh.sub(up, centre)
+                return sh.math("LESS_THAN", sh.add(sh.mul(dx, dx), sh.mul(dz, dz)), size * size)
+            marked = sh.math("MAXIMUM", dot(0.02, 0.16), sh.math("MAXIMUM", dot(0.45, 0.09), dot(-0.45, 0.09)))
+        else:                       # a wide band edged by two thin ones, with sparkle in the middle
+            sparkle = sh.math("GREATER_THAN", sh.math("SINE", sh.mul(around, math.tau * 2)), 0.55)
+            sparkle = sh.mul(sparkle, sh.math("GREATER_THAN", sh.math("SINE", sh.mul(up, 70.0)), 0.2))
+            edges = sh.math("MAXIMUM", band(0.27, 0.035), band(-0.27, 0.035))
+            marked = sh.math("MAXIMUM", edges, sh.mul(band(0.0, 0.17), sparkle))
+        paint = sh.blend(paint, lin(mark), marked)
+
+    def toward(direction, source):
+        return sh.clamp(sh.vec("DOT_PRODUCT", source, tuple(Vector(direction).normalized())))
+
+    lit = sh.math("POWER", toward((-0.5, -0.6, 0.62), normal), 1.4)
+    total = sh.vec("SCALE", paint, sh.add(0.10, sh.mul(lit, 0.95)))
+    _, _, high = sh.split(bounce)
+    room = sh.ramp(sh.clamp(sh.add(sh.mul(high, 0.5), 0.5)), [
+        (0.00, (0.22, 0.10, 0.04)), (0.34, (0.03, 0.03, 0.02)), (0.52, (0.55, 0.36, 0.18)),
+        (0.60, (0.02, 0.05, 0.05)), (1.00, (0.30, 0.36, 0.45))])
+    total = sh.vec("ADD", total, sh.vec("MULTIPLY", sh.vec("ADD", sh.vec("SCALE", paint, 1.1 + metal),
+                                                          (0.04, 0.04, 0.04)), room))
+    for direction, sharpness, gain, tint in (
+            ((-0.55, -0.55, 0.62), 90.0, 2.2, (1.0, 0.96, 0.9)), ((-0.55, -0.55, 0.62), 9.0, 0.16, (1.0, 0.85, 0.7)),
+            ((0.82, -0.45, 0.20), 260.0, 1.4, (1.0, 0.8, 0.5)), ((0.45, -0.75, -0.45), 500.0, 1.2, (1.0, 0.55, 0.2)),
+            ((-0.80, -0.50, -0.20), 700.0, 1.0, (0.6, 1.0, 0.6))):
+        spot = sh.mul(sh.math("POWER", toward(direction, bounce), sharpness), gain)
+        total = sh.vec("ADD", total, sh.vec("SCALE", tint, spot))
+    edge = sh.math("POWER", sh.clamp(sh.sub(1.0, sh.vec("DOT_PRODUCT", normal, view))), 3.0)
+    total = sh.vec("ADD", total, sh.vec("SCALE", lin((1.0, 0.62, 0.25)), sh.mul(edge, 0.45)))
+    sh.surface(sh.emission(total))
+    return mat
+
+
+def _sphere(name: str, radius: float):
+    rings, around = 40, 72
+    verts = [(0, 0, radius)]
+    for r in range(1, rings):
+        a = math.pi * r / rings
+        verts += [(radius * math.sin(a) * math.cos(math.tau * i / around),
+                   radius * math.sin(a) * math.sin(math.tau * i / around), radius * math.cos(a)) for i in range(around)]
+    verts.append((0, 0, -radius))
+    last = len(verts) - 1
+    faces = [(0, 1 + i, 1 + (i + 1) % around) for i in range(around)]
+    for r in range(rings - 2):
+        a, b = 1 + r * around, 1 + (r + 1) * around
+        faces += [(a + i, b + i, b + (i + 1) % around, a + (i + 1) % around) for i in range(around)]
+    a = 1 + (rings - 2) * around
+    faces += [(a + (i + 1) % around, a + i, last) for i in range(around)]
+    mesh = mesh_from(name, verts, faces)
+    for polygon in mesh.polygons:
+        polygon.use_smooth = True
+    return mesh
+
+
+def _wire(name: str, points, thick: float):
+    curve = bpy.data.curves.new(name, "CURVE")
+    curve.dimensions = "3D"
+    curve.bevel_depth, curve.bevel_resolution = thick, 3
+    curve.use_fill_caps = True
+    spline = curve.splines.new("POLY")
+    spline.points.add(len(points) - 1)
+    for point, co in zip(spline.points, points):
+        point.co = (*co, 1)
+    return curve
+
+
+def _garland(scene, rng):
+    """Fir boughs drooping across the top, which the baubles hang from."""
+    greens = [flat(f"fir{i}", lin(c)) for i, c in enumerate(((0.02, 0.13, 0.08), (0.05, 0.24, 0.12),
+                                                             (0.12, 0.38, 0.18), (0.38, 0.55, 0.30)))]
+    verts, faces, shades = [], [], []
+    for _ in range(3400):
+        x = rng.uniform(-6.0, 6.0)
+        spine = 8.15 - 0.75 * math.sin(math.pi * (x + 5.5) / 5.5) ** 2 + rng.gauss(0, 0.20)
+        side = 1 if x > 0 else -1
+        angle = -math.pi / 2 + side * rng.uniform(0.2, 1.5) + (math.pi if rng.random() < 0.35 else 0.0)
+        length, width = rng.uniform(0.45, 1.0), rng.uniform(0.022, 0.04)
+        y = rng.uniform(-0.9, 1.8)
+        dx, dz = math.cos(angle), math.sin(angle)
+        n = len(verts)
+        verts += [(x - dz * width, y, spine + dx * width), (x + dz * width, y, spine - dx * width),
+                  (x + dx * length, y - 0.05, spine + dz * length)]
+        faces.append((n, n + 1, n + 2))
+        shades.append(rng.choices(range(4), weights=[34, 36, 24, 6])[0])
+    mesh = mesh_from("needles", verts, faces)
+    for mat in greens:
+        mesh.materials.append(mat)
+    for polygon, shade in zip(mesh.polygons, shades):
+        polygon.material_index = shade
+    add_object(scene, "garland", mesh)
+
+
+def build_baubles(spec: dict):
+    """Christmas: glossy baubles under a fir garland, warm bokeh behind and falling snow. It keeps its
+    own colours, so spec["color"] is not used."""
+    scene = new_scene(spec, transparent=False)
+    scene.cycles.transparent_max_bounces = 64          # many see-through spots can overlap
+    rng = random.Random(25)
+    distance = 30.0
+    camera(scene, location=(0, -distance, 0), angle=2 * math.atan(5.0 / distance), fit="HORIZONTAL")
+
+    sky = world(scene)
+    direction = sky.node("ShaderNodeTexCoord").outputs["Generated"]
+    _, _, z = sky.split(direction)
+    back = sky.ramp(sky.clamp(sky.add(sky.mul(z, 1.7), 0.5)), [
+        (0.00, lin((0.05, 0.035, 0.04))), (0.28, lin((0.09, 0.12, 0.08))), (0.50, lin((0.02, 0.17, 0.13))),
+        (0.76, lin((0.015, 0.085, 0.13))), (1.00, lin((0.008, 0.02, 0.07)))])
+    node = sky.node("ShaderNodeBackground")
+    sky.feed(back, node.inputs["Color"])
+    sky.tree.links.new(node.outputs[0], sky.out.inputs["Surface"])
+
+    spot = _disc("spot")
+
+    def place(name, mat, location, size):
+        mesh = spot.copy()
+        mesh.materials.clear()
+        obj = add_object(scene, name, mesh, location=location, mat=mat)
+        obj.scale = (size, size, size)
+        return obj
+
+    # bokeh: out of focus fairy lights far behind
+    tints = ((1.0, 0.68, 0.25), (1.0, 0.82, 0.45), (1.0, 0.22, 0.16), (0.25, 0.85, 0.45), (1.0, 0.55, 0.15))
+    lamps = [_soft_disc(f"bokeh{k}", lin(tints[k % 5]), 0.5, 0.22, 0.45) for k in range(10)]
+    drifting = []
+    for i in range(95):
+        y = rng.uniform(14, 34)
+        grow = (distance + y) / distance
+        x = rng.uniform(-5.6, 5.6) * grow
+        height = rng.triangular(-9.0, 9.0, -3.0) * grow
+        size = rng.choice((0.22, 0.32, 0.32, 0.45, 0.62, 0.85)) * grow
+        obj = place("bokeh", lamps[i % 10][0], (x, y, height), size)
+        drifting.append((obj, x, height, rng.random()))
+
+    _garland(scene, rng)
+    bulb_mat, bulb_glow = [], []
+    for k, tint in enumerate(((1.0, 0.86, 0.55), (1.0, 0.45, 0.25), (1.0, 0.95, 0.75))):
+        core, _ = _soft_disc(f"bulb{k}", lin(mix(tint, WHITE, 0.45)), 1.0, 0.25)
+        halo, level = _soft_disc(f"halo{k}", lin(tint), 0.4, 1.0)
+        bulb_mat.append((core, halo))
+        bulb_glow.append(level)
+    for i in range(21):
+        x = -5.2 + i * 0.52 + rng.uniform(-0.12, 0.12)
+        height = 8.0 - 0.75 * math.sin(math.pi * (x + 5.5) / 5.5) ** 2 + rng.uniform(-0.45, 0.35)
+        core, halo = bulb_mat[i % 3]
+        place("halo", halo, (x, -1.25, height), 0.42)
+        place("bulb", core, (x, -1.3, height), 0.095)
+
+    red, gold, green = (0.82, 0.035, 0.08), (0.93, 0.66, 0.20), (0.02, 0.46, 0.24)
+    cream = (1.0, 0.93, 0.72)
+    gilt = _gloss("gilt", gold, gold, "", 1.0, metal=0.5)
+    cord = flat("cord", lin((0.80, 0.63, 0.30)))
+    balls = []
+    #        x      z     y     r    body    mark   pattern
+    plan = ((-2.50, 1.55, -1.0, 1.78, red, cream, "zigzag"), (1.95, 4.00, -0.8, 1.35, gold, red, "dots"),
+            (1.25, -1.75, 1.2, 1.85, green, gold, "bands"), (-0.70, 5.35, 1.5, 0.92, green, cream, "dots"),
+            (-2.75, -3.95, 0.8, 1.30, gold, cream, "bands"), (3.75, 0.85, 0.6, 0.92, red, gold, "dots"),
+            (3.05, -5.15, 2.2, 1.30, red, gold, "zigzag"))
+    for i, (x, height, y, radius, body, mark, pattern) in enumerate(plan):
+        grow = (distance + y) / distance
+        x, height, radius = x * grow, height * grow, radius * grow
+        hang = 7.75 * grow                                  # the string swings from inside the garland
+        pivot = add_object(scene, f"hang{i}", None, location=(x, y, hang))
+        drop = height - hang
+        add_object(scene, f"string{i}", _wire("string", [(0, 0, 0), (0, 0, drop + radius * 1.3)], 0.022),
+                   parent=pivot, mat=cord)
+        ball = add_object(scene, f"ball{i}", _sphere(f"ball{i}", radius), location=(0, 0, drop), parent=pivot,
+                          mat=_gloss(f"paint{i}", body, mark, pattern, radius, metal=0.5 if body == gold else 0.0))
+        neck = _wire("cap", [(0, 0, drop + radius * 0.94), (0, 0, drop + radius * 1.17)], radius * 0.19)
+        add_object(scene, f"cap{i}", neck, parent=pivot, mat=gilt)
+        loop = [(radius * 0.11 * math.cos(math.tau * k / 24), 0, drop + radius * 1.26 + radius * 0.11 *
+                 math.sin(math.tau * k / 24)) for k in range(25)]
+        add_object(scene, f"loop{i}", _wire("loop", loop, radius * 0.028), parent=pivot, mat=gilt)
+        ball.rotation_mode = "ZYX"                          # turn about its own axis first, then lean
+        balls.append((pivot, ball, rng.random(), 1 if i % 2 == 0 else -1))
+
+    # snow: each flake falls a whole number of frame heights per loop, so the loop joins
+    flakes_mat = [_soft_disc(f"snow{k}", lin((0.93, 0.96, 1.0)), strength, soft)[0]
+                  for k, (strength, soft) in enumerate(((0.95, 0.4), (0.75, 0.7), (0.38, 0.9)))]
+    flakes = []
+    fall = 21.0
+    for i in range(260):
+        kind = rng.choices((0, 1, 2), weights=[72, 24, 4])[0]
+        y = (rng.uniform(-1, 12), rng.uniform(-5, 2), rng.uniform(-9, -6))[kind]
+        grow = (distance + y) / distance
+        size = (rng.uniform(0.028, 0.065), rng.uniform(0.07, 0.12), rng.uniform(0.18, 0.30))[kind]
+        obj = place("flake", flakes_mat[kind], (0, y, 0), size)
+        flakes.append((obj, rng.uniform(-5.5, 5.5) * grow, rng.uniform(0, fall), grow, y, 2 if kind == 2 else 1,
+                       rng.uniform(0.08, 0.3), rng.choice((1, 1, 2)), rng.random()))
+
+    seconds, count = spec["seconds"], spec["frames"]
+    cycles = max(1, round(seconds / 4))                     # one swing and one eighth turn every 4 seconds
+
+    def pose(i: int) -> dict:
+        t = i / count
+        for pivot, ball, offset, way in balls:
+            pivot.rotation_euler = (0, math.radians(1.7) * math.sin(math.tau * (t * cycles + offset)), 0)
+            ball.rotation_euler = (math.radians(9), 0, way * (math.tau / 8) * t * cycles + offset * math.tau)
+        for obj, x, height, offset in drifting:
+            a = math.tau * (t * cycles + offset)
+            obj.location.x, obj.location.z = x + 0.22 * math.cos(a), height + 0.22 * math.sin(a)
+        for k, (_, level) in enumerate(lamps):
+            level.default_value = 0.46 + 0.17 * math.sin(math.tau * (t * cycles * (1 + k % 2) + k / 10))
+        for k, level in enumerate(bulb_glow):
+            level.default_value = 0.34 + 0.17 * math.sin(math.tau * (t * cycles * 2 + k / 3))
+        for obj, x, start, grow, y, speed, sway, waves, offset in flakes:
+            height = ((start - t * cycles * speed * fall) % fall - fall / 2) * grow
+            obj.location = (x + sway * math.sin(math.tau * (t * cycles * waves + offset)), y, height)
+        return {}
+
+    return scene, pose
+
+
 # --------------------------------------------------------------------------- entry
-BUILDERS = {"title": build_title, "grid": build_grid, "tunnel": build_tunnel}
+BUILDERS = {"title": build_title, "grid": build_grid, "tunnel": build_tunnel, "baubles": build_baubles}
 
 
 def render(spec: dict) -> None:

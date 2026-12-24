@@ -6,6 +6,7 @@ the analysis sees the same upright picture the renderer will crop. Results are c
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -320,7 +321,34 @@ def _collect(items: list[Path], say) -> list[Path]:
             files.append(root)
         else:
             say(f"skipped {root}: {'not a video or photo' if root.exists() else 'not found'}")
-    return list(dict.fromkeys(files))
+    return _distinct(list(dict.fromkeys(files)), say)
+
+
+def _fingerprint(path: Path) -> tuple:
+    """Enough of a file to tell that two are copies of one another."""
+    size = path.stat().st_size
+    with path.open("rb") as f:
+        head = f.read(1 << 16)
+        f.seek(max(0, size - (1 << 16)))
+        return size, hashlib.sha1(head + f.read()).hexdigest()
+
+
+def _distinct(files: list[Path], say) -> list[Path]:
+    """One of each video: a copy under another name would otherwise count as new footage."""
+    seen: dict[tuple, Path] = {}
+    out = []
+    for path in files:
+        try:
+            mark = _fingerprint(path)
+        except OSError:
+            out.append(path)                        # the analysis will say what is wrong with it
+            continue
+        if mark in seen:
+            say(f"skipped {path.name}: the same file as {seen[mark].name}")
+        else:
+            seen[mark] = path
+            out.append(path)
+    return out
 
 
 def _load_cache(folder: Path) -> dict:

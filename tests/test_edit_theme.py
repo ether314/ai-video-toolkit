@@ -175,6 +175,13 @@ class ThemedEditTest(unittest.TestCase):
         self.assertIn("theme check: all", said)
         plan = json.loads(path.read_text(encoding="utf-8"))
         self.assertLessEqual({Path(s["clip"]).name for s in plan["segments"]}, {"a.mp4", "b.mp4"})
+        code, said = self.run_edit("check", str(path))
+        self.assertIn("no video is used twice", said)
+        plan["segments"][1]["clip"] = plan["segments"][0]["clip"]            # repeat a video by hand
+        path.write_text(json.dumps(plan), encoding="utf-8")
+        code, said = self.run_edit("check", str(path))
+        self.assertEqual(code, 1, said)
+        self.assertIn("the same video as shot 1", said)
         plan["segments"][1]["clip"] = str(self.footage / "noon.mp4")         # spoil one shot by hand
         path.write_text(json.dumps(plan), encoding="utf-8")
         code, said = self.run_edit("check", str(path))

@@ -23,7 +23,7 @@ from pathlib import Path
 
 from vlogkit.media import need_ffmpeg, run
 
-BACKGROUNDS = ("grid", "tunnel")
+BACKGROUNDS = ("grid", "tunnel", "baubles")
 
 SCRIPT = Path(__file__).resolve().with_name("blender_assets.py")
 TITLE_RENDER_WIDTH = 720            # titles are drawn at most this wide; the edit renderer scales them
@@ -321,7 +321,10 @@ def _bloom(width: int, height: int) -> str:
 
 def background(kind: str, out: Path, *, seconds: float = 4.0, fps: int = 30, color: str = "#ff2d95",
                samples: int = 8, say=print) -> Path:
-    """A 9:16 video that loops without a seam, to use as footage. `kind` is one of BACKGROUNDS."""
+    """A 9:16 video that loops without a seam, to use as footage. `kind` is one of BACKGROUNDS.
+
+    "grid" and "tunnel" are neon in `color`; "baubles" is a Christmas scene that keeps its own colors.
+    """
     if kind not in BACKGROUNDS:
         raise ValueError(f"unknown background {kind!r}; choose from: {', '.join(BACKGROUNDS)}")
     color = parse_color(color)

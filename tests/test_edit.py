@@ -112,7 +112,7 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(all(a != b for a, b in zip(clips, clips[1:])))
 
     def test_a_short_clip_is_slowed_to_fill_its_shot(self):
-        plan = self.plan("cinematic", shots=[fake_shot("/clips/short.mp4", seconds=1.0)])
+        plan = self.plan("cinematic", shots=[fake_shot("/clips/short.mp4", seconds=1.0)], repeat=True)
         for shot in plan["segments"]:
             _, used = planner.source_times(shot["frames"], 30, shot["speed"])
             self.assertLessEqual(shot["in"] + used, 1.0 + 1e-6)
@@ -126,7 +126,7 @@ class PlanTest(unittest.TestCase):
     def test_burnt_out_moments_are_avoided(self):
         shot = fake_shot("/clips/glare.mp4", seconds=30)
         shot.blown = [0.6] * 30 + [0.0] * 30                        # the first 15 s are headlights in the lens
-        plan = self.plan("cinematic", shots=[shot])
+        plan = self.plan("cinematic", shots=[shot], repeat=True)
         self.assertTrue(all(s["in"] >= 14.0 for s in plan["segments"]), [s["in"] for s in plan["segments"]])
 
     def test_the_opening_shot_is_the_one_with_something_to_look_at(self):
@@ -143,15 +143,15 @@ class PlanTest(unittest.TestCase):
     def test_black_moments_are_avoided(self):
         shot = fake_shot("/clips/dark.mp4", seconds=30)
         shot.detail = [0.0] * 30 + [0.3] * 30
-        plan = self.plan("cinematic", shots=[shot])
+        plan = self.plan("cinematic", shots=[shot], repeat=True)
         self.assertTrue(all(s["in"] >= 14.0 for s in plan["segments"]), [s["in"] for s in plan["segments"]])
 
     def test_rejected_and_already_used_moments(self):
         shots = [fake_shot("/clips/a.mp4"), fake_shot("/clips/b.mp4"), fake_shot("/clips/c.mp4")]
-        plan = self.plan(shots=shots, avoid={"/clips/a.mp4": [(0.0, 20.0)]})
+        plan = self.plan(shots=shots, avoid={"/clips/a.mp4": [(0.0, 20.0)]}, repeat=True)
         self.assertNotIn("/clips/a.mp4", {s["clip"] for s in plan["segments"]})
         only = [fake_shot("/clips/long.mp4", seconds=60)]
-        plan = self.plan("cinematic", shots=only, seen={"/clips/long.mp4": [(0.0, 30.0)]})
+        plan = self.plan("cinematic", shots=only, seen={"/clips/long.mp4": [(0.0, 30.0)]}, repeat=True)
         self.assertGreaterEqual(plan["segments"][0]["in"], 29.0)
 
     def assert_loops(self, plan):
@@ -167,27 +167,27 @@ class PlanTest(unittest.TestCase):
         shots = [fake_shot(f"/clips/{i}.mp4") for i in range(5)]
         for name in styles.STYLES:
             with self.subTest(name):
-                self.assert_loops(self.plan(name, shots=shots, loop=True))
-        plan = self.plan(shots=shots, loop=True)
+                self.assert_loops(self.plan(name, shots=shots, loop=True, repeat=True))
+        plan = self.plan(shots=shots, loop=True, repeat=True)
         opening = plan["segments"][0]["clip"]
         planner.reroll(plan, shots, [len(plan["segments"])], seed=2)                 # the end belongs to the start
         self.assertNotEqual(plan["segments"][0]["clip"], opening)
         self.assert_loops(plan)
-        self.assertFalse(self.plan(shots=[fake_shot("/clips/tiny.mp4", seconds=0.6)], loop=True)["loop"])
+        self.assertFalse(self.plan(shots=[fake_shot("/clips/tiny.mp4", seconds=0.6)], loop=True, repeat=True)["loop"])
 
     def test_a_loop_does_not_double_a_file_or_keep_a_rejected_lead_in(self):
         shots = [fake_shot(f"{name}.mp4") for name in "abc"]
         for seed in range(30):
-            plan = self.plan(shots=shots, seed=seed, loop=True)
+            plan = self.plan(shots=shots, seed=seed, loop=True, repeat=True)
             self.assert_loops(plan)
             self.assertNotEqual(plan["segments"][-2]["clip"], plan["segments"][-1]["clip"], seed)
 
         span = lambda s: planner.source_times(s["frames"], 30, s["speed"])[1]
         other = fake_shot("other.mp4")
-        roomy = self.plan(shots=[fake_shot("tight.mp4"), other], hook="tight.mp4", loop=True)["segments"]
+        roomy = self.plan(shots=[fake_shot("tight.mp4"), other], hook="tight.mp4", loop=True, repeat=True)["segments"]
         # an opening clip with room for one lead-in and no more
         tight = fake_shot("tight.mp4", seconds=0.14 + span(roomy[0]) + span(roomy[-1]))
-        plan = self.plan(shots=[tight, other], hook="tight.mp4", loop=True)
+        plan = self.plan(shots=[tight, other], hook="tight.mp4", loop=True, repeat=True)
         old = dict(plan["segments"][-1])
         planner.reroll(plan, [tight], [len(plan["segments"])], seed=5,
                        avoid={old["clip"]: [(old["in"], old["in"] + span(old))]})
@@ -195,8 +195,46 @@ class PlanTest(unittest.TestCase):
         new = plan["segments"][-1]
         self.assertNotEqual((new["clip"], new["in"]), (old["clip"], old["in"]))
 
+    def test_no_video_is_used_twice_in_an_edit(self):
+        for count in (2, 3, 7, 40):
+            for style in styles.STYLES:
+                shots = [fake_shot(f"/clips/{i}.mp4", motion=0.02 * i) for i in range(count)]
+                plan = self.plan(style, shots=shots, seconds=30)
+                used = [s["clip"] for s in plan["segments"]]
+                self.assertEqual(len(used), len(set(used)), (style, count))
+                self.assertEqual(planner.repeats(plan), [])
+                self.assertEqual(sum(s["frames"] for s in plan["segments"]), plan["frames"], (style, count))
+                if plan["music"]["drop"] is not None and count > 2:      # the drop is still a cut
+                    starts = np.cumsum([0] + [s["frames"] for s in plan["segments"]])
+                    self.assertIn(round(plan["music"]["drop"] * 30), starts.tolist(), (style, count))
+        plenty = len(self.plan(shots=[fake_shot(f"/c/{i}.mp4") for i in range(80)], seconds=30)["segments"])
+        few = self.plan(shots=[fake_shot(f"/c/{i}.mp4") for i in range(12)], seconds=30)["segments"]
+        self.assertGreater(plenty, 12)
+        self.assertEqual(len(few), 12)                                        # every one of them, once each
+
+    def test_two_stretches_of_one_file_still_count_as_that_file(self):
+        shots = [fake_shot("a.mp4"), fake_shot("a.mp4"), fake_shot("b.mp4"), fake_shot("c.mp4")]
+        used = [s["clip"] for s in self.plan(shots=shots, seconds=30)["segments"]]
+        self.assertEqual(sorted(used), ["a.mp4", "b.mp4", "c.mp4"])
+
+    def test_reroll_never_brings_in_a_video_already_shown(self):
+        shots = [fake_shot(f"/c/{i}.mp4") for i in range(12)]
+        plan = self.plan(shots=shots, seconds=30)
+        spare = fake_shot("/c/spare.mp4")
+        planner.reroll(plan, [*shots, spare], [2, 5, 7], seed=1)
+        self.assertEqual(planner.repeats(plan), [])
+        before = plan["segments"][3]["clip"]                  # nothing spare: the same video, not another shot's
+        planner.reroll(plan, [s for s in [*shots, spare] if s.path in {x["clip"] for x in plan["segments"]}], [4], seed=2)
+        self.assertEqual(plan["segments"][3]["clip"], before)
+
+    def test_a_seamless_loop_needs_repeats_and_one_video_is_not_enough(self):
+        with self.assertRaisesRegex(ValueError, "--repeats"):
+            self.plan(loop=True)
+        with self.assertRaisesRegex(ValueError, "at least 2 different videos"):
+            self.plan(shots=[fake_shot("only.mp4")])
+
     def test_reroll_changes_only_the_chosen_shot(self):
-        shots = [fake_shot(f"/clips/{i}.mp4") for i in range(5)]
+        shots = [fake_shot(f"/clips/{i}.mp4", motion=0.01 * i) for i in range(40)]
         plan = self.plan(shots=shots)
         before = json.loads(json.dumps(plan))
         planner.reroll(plan, shots, [2], seed=1)
@@ -210,6 +248,19 @@ class PlanTest(unittest.TestCase):
 
 @unittest.skipUnless(HAVE, "edit kit packages are not installed")
 class EffectsTest(unittest.TestCase):
+    def test_snow_falls_and_the_warm_grade_leans_red(self):
+        dark = np.full((320, 180, 3), 40, np.uint8)
+        snowy = effects.Look({"snow": 1.0}, 180, 320)
+        first, later = snowy.apply(dark.copy(), 0), snowy.apply(dark.copy(), 10)
+        self.assertGreater((first > 80).any(axis=2).sum(), 10)                # flakes on the picture
+        self.assertTrue((first >= 40).all())                                  # they only ever add light
+        self.assertFalse(np.array_equal(first, later))                        # and they move
+        self.assertFalse(np.array_equal(first, snowy.apply(dark.copy(), 0, phase=999)))
+        np.testing.assert_array_equal(first, snowy.apply(dark.copy(), 0))     # the same every time
+        np.testing.assert_array_equal(effects.Look({}, 180, 320).apply(dark.copy(), 0), dark)
+        blue, _, red = effects.Look({"grade": "warm"}, 180, 320).apply(np.full((320, 180, 3), 128, np.uint8), 0)[0, 0]
+        self.assertGreater(int(red), int(blue) + 15)
+
     def test_basics(self):
         frame = np.random.default_rng(0).integers(0, 200, (192, 108, 3), np.uint8)
         self.assertTrue((effects.flash(frame, 1.0) == 255).all())
@@ -234,7 +285,8 @@ class UnusualInputTest(unittest.TestCase):
         self.dir = Path(folder.name)
 
     def build(self, shots, beats=None, style="phonk", **kw):
-        return planner.build(beats=beats or fake_beats(), shots=shots, style_name=style, **{"seed": 3, **kw})
+        return planner.build(beats=beats or fake_beats(), shots=shots, style_name=style,
+                             **{"seed": 3, "repeat": True, **kw})
 
     def test_a_short_song_is_not_overrun(self):
         beats = fake_beats(count=20, drop=8)                                   # 10 s at 120 BPM
@@ -323,7 +375,7 @@ class ComposedSongTest(unittest.TestCase):
     def test_make_composes_a_song_when_given_a_kind(self):
         make_clip(self.dir / "clip.mp4", "testsrc2", "360x640")
         code, said = self.run_edit("make", "--music", "phonk", "--footage", str(self.dir / "clip.mp4"), "--seconds", "4",
-                                   "--seed", "2", "--draft", "--name", "c")
+                                   "--seed", "2", "--draft", "--name", "c", "--repeats")
         self.assertEqual(code, 0, said)
         music = json.loads((self.dir / "edits" / "c" / "plan.json").read_text(encoding="utf-8"))["music"]
         self.assertEqual((Path(music["path"]).name, music["bpm"]), ("phonk-2.wav", 140.0))
@@ -357,7 +409,7 @@ class RenderTest(unittest.TestCase):
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             code = edit.main(["make", "--music", str(self.song), "--footage", str(self.footage), "--style", "phonk",
                               "--seconds", "6", "--title", "hello", "--theme", "none", "--seed", "1", "--draft", "--name", "t",
-                              "--drop", "8", "--hook", str(self.footage / "wide.mp4"), "--loop"])
+                              "--drop", "8", "--hook", str(self.footage / "wide.mp4"), "--loop", "--repeats"])
         self.assertEqual(code, 0, said.getvalue())
         folder = self.dir / "edits" / "t"
         plan = json.loads((folder / "plan.json").read_text(encoding="utf-8"))
@@ -386,7 +438,7 @@ class RenderTest(unittest.TestCase):
         self.assertLessEqual(overlap, 0.01, (shown, after))
 
     def test_silent_render_has_no_sound_and_missing_footage_is_named(self):
-        plan = planner.build(beats=fake_beats(), shots=[fake_shot(str(self.footage / "tall.mp4"), seconds=6)],
+        plan = planner.build(beats=fake_beats(), shots=[fake_shot(str(self.footage / "tall.mp4"), seconds=6)], repeat=True,
                              style_name="clean", seconds=4)
         plan["music"]["path"] = str(self.song)
         out = render(plan, self.dir / "silent", draft=True, silent=True, say=lambda *_: None)

@@ -56,7 +56,7 @@ class TempDir(unittest.TestCase):
 
 class CheckTest(TempDir):
     def test_bad_input_is_refused_before_blender_is_asked_for(self):
-        self.assertEqual(assets.BACKGROUNDS, ("grid", "tunnel"))
+        self.assertEqual(assets.BACKGROUNDS, ("grid", "tunnel", "baubles"))
         with mock.patch.object(assets, "_blender", side_effect=AssertionError("must not render")):
             for bad in (lambda: assets.background("ocean", self.dir / "a.mp4"),
                         lambda: assets.background("grid", self.dir / "a.mp4", color="pink"),

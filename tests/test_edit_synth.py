@@ -26,8 +26,8 @@ if HAVE:
     from editkit import audio, beats, synth
     SR = audio.SR
 
-NAMES = ("phonk", "trap", "synthwave", "cinematic")
-NOT_PITCHED = {"kick", "clap", "snare", "hat", "openhat", "crash", "riser", "impact", "swell", "boom", "tick"}
+NAMES = ("phonk", "trap", "synthwave", "cinematic", "christmas")
+NOT_PITCHED = {"kick", "clap", "snare", "hat", "openhat", "crash", "riser", "impact", "swell", "boom", "tick", "sleigh"}
 
 
 @lru_cache(maxsize=None)
@@ -84,7 +84,7 @@ class ComposeTest(unittest.TestCase):
         errors = [np.abs(np.array(heard.times) - t).min() for t in found.times]
         self.assertLess(max(errors), tolerance)
 
-    def test_the_four_styles_are_listed(self):
+    def test_the_styles_are_listed(self):
         self.assertLessEqual(set(NAMES), set(synth.STYLES))
         self.assertTrue(all(synth.STYLES.values()))
 
@@ -114,7 +114,8 @@ class ComposeTest(unittest.TestCase):
     def test_the_analyzer_hears_the_stated_beats_and_drop(self):
         # the later ones are seeds that once read as another tempo, half a beat late, or with the drop a beat late
         for kind, seed in [(kind, 0) for kind in NAMES] + [("phonk", 4), ("trap", 1), ("synthwave", 10),
-                                                           ("cinematic", 37), ("phonk", 8), ("phonk", 17)]:
+                                                           ("cinematic", 37), ("phonk", 8), ("phonk", 17),
+                                                           ("christmas", 1)]:
             with self.subTest(kind=kind, seed=seed):
                 self.check_analysis(*track(kind, seed))
 
@@ -145,7 +146,9 @@ class ComposeTest(unittest.TestCase):
                 other = synth.compose(kind, seconds=10, seed=4)[0]
                 self.assertGreater(float(np.abs(first - other).max()), 0.2)
                 scores = [synth._arrange(kind, None, 30.0, seed) for seed in range(12)]
-                riff = {"phonk": "cowbell", "trap": "bell", "synthwave": "lead", "cinematic": "horn"}[kind]
+                # christmas plays a tune everyone knows; what the seed writes there is the figure round it
+                riff = {"phonk": "cowbell", "trap": "bell", "synthwave": "lead", "cinematic": "horn",
+                        "christmas": "arp"}[kind]
                 # the tune with the key taken out of it, so that transposing alone does not count
                 tunes = {tuple((n.beat, n.midi - s.parts[riff][0].midi) for n in s.parts[riff]) for s in scores}
                 self.assertEqual(len(tunes), 12)
@@ -185,6 +188,8 @@ class SoundTest(unittest.TestCase):
         voices = {
             "cowbell": (lambda f: synth._cowbell(f, 0.3), (62, 71, 80, 89)),
             "bell": (lambda f: synth._bell(f, 0.3), (66, 76, 85, 91)),
+            "glockenspiel": (lambda f: synth._glock(f, 0.3), (72, 84, 91, 96)),
+            "warm bass": (lambda f: synth._warm_bass(f, 0.5), (28, 33, 39)),
             "pluck": (lambda f: synth._pluck(f, 0.3, bright=5000, dark=900, decay=0.12), (38, 50, 69, 86)),
             "lead": (lambda f: synth._lead(f, 0.6), (57, 69, 81)),
             "saws": (lambda f: synth._saws(rng, f, 1.0, cutoff=2600, attack=0.1, release=0.2), (50, 62, 74)),
@@ -214,7 +219,8 @@ class SoundTest(unittest.TestCase):
         hits = (synth._kick(rng), synth._clap(rng), synth._snare(rng), synth._hat(rng), synth._tom(rng, 45),
                 synth._taiko(rng, 40), synth._boom(rng, 50.0), synth._crash(rng, 1.0), synth._riser(rng, 1.0),
                 synth._swell(rng, 1.0), synth._cowbell(600.0, 0.2), synth._bell(600.0, 0.2), synth._lead(300.0, 0.2),
-                synth._braam(rng, 80.0, 1.0), synth._phonk_kick(rng), synth._phonk_clap(rng))
+                synth._braam(rng, 80.0, 1.0), synth._phonk_kick(rng), synth._phonk_clap(rng), synth._sleigh(rng),
+                synth._glock(900.0, 0.2), synth._warm_bass(60.0, 0.3))
         for number, sound in enumerate(hits):
             with self.subTest(number=number):
                 self.assertEqual(float(np.abs(np.atleast_2d(sound)[:, [0, -1]]).max()), 0.0)
@@ -247,6 +253,17 @@ class SoundTest(unittest.TestCase):
                 for start, end in ((0.0, 0.08), (0.08, 0.16), (0.16, 0.25)):     # and they never cancel
                     together = energy(kick + bass, start, end)
                     self.assertGreater(together, 0.8 * (energy(kick, start, end) + energy(bass, start, end)))
+
+    def test_christmas_plays_jingle_bells_and_lands_on_it_at_the_drop(self):
+        # "jingle bells, jingle bells, jingle all the way", in semitones from its first note
+        chorus = [0, 0, 0, 0, 0, 0, 0, 3, -4, -2, 0]
+        for seed, seconds, bpm in ((1, 30.0, None), (5, 30.0, None), (1, 60.0, 128), (2, 15.0, None)):
+            with self.subTest(seed=seed, seconds=seconds):
+                score = synth._arrange("christmas", bpm, seconds, seed)
+                tune = [n for n in score.parts["melody"] if n.beat >= 4 * score.drop_bar]
+                self.assertEqual(tune[0].beat, 4 * score.drop_bar)
+                self.assertEqual([n.midi - tune[0].midi for n in tune[:11]], chorus)
+                self.assertEqual((tune[0].midi - 4) % 12, score.root, "it starts on the third of a major key")
 
     def test_phonk_drums_hit_out_of_the_mix(self):
         for seed in (0, 4, 11):

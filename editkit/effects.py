@@ -33,6 +33,9 @@ GRADES: dict[str, tuple] = {
     "teal_orange": (_lut(_curve([(0, 0), (64, 50), (128, 134), (200, 222), (255, 255)]),
                          _curve([(0, 4), (64, 64), (128, 128), (200, 200), (255, 250)]),
                          _curve([(0, 18), (64, 80), (128, 126), (200, 182), (255, 236)])), 1.08),
+    "warm": (_lut(_curve([(0, 2), (48, 40), (128, 142), (208, 232), (255, 255)]),
+                  _curve([(0, 0), (48, 36), (128, 128), (208, 218), (255, 250)]),
+                  _curve([(0, 0), (48, 34), (128, 112), (208, 196), (255, 232)])), 1.12),
     "faded": (_lut(_curve([(0, 34), (64, 92), (128, 150), (200, 214), (255, 246)]),
                    _curve([(0, 26), (64, 78), (128, 136), (200, 202), (255, 238)]),
                    _curve([(0, 36), (64, 74), (128, 120), (200, 180), (255, 220)])), 0.9),
@@ -62,8 +65,10 @@ class Look:
                 up = cv2.merge([np.clip(noise, 0, 255).astype(np.uint8)] * 3)
                 down = cv2.merge([np.clip(-noise, 0, 255).astype(np.uint8)] * 3)
                 self.grain.append((up, down))
+        self.snow = _snowfall(float(look.get("snow", 0.0)), width, height, seed)
 
-    def apply(self, frame: np.ndarray, number: int) -> np.ndarray:
+    def apply(self, frame: np.ndarray, number: int, phase: int = 0) -> np.ndarray:
+        """`phase` shifts the snow, so that every shot does not open on the same flakes."""
         if self.lut is not None:
             frame = cv2.LUT(frame, self.lut)
         if self.saturation != 1.0:
@@ -73,10 +78,32 @@ class Look:
             frame = bloom(frame, self.bloom)
         if self.vignette is not None:
             frame = cv2.multiply(frame, self.vignette, scale=1 / 255)
+        for layer, fall, drift in self.snow:
+            height, width = frame.shape[:2]
+            top = height - (number * fall + phase) % height        # the layer repeats every frame height
+            left = int(round(drift * np.sin((number + phase) / 23.0))) % width
+            frame = cv2.add(frame, np.roll(layer[top:top + height], left, axis=1))
         if self.grain:
             up, down = self.grain[number % len(self.grain)]
             frame = cv2.subtract(cv2.add(frame, up), down)
         return frame
+
+
+def _snowfall(amount: float, width: int, height: int, seed: int) -> list:
+    """Layers of flakes to add on top, far to near: (two identical frames stacked, pixels a frame, sway)."""
+    if not amount:
+        return []
+    scale = width / 1080
+    rng = np.random.default_rng(seed)
+    layers = []
+    for count, radius, fall, light, blur in ((220, 2.0, 3, 120, 1.0), (90, 3.5, 6, 180, 1.4), (22, 7.0, 11, 150, 3.5)):
+        sheet = np.zeros((height, width), np.uint8)
+        for x, y, size in zip(rng.integers(0, width, int(count * amount)), rng.integers(0, height, int(count * amount)),
+                              rng.uniform(0.7, 1.3, int(count * amount))):
+            cv2.circle(sheet, (int(x), int(y)), max(1, int(round(radius * size * scale))), int(light), -1, cv2.LINE_AA)
+        sheet = cv2.GaussianBlur(sheet, (0, 0), max(0.5, blur * scale))
+        layers.append((cv2.merge([np.vstack([sheet, sheet])] * 3), max(1, int(round(fall * scale))), 14 * scale))
+    return layers
 
 
 def bloom(frame: np.ndarray, amount: float) -> np.ndarray:

@@ -177,6 +177,7 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
                  smooth: bool, dest: Path) -> None:
     frames, width, height = shot["frames"], profile.width, profile.height
     times, span = source_times(frames, fps, shot["speed"])
+    phase = int(hashlib.sha1(f"{shot['clip']}{shot['in']}".encode()).hexdigest()[:6], 16)     # for the snow
     native = float(shot.get("fps") or fps)
     # an average under 20 fps means a variable-rate clip with still stretches: keep its bursts smooth
     rate = float(fps) if shot.get("image") or native < 20 else min(native, 60.0)
@@ -205,7 +206,7 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
             zoom += 2.2 * shake / width                     # just enough to keep the edges out of view
             frame = effects.transform(picture, width, height, max(zoom, 1.0),
                                       shake * math.sin(n * 2.4), shake * math.cos(n * 3.1))
-            frame = finish.apply(frame, n)
+            frame = finish.apply(frame, n, phase)
             fringe = int(round(shot.get("rgb", 0.0) * scale * math.exp(-n / (fps * 0.08))))
             frame = effects.rgb_split(frame, fringe)
             white = shot.get("flash", 0.0) * math.exp(-n / (fps * 0.07))
