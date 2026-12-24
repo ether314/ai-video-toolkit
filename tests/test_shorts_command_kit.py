@@ -56,6 +56,16 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(fitted.hashtags, ["fun", "a", "b", "c", "d"])
         self.assertFalse(any("hashtags cut" in n for n in fitted.notes), fitted.notes)
 
+    def test_emoji_marks_do_not_make_a_second_hashtag(self):
+        for mark in ("\u2764\ufe0f", "\ufe0f\u20e3"):                  # a red heart, a keycap
+            post = postkit.Post(caption=f"So good #fun{mark}", hashtags=["fun", "a", "b", "c", "d"])
+            fitted = postkit.fit(post, "reels")
+            self.assertEqual(fitted.text, f"So good #fun{mark}\n\n#a #b #c #d")
+            self.assertEqual(fitted.hashtags, ["fun", "a", "b", "c", "d"])
+            self.assertFalse(any("hashtags cut" in n for n in fitted.notes), fitted.notes)
+        keycap = postkit.Post(caption="Press #\ufe0f\u20e3 now", hashtags=["a", "b", "c", "d", "e"])
+        self.assertEqual(postkit.fit(keycap, "reels").hashtags, ["a", "b", "c", "d", "e"])
+
     def test_a_long_caption_is_cut_between_words_with_its_hashtags_inside_the_limit(self):
         post = postkit.Post(caption="word " * 1000 + "#tail", hashtags=["alpha", "beta"])
         fitted = postkit.fit(post, "tiktok")
@@ -90,6 +100,26 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(post.credit_records, [{"path": "song.wav"}])
         broken = postkit.read_post({"timeline": "no-such.json", "title": "T"}, ROOT)
         self.assertTrue(any(n.startswith("SKIPPED the timeline") for n in broken.notes))
+
+    def test_data_that_cannot_be_read_never_passes_as_a_plain_not_ai(self):
+        for meta in ({"timeline": "no-such.json"}, {"ai_generated": ["voice"]},
+                     {"credits": [{"path": "a.mp4", "ai_generated": "partly"}]}):
+            post = postkit.read_post(meta, ROOT, {"ai_generated": False})
+            self.assertTrue(post.ai_unread, meta)
+            self.assertTrue(any(n.startswith("SKIPPED") for n in post.notes), meta)
+            text = postkit._disclosure(post.ai_generated, post.ai_unread)
+            self.assertIn("CHECK BEFORE POSTING", text, meta)
+            self.assertNotIn("No label needed", text, meta)
+        clean = postkit.read_post({"ai_generated": "no"}, ROOT)
+        self.assertEqual((clean.ai_generated, clean.ai_unread), (False, False))
+
+    def test_credits_given_as_local_paths_keep_only_the_file_name(self):
+        post = postkit.read_post({"credits": ["/home/me/y.wav", "C:\\Users\\me\\z.wav", "AC/DC, CC0",
+                                              "https://example.com/a/b",
+                                              {"file": "~/clips/c.mp4", "url": "https://example.com/c"}]}, ROOT)
+        self.assertEqual(post.credit_records, ["y.wav", "z.wav", "AC/DC, CC0", "https://example.com/a/b",
+                                               {"file": "c.mp4", "url": "https://example.com/c"}])
+        self.assertEqual(post.credits[:2], ["y.wav", "z.wav"])
 
     def test_folder_names_are_safe(self):
         self.assertEqual(postkit.slug("../../Wait, WHAT?!  "), "wait-what")
@@ -225,6 +255,27 @@ class KitTest(unittest.TestCase):
                       (folder / "report.md").read_text(encoding="utf-8"))
         self.assertIn("the frame at 10.0 s", (folder / "post.md").read_text(encoding="utf-8"))
 
+    def test_a_long_held_frame_is_not_multiplied_at_full_size(self):
+        # One frame stays on screen from 1 s to 4 s, as in a screen recording or a slideshow.
+        video = self.folder / "held.mp4"
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=270x480:rate=30:d=2",
+               "-vf", "setpts='if(lt(N,30),N/30,N/30+3)/TB'", "-fps_mode", "vfr",
+               "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(video))
+        media = postkit.Media(video)
+        decode = media._decode
+
+        def limited(args):
+            if "-filter_complex" in args:                  # checked first: without the limit this takes gigabytes
+                graph = args[args.index("-filter_complex") + 1]
+                self.assertLess(graph.index("trim=end_frame=1"), graph.index("scale="), graph)
+            return decode(args)
+
+        picture = self.out / "held.jpg"
+        with mock.patch.object(media, "_decode", side_effect=limited):
+            moment, _, notes = postkit.thumbnail(media, picture, at=2.5)
+        self.assertEqual((moment, notes), (2.5, []))
+        self.assertGreater(float(cv2.imread(str(picture)).mean()), 60)
+
     def test_without_the_drawing_package_the_title_is_skipped_and_said_so(self):
         with mock.patch.dict(sys.modules, {"PIL": None}):
             code, out = self.kit()
@@ -246,6 +297,21 @@ class KitTest(unittest.TestCase):
         folder = self.out / "2026-12-24-loop-another-name"
         self.assertIn("YES, this video has AI-made", (folder / "post.md").read_text(encoding="utf-8"))
         self.assertIn("the AI label stays on", out)
+
+    def test_an_unchecked_not_ai_is_said_in_the_post_and_does_not_travel(self):
+        self.sidecar.write_text(json.dumps({"ai_generated": ["voice"]}), encoding="utf-8")
+        code, out = self.kit()
+        self.assertEqual(code, 0, out)
+        folder = next(self.out.iterdir())
+        self.assertIn("CHECK BEFORE POSTING", (folder / "post.md").read_text(encoding="utf-8"))
+        self.assertIn("not understood", out)
+
+        shutil.rmtree(folder)
+        self.sidecar.write_text(json.dumps({"ai_generated": False, "timeline": "gone.json"}), encoding="utf-8")
+        self.assertEqual(self.kit()[0], 0)
+        folder = next(self.out.iterdir())
+        self.assertIn("CHECK BEFORE POSTING", (folder / "post.md").read_text(encoding="utf-8"))
+        self.assertNotIn("ai_generated", json.loads((folder / "video.meta.json").read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

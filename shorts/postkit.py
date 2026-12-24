@@ -35,7 +35,7 @@ NAMES = {"tiktok": "TikTok", "reels": "Instagram Reels", "shorts": "YouTube Shor
 _TITLED = ("shorts",)                 # platforms with a title field of its own
 _SAMPLES = 24                         # frames looked at for the thumbnail and the contact sheet
 _JPEG_MAX = 2 * 1000 * 1000
-_TAG = re.compile(r"(?<![\w/&#])#([^\s#@.,;:!?()\[\]{}\"'<>/\\|+=*&^%$~`\-–—…“”‘’«»、。，！？]+)")
+_TAG = re.compile(r"(?<![\w/&#])#(?![\ufe0f\u20e3])([^\s#@.,;:!?()\[\]{}\"'<>/\\|+=*&^%$~`\-–—…“”‘’«»、。，！？]+)")
 _MENTION = re.compile(r"(?<![\w.@/])@(?=\w)")
 
 
@@ -49,6 +49,7 @@ class Post:
     say_from: str = ""                               # "script" or "screen"
     format: str = ""
     ai_generated: bool | None = None                 # None: unknown
+    ai_unread: bool = False                          # data that may hold the flag was not read or understood
     credits: list = field(default_factory=list)      # lines of text
     credit_records: list = field(default_factory=list)     # as given, with file names instead of local paths
     notes: list = field(default_factory=list)
@@ -70,7 +71,8 @@ def clean_tags(value) -> list[str]:
     items = re.split(r"[\s,#]+", value) if isinstance(value, str) else [str(v) for v in _as_list(value)]
     seen: dict[str, str] = {}
     for item in items:
-        tag = "".join(c for c in item if c == "_" or unicodedata.category(c)[0] in "LMN")
+        tag = "".join(c for c in item if c == "_" or unicodedata.category(c)[0] in "LMN"
+                      and not ("\ufe00" <= c <= "\ufe0f" or c == "\u20e3"))    # marks that only dress an emoji
         if tag:
             seen.setdefault(tag.casefold(), tag)
     return list(seen.values())
@@ -85,9 +87,18 @@ def _credit(item) -> str:
 
 
 def _portable(item):
-    if not isinstance(item, dict):
-        return item
-    return {key: Path(str(value)).name if key in ("path", "src") else value for key, value in item.items()}
+    """A credit with each absolute local path cut to its file name. URLs stay as they are."""
+    if isinstance(item, dict):
+        return {key: Path(str(value)).name if key in ("path", "src") else _portable(value)
+                for key, value in item.items()}
+    if isinstance(item, list):
+        return [_portable(value) for value in item]
+    if isinstance(item, str):
+        text = item.strip()
+        root = re.match(r"file://|~[/\\]|[A-Za-z]:[/\\]|\\\\|/(?!/)", text)
+        if root and "://" not in text[root.end():]:
+            return re.split(r"[/\\]", text.rstrip("/\\"))[-1]
+    return item
 
 
 def _timeline(value, folder: Path) -> Timeline | None:
@@ -129,9 +140,14 @@ def read_post(meta: dict, folder: Path, given: dict | None = None) -> Post:
 
     credits = [item for layer in layers for item in _as_list(layer.get("credits"))]
     post.credit_records = [_portable(item) for item in credits]
-    post.credits = list(dict.fromkeys(line for line in map(_credit, credits) if line))
-    flags = [_flag(layer.get("ai_generated")) for layer in (*layers, *(c for c in credits if isinstance(c, dict)))]
+    post.credits = list(dict.fromkeys(line for line in map(_credit, post.credit_records) if line))
+    values = [layer.get("ai_generated") for layer in (*layers, *(c for c in credits if isinstance(c, dict)))]
+    flags = [_flag(value) for value in values]
     post.ai_generated = True if True in flags else False if False in flags else None
+    garbled = any(flag is None and value not in (None, "", []) for value, flag in zip(values, flags))
+    if garbled:
+        post.notes.append("SKIPPED an ai_generated value was not understood (use true or false)")
+    post.ai_unread = garbled or bool(meta.get("timeline")) and timeline is None
     if post.ai_generated and _flag(given.get("ai_generated")) is False:
         post.notes.append("the video's own data says it is AI-made, so the AI label stays on")
     return post
@@ -304,7 +320,7 @@ def _still(media: Media, at: float, width: int, height: int):
 
     def decode(moment: float):
         stamp = math.ceil(moment * 1000 - 1e-6) / 1000          # up, so a frame starting at `moment` counts
-        graph = (f"[0:v:0]fps=1000:start_time={stamp:.3f}:round=up,"
+        graph = (f"[0:v:0]fps=1000:start_time={stamp:.3f}:round=up,trim=end_frame=1,"   # one frame, however long held
                  f"scale='trunc(iw*sar/2)*2':ih,setsar=1,split[a][b];"
                  f"[a]scale={width}:{height}:force_original_aspect_ratio=increase,"
                  f"crop={width}:{height},boxblur=24[bg];"
@@ -454,13 +470,17 @@ def _block(text: str) -> str:
     return f"{fence}text\n{text}\n{fence}"
 
 
-def _disclosure(ai: bool | None) -> str:
+def _disclosure(ai: bool | None, unread: bool = False) -> str:
     if ai:
         return ("**YES, this video has AI-made content.** Turn on the AI content label on every platform when you "
                 "upload. If the account regularly shows an AI person, Meta also asks for the AI profile label.")
     if ai is None:
         return ("**UNKNOWN. Decide before posting.** If any picture, voice or music is AI-made and could pass as "
                 "real, turn on the AI content label.")
+    if unread:
+        return ("**CHECK BEFORE POSTING.** The video was declared not AI-made, but some of its data could not be "
+                "read or understood and may say otherwise (report.md names it). If any picture, voice or music is "
+                "AI-made and could pass as real, turn on the AI content label.")
     return "Declared as not AI-made. No label needed unless that is wrong."
 
 
@@ -487,7 +507,7 @@ def post_markdown(post: Post, fitted: list, report: Report, cover_at: float, sec
                                         ("hashtags", any(f.hashtags for f in fitted))) if not value]
     if missing:
         lines += [f"**Still to write:** {', '.join(missing)}.", ""]
-    lines += ["## AI disclosure", "", _disclosure(post.ai_generated), "",
+    lines += ["## AI disclosure", "", _disclosure(post.ai_generated, post.ai_unread), "",
               "## Title", "", _block(post.title) if post.title else "No title was given.", "",
               "## What to say", ""]
     if post.say_from == "screen":
@@ -578,6 +598,8 @@ def build(video: Path, out: Path, *, platform: str = "default", given: dict | No
         _copy_video(source, target)
         known = {"title": post.title, "caption": post.caption, "hashtags": post.hashtags, "format": post.format,
                  "ai_generated": post.ai_generated, "credits": post.credit_records}
+        if post.ai_unread and not post.ai_generated:
+            del known["ai_generated"]             # an unchecked "no" must not travel on as a plain one
         if post.say_from == "script":
             known["say"] = post.say
         known = {k: v for k, v in known.items() if v not in ("", [], None)}
