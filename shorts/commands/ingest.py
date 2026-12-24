@@ -39,5 +39,6 @@ def run(args) -> int:
         print(f"  {outcome.status:14} {outcome.path}{more}")
     counts = Counter(outcome.status for outcome in outcomes)
     summary = ", ".join(f"{count} {status}" for status, count in counts.items()) or "nothing to ingest"
-    print(f"{summary}; {library.path} holds {len(library.assets)} assets")
+    held = sum(1 for entry in library.assets if entry.path)     # not those kept only for their credits
+    print(f"{summary}; {library.path} holds {held} assets")
     return 1 if counts["rejected"] else 0

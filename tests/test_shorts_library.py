@@ -4,17 +4,20 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 try:
     import numpy  # noqa: F401
+    import PIL  # noqa: F401
     HAVE = shutil.which("ffmpeg") is not None
 except ImportError:
     HAVE = False
@@ -41,7 +44,7 @@ def video(path: Path, **options) -> Path:
     return make_video(path, **{"size": "270x480", "seconds": 3.0, **options})
 
 
-@unittest.skipUnless(HAVE, "needs ffmpeg and numpy")
+@unittest.skipUnless(HAVE, "needs ffmpeg, numpy and Pillow")
 class LibraryTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -180,6 +183,77 @@ class LibraryTest(unittest.TestCase):
         entry, = self.library.assets
         self.assertNotEqual(entry.sha256, before)
         self.assertEqual((entry.credit, entry.ai_generated), ("Ann", True))
+
+    def test_a_cut_off_photo_is_rejected_and_keeps_its_record(self):
+        first = picture(self.inbox / "a.jpg", "testsrc2")
+        self.statuses(first, credit="Ann", ai_generated=True)
+        whole = first.read_bytes()
+        first.write_bytes(whole[: len(whole) // 2])
+        self.assertEqual(self.statuses(first), ["rejected"])
+        entry, = self.library.assets
+        self.assertEqual((Path(entry.path).name, entry.credit, entry.ai_generated), ("a.jpg", "Ann", True))
+
+    def test_credits_outlive_a_cut_off_file_that_still_decodes(self):
+        first = sound(self.inbox / "a.mp3", "anoisesrc=color=pink:seed=1")
+        self.statuses(first, credit="Ann", ai_generated=True)
+        whole = first.read_bytes()
+        first.write_bytes(whole[: len(whole) // 2])
+        self.assertEqual(self.statuses(first), ["added"])
+        self.library.save()
+        self.library = Library(self.tmp / "library")
+        self.assertEqual([a.credit for a in self.library.query()], [""])
+        first.write_bytes(whole)
+        self.assertEqual(self.statuses(first), ["added"])
+        entry, = self.library.assets
+        self.assertEqual((Path(entry.path), entry.credit, entry.ai_generated), (first, "Ann", True))
+
+    def test_a_photo_is_measured_upright(self):
+        from PIL import Image
+
+        stored = Image.open(picture(self.tmp / "wide.png", "testsrc2", "400x300")).convert("RGB")
+        exif = Image.Exif()
+        exif[274] = 6                       # orientation: turn a quarter clockwise to show
+        for name in ("a.jpg", "c.webp", "d.png"):
+            folder = self.tmp / name[0]
+            folder.mkdir()
+            stored.save(folder / name, exif=exif)
+            stored.transpose(Image.Transpose.ROTATE_270).save(folder / f"baked-{name}")
+            self.library = Library(self.tmp / "library")
+            self.assertEqual(self.statuses(folder / name, folder / f"baked-{name}"), ["added", "near-duplicate"], name)
+            entry, = self.library.assets
+            self.assertEqual((entry.width, entry.height), (300, 400), name)
+
+    def test_a_copy_that_stands_in_is_described_by_its_own_measurements(self):
+        first = picture(self.inbox / "a.png", "smptebars", "540x960")
+        ffmpeg("-i", str(first), "-vf", "scale=270:480", str(self.inbox / "b.png"))
+        shutil.copy(self.inbox / "b.png", self.inbox / "c.png")
+        self.statuses(self.inbox)
+        self.library.save()
+        self.library = Library(self.tmp / "library")
+        first.unlink()
+        found, = self.library.query()
+        self.assertEqual((Path(found.path).name, found.width, found.height), ("b.png", 270, 480))
+        picture(first, "testsrc2")                                  # replaced: a copy is promoted for good
+        self.statuses(first)
+        kept = self.library.assets[0]
+        self.assertEqual((Path(kept.path).name, kept.width, kept.height), ("b.png", 270, 480))
+        self.assertEqual(kept.fingerprint, kept.copies[0]["fingerprint"])
+
+    def test_a_folder_that_cannot_be_listed_is_reported(self):
+        locked = self.inbox / "locked"
+        locked.mkdir()
+        picture(self.inbox / "a.png")
+        scandir = os.scandir
+
+        def refuse(path="."):
+            if Path(path) == locked:            # root ignores chmod, so refuse here
+                raise PermissionError(13, "Permission denied", str(path))
+            return scandir(path)
+
+        with mock.patch("os.scandir", refuse):
+            outcomes = self.library.ingest([self.inbox])
+        self.assertEqual([(o.status, Path(o.path).name) for o in outcomes], [("rejected", "locked"), ("added", "a.png")])
+        self.assertIn("Permission denied", outcomes[0].reason)
 
     def test_query_by_kind_and_tag_gives_paths_that_exist(self):
         photo = picture(self.inbox / "a.png", "smptebars")

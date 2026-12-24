@@ -7,7 +7,10 @@
 
 Files stay where they are; the catalog records their paths (relative when inside the library folder). A file that is
 the same bytes as one already known is a "duplicate"; one that looks and sounds the same after a re-encode or a resize
-is a "near-duplicate". Both are kept as `copies` of the first, so a query can still find the asset if that one is gone.
+is a "near-duplicate". Both are kept as `copies` of the first, each with its own size, duration and fingerprint, so a
+query can still find the asset, and describe the file it returns, if that one is gone. Photos are measured upright, as
+their EXIF orientation shows them. When a path comes to hold something else and no copy remains, a record with credits
+or an AI flag is kept with an empty path (queries leave it out) and gets them back when its file is ingested again.
 
 What is known about a file comes from, the most specific first: <name>.meta.json beside it (source, license, credit,
 url, ai_generated, tags), then the credits.json that `edit.py fetch` writes, then what the caller passes. A file
@@ -27,7 +30,6 @@ from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 
-from editkit.footage import literal_name
 from shorts.assets import Asset, kind_of, sha256
 from shorts.media import Media
 
@@ -51,6 +53,7 @@ SOUND_MEAN = 2.5                 # dB
 SOUND_SEGMENT = 8.0              # dB, the worst segment: a different ending is another sound
 
 PROVENANCE = ("license", "credit", "url")
+MEASURED = ("width", "height", "duration", "fingerprint")     # what belongs to one file, not to the asset
 
 
 @dataclass
@@ -59,7 +62,7 @@ class Entry(Asset):
     height: int = 0
     duration: float = 0.0                              # seconds; 0 for pictures
     fingerprint: dict = field(default_factory=dict)    # "frames": [[hash, thumbnail]], "sound": str or None
-    copies: list = field(default_factory=list)         # [{"path", "sha256"}] of the same asset
+    copies: list = field(default_factory=list)         # [{"path", "sha256", *MEASURED}] of the same asset
 
 
 @dataclass
@@ -71,19 +74,6 @@ class Outcome:
 
 
 # --------------------------------------------------------------------------- measuring
-class _Probe(Media):
-    @cached_property
-    def probe(self) -> dict:     # as Media's, but a photo called `shot %d.jpg` is that file, not a sequence
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", *literal_name(self.path), "-print_format", "json", "-show_streams",
-             "-show_format", str(self.path)],
-            capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
-        )
-        if out.returncode != 0:
-            raise ValueError(f"not a media file: {out.stderr.strip()[-300:]}")
-        return json.loads(out.stdout)
-
-
 def _b64(array) -> str:
     return base64.b64encode(array.tobytes()).decode("ascii")
 
@@ -111,22 +101,40 @@ def _picture(pixels) -> list:
     return [f"{int(''.join('1' if b else '0' for b in bits), 2):016x}", _b64(np.round(small).astype(np.uint8))]
 
 
-def _frames(media: _Probe, video: bool) -> list:
+def _photo(path: str | Path) -> tuple[int, int, list]:
+    """Width, height and frames of a photo, turned as its EXIF orientation says. A cut-off file raises."""
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    try:                                    # ffmpeg only turns some formats, and reads half a file without failing
+        with Image.open(path) as stored:
+            image = ImageOps.exif_transpose(stored)
+            if image.mode.startswith(("I", "F")):          # 16 bits and more: convert() would clip it to white
+                values = np.asarray(image, np.float64)
+                top = 65535 if values.max() > 255 else 255
+                image = Image.fromarray(np.clip(values * 255 / top, 0, 255).astype(np.uint8))
+            elif image.mode == "CMYK":
+                image = image.convert("RGB")
+            small = image.convert("RGBA").resize((SIDE, SIDE), Image.Resampling.BOX)
+            return image.width, image.height, [_picture(np.asarray(small))]
+    except Exception as error:              # Pillow raises many types for a damaged file
+        raise ValueError(f"not a readable picture: {error}") from error
+
+
+def _frames(media: Media) -> list:
     import numpy as np
 
-    scale = f"scale={SIDE}:{SIDE}:flags=area"
-    raw = media._decode([*literal_name(media.path), "-i", str(media.path), "-map", "0:v:0",
-                         "-vf", f"fps={SAMPLE_FPS},{scale}" if video else scale,
-                         *([] if video else ["-frames:v", "1"]), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+    raw = media._decode(["-i", str(media.path), "-map", "0:v:0",
+                         "-vf", f"fps={SAMPLE_FPS},scale={SIDE}:{SIDE}:flags=area",
+                         "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
     count = len(raw) // (SIDE * SIDE * 4)
     if not count:
         raise ValueError("no picture could be decoded")
     frames = np.frombuffer(raw[: count * SIDE * SIDE * 4], np.uint8).reshape(count, SIDE, SIDE, 4)
-    wanted = VIDEO_SAMPLES if video else 1
-    return [_picture(frames[int((i + 0.5) * count / wanted)]) for i in range(wanted)]
+    return [_picture(frames[int((i + 0.5) * count / VIDEO_SAMPLES)]) for i in range(VIDEO_SAMPLES)]
 
 
-def _sound(media: _Probe) -> str:
+def _sound(media: Media) -> str:
     import numpy as np
 
     raw = media._decode(["-i", str(media.path), "-map", "0:a:0", "-ac", "1", "-ar", str(SOUND_RATE),
@@ -156,8 +164,12 @@ def _sound(media: _Probe) -> str:
 
 def measure(path: str | Path, kind: str) -> Entry:
     """The asset with its size, duration and fingerprint. Raises when the file is not what its name says."""
-    media = _Probe(path)
     entry = Entry(str(path), kind)
+    if kind == "image":
+        entry.width, entry.height, frames = _photo(path)
+        entry.fingerprint = {"frames": frames, "sound": None}
+        return entry
+    media = Media(path)
     if kind == "audio":
         if media.audio is None:
             raise ValueError("no sound in this file")
@@ -165,10 +177,10 @@ def measure(path: str | Path, kind: str) -> Entry:
         if media.video is None:
             raise ValueError("no picture in this file")
         entry.width, entry.height = media.video.width, media.video.height
-    entry.duration = 0.0 if kind == "image" else round(media.duration, 3)
+    entry.duration = round(media.duration, 3)
     entry.fingerprint = {
-        "frames": [] if kind == "audio" else _frames(media, kind == "video"),
-        "sound": _sound(media) if kind != "image" and media.audio is not None else None,
+        "frames": [] if kind == "audio" else _frames(media),
+        "sound": _sound(media) if media.audio is not None else None,
     }
     return entry
 
@@ -269,6 +281,18 @@ def _merge(entry: Entry, info: dict, overwrite: bool) -> None:
 
 
 # --------------------------------------------------------------------------- the catalog
+def _places(entry: Entry) -> list[dict]:
+    """Every file of an asset, the primary first, each with what was measured on it."""
+    first = {key: getattr(entry, key) for key in ("path", "sha256", *MEASURED)}
+    return [first, *entry.copies]
+
+
+def _take(entry: Entry, place: dict) -> None:
+    """Make this file the asset's primary one."""
+    for key, value in place.items():
+        setattr(entry, key, value)
+
+
 class Library:
     def __init__(self, folder: str | Path = "library"):
         self.folder = Path(os.path.abspath(os.path.expanduser(folder)))
@@ -284,7 +308,8 @@ class Library:
                 raise ValueError(f"version {data['version']}, this program reads {VERSION}")
             assets = [Entry(**item) for item in data["assets"]]
             for entry in assets:
-                entry.path = str(self.folder / entry.path)      # an absolute path stays as it is
+                if entry.path:                                  # "" : kept for its credits, no file
+                    entry.path = str(self.folder / entry.path)  # an absolute path stays as it is
                 for copy in entry.copies:
                     copy["path"] = str(self.folder / copy["path"])
         except (ValueError, KeyError, TypeError) as error:      # never start over: the credits are in there
@@ -325,8 +350,9 @@ class Library:
         if entry.path != path:
             entry.copies = [copy for copy in entry.copies if copy["path"] != path]
         elif entry.copies:
-            first = entry.copies.pop(0)
-            entry.path, entry.sha256 = first["path"], first["sha256"]
+            _take(entry, entry.copies.pop(0))
+        elif entry.ai_generated is True or any(getattr(entry, key) for key in PROVENANCE):
+            entry.path = ""         # half a copied file can still decode: never lose the credits to it
         else:
             self.assets.remove(entry)
 
@@ -346,8 +372,8 @@ class Library:
                 _merge(entry, info, overwrite=entry.path == name)
                 return Outcome("known", name, of=entry.path if entry.path != name else "")
             status = "duplicate"
-            match = next((e for e in self.assets
-                          if digest == e.sha256 or any(digest == c["sha256"] for c in e.copies)), None)
+            match, seen = next(((e, place) for e in self.assets for place in _places(e) if place["sha256"] == digest),
+                               (None, None))
             if match is None:
                 new = measure(name, kind)           # raises before the catalog is touched
                 new.sha256 = digest
@@ -361,8 +387,13 @@ class Library:
         except (OSError, ValueError, RuntimeError, KeyError) as error:
             return Outcome("rejected", name, reason=str(error) or type(error).__name__)
         if match is not None:
+            file = {**(seen or _places(new)[0]), "path": name}
+            if not match.path:      # the record was waiting for its file
+                _take(match, file)
+                _merge(match, info, overwrite=True)
+                return Outcome("added", name)
             _merge(match, info, overwrite=False)
-            match.copies.append({"path": name, "sha256": digest})
+            match.copies.append(file)
             return Outcome(status, name, of=match.path)
         new.source = "local"
         if old is not None and old not in self.assets and near(old, new):   # re-encoded in place: keep what was known
@@ -377,7 +408,10 @@ class Library:
         for item in paths:
             root = Path(os.path.abspath(os.path.expanduser(item)))
             if root.is_dir():
-                for folder, subfolders, names in os.walk(root):
+                def unlisted(error: OSError):       # os.walk would skip the folder without a word
+                    outcomes.append(Outcome("rejected", str(error.filename or root), reason=str(error)))
+
+                for folder, subfolders, names in os.walk(root, onerror=unlisted):
                     subfolders[:] = sorted(d for d in subfolders if not d.startswith("."))
                     for name in sorted(n for n in names if not n.startswith(".")):
                         if kind_of(name):
@@ -398,8 +432,7 @@ class Library:
         for entry in self.assets:
             if (kind and entry.kind != kind) or not wanted <= set(entry.tags):
                 continue
-            places = [{"path": entry.path, "sha256": entry.sha256}, *entry.copies]
-            here = next((place for place in places if os.path.isfile(place["path"])), None)
+            here = next((place for place in _places(entry) if os.path.isfile(place["path"])), None)
             if here:
                 found.append(replace(entry, **here))
         return found
