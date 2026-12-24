@@ -32,8 +32,9 @@ if HAVE:
 
 class WordsTest(unittest.TestCase):
     def test_hashtags_are_cleaned_and_said_once(self):
-        self.assertEqual(postkit.clean_tags("#Cats, cats  #sci-fi #"), ["Cats", "sci", "fi"])
+        self.assertEqual(postkit.clean_tags("#Cats, cats  #sci-fi #"), ["Cats", "scifi"])
         self.assertEqual(postkit.clean_tags(["#Cats!", "CATS", "हिन्दी", ""]), ["Cats", "हिन्दी"])
+        self.assertEqual(postkit.clean_tags(2026), ["2026"])
 
     def test_hashtags_are_cut_to_the_platform(self):
         post = postkit.Post(caption="Look #one and #two", hashtags=[f"t{i}" for i in range(70)])

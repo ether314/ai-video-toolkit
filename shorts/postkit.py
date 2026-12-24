@@ -65,7 +65,7 @@ def _flag(value) -> bool | None:
 
 def clean_tags(value) -> list[str]:
     """Hashtags from a list or a string, without "#" and punctuation, the first spelling of each kept."""
-    items = re.split(r"[\s,#]+", value) if isinstance(value, str) else [str(v) for v in value or []]
+    items = re.split(r"[\s,#]+", value) if isinstance(value, str) else [str(v) for v in _as_list(value)]
     seen: dict[str, str] = {}
     for item in items:
         tag = "".join(c for c in item if c == "_" or unicodedata.category(c)[0] in "LMN")
