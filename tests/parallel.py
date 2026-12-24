@@ -3,7 +3,8 @@
 Runs what `python3 -m unittest discover -s tests` runs, in separate processes. A test class stays in one
 process, so its setUpClass runs once; the classes in SPLIT set up cheaply and have slow tests, so their tests
 go out one at a time. The run fails when any process fails, or when the processes together did not run every
-test that discovery found.
+test that discovery found. Tests whose setUpClass or setUpModule raised SkipTest are the exception: they are
+counted apart, and discovery passes them too.
 """
 from __future__ import annotations
 
@@ -54,12 +55,22 @@ def find_units() -> tuple[list[str], int]:
     return sorted(units, key=rank), count
 
 
+def skipped_in_setup(tests: list, result: unittest.TestResult) -> int:
+    """How many of the tests never ran because their setUpClass or setUpModule raised SkipTest. unittest
+    records one skip for the class or module, and leaves its tests out of "Ran N"."""
+    skips = {holder.id() for holder, _ in result.skipped}
+    return sum(f"setUpClass ({type(t).__module__}.{type(t).__qualname__})" in skips
+               or f"setUpModule ({type(t).__module__})" in skips for t in tests)
+
+
 def run_unit(unit: str, verbosity: int) -> int:
     """In a child process: run one module, class or test."""
     sys.path.insert(1, str(ROOT))
     loader = unittest.defaultTestLoader
     suite = loader.loadTestsFromName(unit) if "." in unit else loader.discover(str(TESTS), pattern=f"{unit}.py")
+    tests = list(each_test(suite))                           # before the run: a suite drops its tests as it goes
     result = unittest.TextTestRunner(verbosity=verbosity, warnings=None if sys.warnoptions else "default").run(suite)
+    print(f"Not run, skipped in setup: {skipped_in_setup(tests, result)}", file=sys.stderr)
     return 0 if result.wasSuccessful() else 1
 
 
@@ -86,26 +97,34 @@ def main(argv: list[str] | None = None) -> int:
 
     start = time.monotonic()
     units, expected = find_units()
-    ran, skipped, failed = 0, 0, []
+    ran, skipped, unrun, failed = 0, 0, 0, []
     with ThreadPoolExecutor(max(1, args.jobs)) as pool:
-        running = {pool.submit(spawn, unit, verbosity): unit for unit in units}
-        for future in as_completed(running):
-            unit, (done, seconds) = running[future], future.result()
-            print(f"--- {unit} ({seconds:.1f} s)\n{done.stdout}", flush=True)
-            # A process that died before its summary ran nothing we can count.
-            counts = re.findall(r"^Ran (\d+) tests? in ", done.stdout, re.M)
-            ran += int(counts[-1]) if counts else 0
-            skips = re.findall(r"^(?:OK|FAILED) \(.*?skipped=(\d+)", done.stdout, re.M)
-            skipped += int(skips[-1]) if skips else 0
-            if done.returncode:
-                failed.append(f"{unit} (exit {done.returncode})")
+        try:
+            running = {pool.submit(spawn, unit, verbosity): unit for unit in units}
+            for future in as_completed(running):
+                unit, (done, seconds) = running[future], future.result()
+                print(f"--- {unit} ({seconds:.1f} s)\n{done.stdout}", flush=True)
+                # A process that died before its summary ran nothing we can count.
+                counts = re.findall(r"^Ran (\d+) tests? in ", done.stdout, re.M)
+                ran += int(counts[-1]) if counts else 0
+                skips = re.findall(r"^(?:OK|FAILED) \(.*?skipped=(\d+)", done.stdout, re.M)
+                skipped += int(skips[-1]) if skips else 0
+                held = re.findall(r"^Not run, skipped in setup: (\d+)$", done.stdout, re.M)
+                unrun += int(held[-1]) if held else 0
+                if done.returncode:
+                    failed.append(f"{unit} (exit {done.returncode})")
+        except BaseException:                                # Ctrl-C: leaving the pool would run what is queued
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
 
     print(f"Ran {ran} of {expected} tests in {time.monotonic() - start:.1f} s, {skipped} skipped")
+    if unrun:
+        print(f"{unrun} more did not run: their class or module skipped itself in setup")
     if failed:
         print("FAILED: " + ", ".join(sorted(failed)))
-    if ran != expected:
+    if ran + unrun != expected:
         print("FAILED: not every test ran")
-    if failed or ran != expected or not expected:
+    if failed or ran + unrun != expected or not expected:
         return 1
     print("OK")
     return 0

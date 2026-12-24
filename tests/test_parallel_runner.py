@@ -2,11 +2,14 @@
 python -m unittest discover -s tests -v"""
 from __future__ import annotations
 
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -54,6 +57,85 @@ class ParallelRunnerTest(unittest.TestCase):
         self.assertIn("Ran 4 of 4 tests", out.stdout)
         self.assertIn("2 skipped", out.stdout)
         self.assertIn("test_two", out.stdout)
+
+    def test_a_class_or_module_that_skips_in_its_setup_passes(self):
+        # What discovery does without Blender: it passes, and leaves these tests out of "Ran N".
+        self.module("test_plain", PASSING)
+        self.module("test_no_tool", """
+            import unittest
+
+            class NeedsTool(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise unittest.SkipTest("the tool is not here")
+
+                def test_one(self):
+                    pass
+
+                def test_two(self):
+                    pass
+        """)
+        self.module("test_no_model", """
+            import unittest
+
+            def setUpModule():
+                raise unittest.SkipTest("the model is not here")
+
+            class First(unittest.TestCase):
+                def test_one(self):
+                    pass
+
+            class Second(unittest.TestCase):
+                def test_one(self):
+                    pass
+        """)
+        out = self.run_suite("-j", "2")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("Ran 3 of 7 tests", out.stdout)
+        self.assertIn("4 more did not run", out.stdout)
+
+    def test_a_setup_that_breaks_fails_the_run(self):
+        self.module("test_setup", """
+            import unittest
+
+            class Setup(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls):
+                    raise RuntimeError("no room left")
+
+                def test_one(self):
+                    pass
+        """)
+        out = self.run_suite()
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("no room left", out.stdout)
+        self.assertIn("not every test ran", out.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "sends SIGINT to one process")
+    def test_an_interrupt_starts_nothing_more(self):
+        for name in ("a", "b", "c"):
+            self.module(f"test_{name}", f"""
+                import time
+                import unittest
+                from pathlib import Path
+
+                class Slow(unittest.TestCase):
+                    def test_wait(self):
+                        (Path(__file__).parent / "started_{name}").touch()
+                        time.sleep(2)
+            """)
+        # The handler is reset in case this suite itself runs with SIGINT ignored, as a background job does.
+        run = subprocess.Popen([sys.executable, str(self.root / "tests" / "parallel.py"), "-j", "1"], cwd=self.root,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        self.addCleanup(run.kill)
+        deadline = time.monotonic() + 30
+        while not (self.root / "tests" / "started_a").exists():
+            self.assertLess(time.monotonic(), deadline, "the first test never started")
+            time.sleep(0.02)
+        run.send_signal(signal.SIGINT)
+        self.assertNotEqual(run.wait(timeout=60), 0)
+        self.assertEqual(sorted(p.name for p in (self.root / "tests").glob("started_*")), ["started_a"])
 
     def test_a_failing_test_and_a_module_that_will_not_import_fail_the_run(self):
         self.module("test_plain", PASSING)
