@@ -1,0 +1,60 @@
+{
+  "id": "inbox-bottle-swap-777b8c69",
+  "sha256": "777b8c692120a0f078844e6b2d0817f599da2a34a0bcd5a64b1618f6454ebc56",
+  "reviews": {
+    "looks_identity": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "the green labeled bottle becomes an unlabeled clear one"
+    },
+    "looks_morphing": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "one bottle dissolves into the other at about 1.7s"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A green labeled perfume bottle dissolves into a clear bottle with no label. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/bottle-swap.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": ""
+  },
+  "results": {
+    "format": "fail",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

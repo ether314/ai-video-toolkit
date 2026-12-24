@@ -1,0 +1,61 @@
+{
+  "id": "inbox-extra-finger-f602e8f3",
+  "sha256": "f602e8f319557fcb00a476a97cf944120f30d8407df13c6dfce129246092141a",
+  "reviews": {
+    "looks_hands": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "a finger-shaped growth joins the hand and leaves extra fingers"
+    },
+    "looks_morphing": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "the growth rises out of the surface of the table"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A finger-shaped growth rises out of a table and joins a hand. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/extra-finger.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": "",
+    "single_take": true
+  },
+  "results": {
+    "format": "fail",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "pass",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

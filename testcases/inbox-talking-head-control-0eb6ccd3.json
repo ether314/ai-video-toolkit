@@ -1,0 +1,71 @@
+{
+  "id": "inbox-talking-head-control-0eb6ccd3",
+  "sha256": "0eb6ccd31719f151ad61207c456545796d63650c619f155da60829315861a5cc",
+  "reviews": {
+    "looks_face": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "stable in 24 sampled frames and face crops"
+    },
+    "looks_teeth": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "normal in the open-mouth crops"
+    },
+    "looks_identity": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "the same man and clothes throughout"
+    },
+    "looks_text": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "the Italian captions are spelled correctly"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A control: a synthetic presenter talking to camera in Italian, with captions. The free checks should pass it. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/talking-head-control.mp4",
+  "spec": {
+    "expect_audio": true,
+    "aspect": "",
+    "single_take": true
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "pass",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "pass",
+    "sharpness": "pass",
+    "audio": "pass",
+    "dead_air": "pass",
+    "clipping": "pass",
+    "loudness": "pass",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "pass",
+    "loop": "skip",
+    "length": "pass",
+    "color": "pass",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "id": "inbox-floating-dropper-8fd25162",
+  "sha256": "8fd25162320daaf590f54f5b4c7fd91793dc6c3328e4c2758fd2c2ae8da9335d",
+  "reviews": {
+    "looks_physics": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "the dropper cap hangs in mid-air above the bottle for over 2s"
+    },
+    "looks_text": {
+      "should_be": "warn",
+      "said": "skip",
+      "note": "the small print on the label is not words"
+    },
+    "looks_identity": {
+      "should_be": "warn",
+      "said": "skip",
+      "note": "after the cut the dropper has a gold collar it did not have"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A dropper cap hangs in mid-air over an open serum bottle, and the small print is not words. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/floating-dropper.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": ""
+  },
+  "results": {
+    "format": "fail",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

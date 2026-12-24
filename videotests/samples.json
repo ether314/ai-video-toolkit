@@ -1,5 +1,5 @@
 {
-  "note": "AI-generated videos with known flaws, fetched by `python vtest.py samples` into inbox/. They are not stored in this repository. The licenses are as each publisher states them (checked December 23, 2026). The matching test cases are in testcases/.",
+  "note": "AI-generated videos with known flaws, fetched by `python vtest.py samples` into inbox/. They are not stored in this repository. The licenses are as each publisher states them (checked December 23 and 24, 2026). The matching test cases are in testcases/.",
   "videos": [
     {
       "file": "four-arms.mp4",
@@ -80,6 +80,166 @@
       "license": "CC0 1.0 as marked by the uploader",
       "credit": "Maen, on the Internet Archive",
       "page": "https://archive.org/details/6989b-74b-0bc-0819190a-0b-24adce-097da"
+    },
+    {
+      "file": "airport-signs.mp4",
+      "shows": "A comedy sketch at an airport. The overhead signs are nonsense words, and a violin bow turns up on the scale between two shots.",
+      "url": "https://archive.org/download/ai-sketches/devil-checkin-2.mp4",
+      "sha256": "108e6ced516c326269d279497fbc4cd063939d51c502a9890a766e6a6860dd4f",
+      "model": "not stated",
+      "license": "CC0 1.0 as marked by the uploader",
+      "credit": "Uploader of 'AI sketches' on the Internet Archive",
+      "page": "https://archive.org/details/ai-sketches"
+    },
+    {
+      "file": "character-morph.mp4",
+      "shows": "A large 3D Chinese character melts into a different, misshapen one. The free checks see nothing wrong.",
+      "url": "https://archive.org/download/6989b-74b-0bc-0819190a-0b-24adce-097da/gen_01kcqw85dwff89mcccec3ak6pj.mp4",
+      "sha256": "5083729e32d8af66da94e93bf994ec7229e133766a0b7b2741e5cd6099a7fe1d",
+      "model": "Sora 2",
+      "license": "CC0 1.0 as marked by the uploader",
+      "credit": "Maen, on the Internet Archive",
+      "page": "https://archive.org/details/6989b-74b-0bc-0819190a-0b-24adce-097da"
+    },
+    {
+      "file": "talking-head-control.mp4",
+      "shows": "A control: a synthetic presenter talking to camera in Italian, with captions. The free checks should pass it.",
+      "url": "https://archive.org/download/minervalabart-avatar-video-2026/demetrio-intro.mp4",
+      "sha256": "0eb6ccd31719f151ad61207c456545796d63650c619f155da60829315861a5cc",
+      "model": "not stated",
+      "license": "CC BY 4.0",
+      "credit": "MinervaLab Art, on the Internet Archive",
+      "page": "https://archive.org/details/minervalabart-avatar-video-2026"
+    },
+    {
+      "file": "misspelled-label.mp4",
+      "shows": "A bottle whose label reads SPAPRLING WATER above lines of invented letters.",
+      "url": "https://huggingface.co/datasets/contralabs/video-detail-annotation/resolve/6eb94f7f23e8ecf198900b3cf9b9cf5f5359b1f2/videos/sparking-water-veo-3-1.mp4",
+      "sha256": "8f455e728a76d841b43f6ac230f458ffa6f035747ae8d5e852410326d059ddae",
+      "model": "Veo 3.1",
+      "license": "CC BY 4.0",
+      "credit": "Contra Labs, Video Detail Annotation dataset",
+      "page": "https://huggingface.co/datasets/contralabs/video-detail-annotation"
+    },
+    {
+      "file": "bottle-swap.mp4",
+      "shows": "A green labeled perfume bottle dissolves into a clear bottle with no label.",
+      "url": "https://huggingface.co/datasets/contralabs/video-detail-annotation/resolve/6eb94f7f23e8ecf198900b3cf9b9cf5f5359b1f2/videos/perfume-adobe-firefly.mp4",
+      "sha256": "777b8c692120a0f078844e6b2d0817f599da2a34a0bcd5a64b1618f6454ebc56",
+      "model": "Adobe Firefly Video",
+      "license": "CC BY 4.0",
+      "credit": "Contra Labs, Video Detail Annotation dataset",
+      "page": "https://huggingface.co/datasets/contralabs/video-detail-annotation"
+    },
+    {
+      "file": "floating-dropper.mp4",
+      "shows": "A dropper cap hangs in mid-air over an open serum bottle, and the small print is not words.",
+      "url": "https://huggingface.co/datasets/contralabs/video-detail-annotation/resolve/6eb94f7f23e8ecf198900b3cf9b9cf5f5359b1f2/videos/serum-adobe-firefly.mp4",
+      "sha256": "8fd25162320daaf590f54f5b4c7fd91793dc6c3328e4c2758fd2c2ae8da9335d",
+      "model": "Adobe Firefly Video",
+      "license": "CC BY 4.0",
+      "credit": "Contra Labs, Video Detail Annotation dataset",
+      "page": "https://huggingface.co/datasets/contralabs/video-detail-annotation"
+    },
+    {
+      "file": "black-bars-silent.mp4",
+      "shows": "Solid black bars above and below, and a sound track that measures as silent.",
+      "url": "https://huggingface.co/datasets/liu1/sifanshang-cat-videos/resolve/8c639001eda8ea9c6ee41dec30fe21de92583271/03_%E5%B7%A5%E4%BD%9C%E7%BB%93%E6%9E%9C/%E5%B7%B2%E5%8F%91%E5%B8%83%E5%BD%92%E6%A1%A3/static_dustproof_clothing_vertical.mp4",
+      "sha256": "c21a876aa5bec019cc5aa875b6799e3bdd1c06e6c7351f9e80172de0304d1c8e",
+      "model": "not stated",
+      "license": "CC BY 4.0",
+      "credit": "liu1, sifanshang-cat-videos dataset",
+      "page": "https://huggingface.co/datasets/liu1/sifanshang-cat-videos"
+    },
+    {
+      "file": "cat-ad-style-switch.mp4",
+      "shows": "An ad whose flat drawn cats turn into 3D cats partway. It ends on an end card held on purpose, which the case allows for.",
+      "url": "https://huggingface.co/datasets/liu1/sifanshang-cat-videos/resolve/8c639001eda8ea9c6ee41dec30fe21de92583271/03_%E5%B7%A5%E4%BD%9C%E7%BB%93%E6%9E%9C/%E5%BE%85%E5%8F%91%E5%B8%83_%E6%B5%B7%E5%A4%96/A08_pajama_cat_meeting_EN.mp4",
+      "sha256": "023b95ef2c9c17c2d9398d975a6b13b6942dcdb8fdb8d548282c9acc9fcf05d7",
+      "model": "not stated",
+      "license": "CC BY 4.0",
+      "credit": "liu1, sifanshang-cat-videos dataset",
+      "page": "https://huggingface.co/datasets/liu1/sifanshang-cat-videos"
+    },
+    {
+      "file": "thin-letterbox.mp4",
+      "shows": "Thin black bars above and below a dim portrait: a borderline case that should only warn.",
+      "url": "https://huggingface.co/datasets/NetherlandsForensicInstitute/synthetic-portrait-videos/resolve/53f07ed31127fa21c2bd7db4e043dd1770f9a921/fake/Sora_SYN/3.mp4",
+      "sha256": "0c2a78adae75809dff4beaddc658c27d72864994e2071cf69f3fcd12931eacd5",
+      "model": "Sora",
+      "license": "CC BY-SA 4.0",
+      "credit": "van Lierop, de Wit, Pronk and Geradts, Netherlands Forensic Institute synthetic portrait videos",
+      "page": "https://huggingface.co/datasets/NetherlandsForensicInstitute/synthetic-portrait-videos"
+    },
+    {
+      "file": "garbled-diagram.mp4",
+      "shows": "A black-on-white tree diagram with garbled words and repeated numbers. It is not blank.",
+      "url": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos/resolve/6c7f75e1e8de935828c866c09174ffd5b373271a/videos/5a8a0eba5bec5fc610cf1ef79ddcb3ac1509ec50/Veo-3.1.mp4",
+      "sha256": "6b1ff87f84d8ffa6468cb0bdf3f01175098c114a06336d96e1413ef30fea331f",
+      "model": "Veo 3.1",
+      "license": "CC BY 4.0; the model maker's terms also apply",
+      "credit": "Sci-VBench, Sci-VBench-Videos dataset",
+      "page": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos"
+    },
+    {
+      "file": "leaf-splits.mp4",
+      "shows": "A single gold leaf smears and comes back as two in the last second. The free checks pass it.",
+      "url": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos/resolve/6c7f75e1e8de935828c866c09174ffd5b373271a/videos/38c247c81c803694daf683e7af96f2c560fa0fb0/Kling-2.6.mp4",
+      "sha256": "c53ddd881c5e36dd6310afcb1d18cd80db1de5f58944b48a7f9a1aeaf723ac32",
+      "model": "Kling 2.6",
+      "license": "CC BY 4.0; the model maker's terms also apply",
+      "credit": "Sci-VBench, Sci-VBench-Videos dataset",
+      "page": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos"
+    },
+    {
+      "file": "magnet-letters.mp4",
+      "shows": "A bar magnet with wrong letters that later change, ending on a still picture held for 5 seconds.",
+      "url": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos/resolve/6c7f75e1e8de935828c866c09174ffd5b373271a/videos/1f3cb8ae0dff45c43f8895e39210f9ff948b4723/Sora-2.mp4",
+      "sha256": "2f25a476ec3a7e1eda1df008cebe12a0eaac248448517c3f57acf85f7e742d83",
+      "model": "Sora 2",
+      "license": "CC BY 4.0; the model maker's terms also apply",
+      "credit": "Sci-VBench, Sci-VBench-Videos dataset",
+      "page": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos"
+    },
+    {
+      "file": "dim-waveform.mp4",
+      "shows": "A waveform so dim it is hardly visible, with no sound for the first 6 seconds.",
+      "url": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos/resolve/6c7f75e1e8de935828c866c09174ffd5b373271a/videos/61e18b4103ce3119add20f5af338f0bce277a858/LTX-2.3.mp4",
+      "sha256": "b79a1a899239c4eac1dd52faa73acc18ff001f5d0c1ffa21c96721e90296ad40",
+      "model": "LTX-2.3",
+      "license": "CC BY 4.0",
+      "credit": "Sci-VBench, Sci-VBench-Videos dataset",
+      "page": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos"
+    },
+    {
+      "file": "extra-finger.mp4",
+      "shows": "A finger-shaped growth rises out of a table and joins a hand.",
+      "url": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos/resolve/6c7f75e1e8de935828c866c09174ffd5b373271a/videos/4d2afcfd9b2bb1cbf5197d0a9ea34fc6f9955800/HunyuanVideo-1.5.mp4",
+      "sha256": "f602e8f319557fcb00a476a97cf944120f30d8407df13c6dfce129246092141a",
+      "model": "HunyuanVideo-1.5",
+      "license": "CC BY 4.0",
+      "credit": "Sci-VBench, Sci-VBench-Videos dataset",
+      "page": "https://huggingface.co/datasets/Sci-VBench/Sci-VBench-Videos"
+    },
+    {
+      "file": "dim-portrait-control.mp4",
+      "shows": "A control: a synthetic woman talking in a dim office. Dim is not blank.",
+      "url": "https://huggingface.co/datasets/NetherlandsForensicInstitute/synthetic-portrait-videos/resolve/53f07ed31127fa21c2bd7db4e043dd1770f9a921/fake/PixVerse_SYN/3.mp4",
+      "sha256": "8e97bda7a97cc6fbddb80504cd9b797f7a1033757664dfc28b02d9b8840492b8",
+      "model": "PixVerse",
+      "license": "CC BY-SA 4.0",
+      "credit": "van Lierop, de Wit, Pronk and Geradts, Netherlands Forensic Institute synthetic portrait videos",
+      "page": "https://huggingface.co/datasets/NetherlandsForensicInstitute/synthetic-portrait-videos"
+    },
+    {
+      "file": "wall-portrait-control.mp4",
+      "shows": "A control: a synthetic woman talking against a plain wall. The free checks should pass it.",
+      "url": "https://huggingface.co/datasets/NetherlandsForensicInstitute/synthetic-portrait-videos/resolve/53f07ed31127fa21c2bd7db4e043dd1770f9a921/fake/Runway_SYN/3.mp4",
+      "sha256": "a71fee8ec233a99b2a3db2359df699f1bf62f6cd720c189821b28fa66d75724b",
+      "model": "Runway",
+      "license": "CC BY-SA 4.0",
+      "credit": "van Lierop, de Wit, Pronk and Geradts, Netherlands Forensic Institute synthetic portrait videos",
+      "page": "https://huggingface.co/datasets/NetherlandsForensicInstitute/synthetic-portrait-videos"
     }
   ]
 }

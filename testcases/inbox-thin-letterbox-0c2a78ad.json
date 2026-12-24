@@ -1,0 +1,56 @@
+{
+  "id": "inbox-thin-letterbox-0c2a78ad",
+  "sha256": "0c2a78adae75809dff4beaddc658c27d72864994e2071cf69f3fcd12931eacd5",
+  "reviews": {
+    "bars": {
+      "should_be": "warn",
+      "said": "warn",
+      "note": "thin black bars above and below, about 6% of the height"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: Thin black bars above and below a dim portrait: a borderline case that should only warn. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/thin-letterbox.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": "",
+    "single_take": true
+  },
+  "results": {
+    "format": "fail",
+    "bars": "warn",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "pass",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

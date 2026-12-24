@@ -1,0 +1,66 @@
+{
+  "id": "inbox-dim-portrait-control-8e97bda7",
+  "sha256": "8e97bda7a97cc6fbddb80504cd9b797f7a1033757664dfc28b02d9b8840492b8",
+  "reviews": {
+    "looks_face": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "stable in the sampled face crops"
+    },
+    "looks_teeth": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "normal where they show"
+    },
+    "looks_identity": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "the same woman throughout"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A control: a synthetic woman talking in a dim office. Dim is not blank. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/dim-portrait-control.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": "",
+    "single_take": true
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "pass",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "color": "pass",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

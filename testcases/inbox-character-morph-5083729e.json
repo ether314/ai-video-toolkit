@@ -1,0 +1,60 @@
+{
+  "id": "inbox-character-morph-5083729e",
+  "sha256": "5083729e32d8af66da94e93bf994ec7229e133766a0b7b2741e5cd6099a7fe1d",
+  "reviews": {
+    "looks_text": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "the orange character turns into a malformed one at about 2.7s"
+    },
+    "looks_morphing": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "its strokes melt into a lump and re-form as a different character"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A large 3D Chinese character melts into a different, misshapen one. The free checks see nothing wrong. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/character-morph.mp4",
+  "spec": {
+    "expect_audio": true,
+    "aspect": ""
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "pass",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "pass",
+    "dead_air": "pass",
+    "clipping": "pass",
+    "loudness": "pass",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "pass",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

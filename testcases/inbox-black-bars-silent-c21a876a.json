@@ -1,0 +1,55 @@
+{
+  "id": "inbox-black-bars-silent-c21a876a",
+  "sha256": "c21a876aa5bec019cc5aa875b6799e3bdd1c06e6c7351f9e80172de0304d1c8e",
+  "reviews": {
+    "bars": {
+      "should_be": "fail",
+      "said": "fail",
+      "note": "solid black bars above and below"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: Solid black bars above and below, and a sound track that measures as silent. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/black-bars-silent.mp4",
+  "spec": {
+    "expect_audio": true,
+    "aspect": ""
+  },
+  "results": {
+    "format": "pass",
+    "bars": "fail",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "pass",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "fail",
+    "dead_air": "skip",
+    "clipping": "pass",
+    "loudness": "warn",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "color": "pass",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "id": "inbox-garbled-diagram-6b1ff87f",
+  "sha256": "6b1ff87f84d8ffa6468cb0bdf3f01175098c114a06336d96e1413ef30fea331f",
+  "reviews": {
+    "looks_text": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "'-odorr tra aveival', 'Output:' written twice, repeated node numbers"
+    },
+    "looks_objects": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "nodes of the tree are replaced by stray digits and come back"
+    },
+    "blank": {
+      "should_be": "pass",
+      "said": "pass",
+      "note": "a black-on-white diagram, clearly visible throughout"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A black-on-white tree diagram with garbled words and repeated numbers. It is not blank. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/garbled-diagram.mp4",
+  "spec": {
+    "expect_audio": true,
+    "aspect": ""
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "pass",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "pass",
+    "dead_air": "pass",
+    "clipping": "pass",
+    "loudness": "warn",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "pass",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

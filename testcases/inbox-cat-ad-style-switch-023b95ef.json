@@ -1,0 +1,61 @@
+{
+  "id": "inbox-cat-ad-style-switch-023b95ef",
+  "sha256": "023b95ef2c9c17c2d9398d975a6b13b6942dcdb8fdb8d548282c9acc9fcf05d7",
+  "reviews": {
+    "looks_identity": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "flat drawn cats become 3D cats with other markings at about 5s"
+    },
+    "frozen": {
+      "should_be": "pass",
+      "said": "pass",
+      "note": "the last 3s are an end card held on purpose"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: An ad whose flat drawn cats turn into 3D cats partway. It ends on an end card held on purpose, which the case allows for. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/cat-ad-style-switch.mp4",
+  "spec": {
+    "expect_audio": true,
+    "aspect": "",
+    "end_hold": 3.0
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "pass",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "pass",
+    "dead_air": "pass",
+    "clipping": "pass",
+    "loudness": "warn",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "pass",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

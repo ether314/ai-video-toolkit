@@ -1,0 +1,61 @@
+{
+  "id": "inbox-dim-waveform-b79a1a89",
+  "sha256": "b79a1a899239c4eac1dd52faa73acc18ff001f5d0c1ffa21c96721e90296ad40",
+  "reviews": {
+    "bars": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "the picture fills the frame; brightened, there are no bars"
+    },
+    "other": {
+      "should_be": "warn",
+      "said": null,
+      "note": "the whole picture is so dim that it is hardly visible"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A waveform so dim it is hardly visible, with no sound for the first 6 seconds. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/dim-waveform.mp4",
+  "spec": {
+    "expect_audio": true,
+    "aspect": "",
+    "single_take": true
+  },
+  "results": {
+    "format": "pass",
+    "bars": "skip",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "pass",
+    "frozen": "warn",
+    "blank": "fail",
+    "flicker": "pass",
+    "cuts": "pass",
+    "sharpness": "pass",
+    "audio": "pass",
+    "dead_air": "fail",
+    "clipping": "pass",
+    "loudness": "warn",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "fail",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

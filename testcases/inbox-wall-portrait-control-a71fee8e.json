@@ -1,0 +1,61 @@
+{
+  "id": "inbox-wall-portrait-control-a71fee8e",
+  "sha256": "a71fee8ec233a99b2a3db2359df699f1bf62f6cd720c189821b28fa66d75724b",
+  "reviews": {
+    "looks_face": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "stable in the sampled face crops"
+    },
+    "looks_identity": {
+      "should_be": "pass",
+      "said": "skip",
+      "note": "the same woman throughout"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A control: a synthetic woman talking against a plain wall. The free checks should pass it. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/wall-portrait-control.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": "",
+    "single_take": true
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "pass",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

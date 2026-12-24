@@ -1,0 +1,61 @@
+{
+  "id": "inbox-leaf-splits-c53ddd88",
+  "sha256": "c53ddd881c5e36dd6310afcb1d18cd80db1de5f58944b48a7f9a1aeaf723ac32",
+  "reviews": {
+    "looks_morphing": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "at 9.1s the leaf smears and comes back as two"
+    },
+    "looks_objects": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "one leaf becomes two"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A single gold leaf smears and comes back as two in the last second. The free checks pass it. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/leaf-splits.mp4",
+  "spec": {
+    "expect_audio": false,
+    "aspect": "",
+    "single_take": true
+  },
+  "results": {
+    "format": "pass",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "skip",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "pass",
+    "sharpness": "pass",
+    "audio": "skip",
+    "dead_air": "skip",
+    "clipping": "skip",
+    "loudness": "skip",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "skip",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}
