@@ -1,0 +1,557 @@
+"""The post kit: one folder per finished video, with everything needed to post it by hand.
+
+    <out>/<date>-<format>-<slug>/
+        video.mp4  video.meta.json      the video, and what is known about it (the AI flag travels with it)
+        thumbnail.jpg                   a sharp, well-exposed frame, with the title when there is one
+        contact_sheet.jpg               frames across the whole video, to look it over at a glance
+        post.md                         title, what to say, caption and hashtags per platform, notes, credits
+        report.md                       the quality checks, and what the kit trimmed or left out
+
+The words come from <video>.meta.json (title, caption, hashtags, format, ai_generated, say, credits, timeline) or
+from what the caller passes. Nothing is made up: a missing title or caption is named as missing. Captions, titles,
+hashtags and mentions are cut to the "post" limits of shorts/data/platforms.json. A kit is never written over an
+older one. The thumbnail's frame score and the posting notes are conventions and heuristics, not platform rules
+(sources: docs/research/platforms.md).
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import unicodedata
+import uuid
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+from shorts import platforms
+from shorts.media import Media
+from shorts.report import Report, run_checks
+from shorts.timeline import Timeline
+
+NAMES = {"tiktok": "TikTok", "reels": "Instagram Reels", "shorts": "YouTube Shorts"}
+_TITLED = ("shorts",)                 # platforms with a title field of its own
+_SAMPLES = 24                         # frames looked at for the thumbnail and the contact sheet
+_JPEG_MAX = 2 * 1000 * 1000
+_TAG = re.compile(r"(?<![\w/&#])#([^\s#@.,;:!?()\[\]{}\"'<>/\\|+=*&^%$~`\-–—…“”‘’«»、。，！？]+)")
+_MENTION = re.compile(r"(?<![\w.@/])@(?=\w)")
+
+
+# --------------------------------------------------------------------------- the words
+@dataclass
+class Post:
+    title: str = ""
+    caption: str = ""
+    hashtags: list = field(default_factory=list)     # without "#"
+    say: str = ""
+    say_from: str = ""                               # "script" or "screen"
+    format: str = ""
+    ai_generated: bool | None = None                 # None: unknown
+    credits: list = field(default_factory=list)      # lines of text
+    credit_records: list = field(default_factory=list)     # as given, with file names instead of local paths
+    notes: list = field(default_factory=list)
+
+
+def _text(value) -> str:
+    if isinstance(value, (list, tuple)):
+        return "\n".join(_text(v) for v in value).strip()
+    return "" if value is None else str(value).strip()
+
+
+def _flag(value) -> bool | None:
+    word = str(value).strip().lower()
+    return True if word in ("true", "yes", "1") else False if word in ("false", "no", "0") else None
+
+
+def clean_tags(value) -> list[str]:
+    """Hashtags from a list or a string, without "#" and punctuation, the first spelling of each kept."""
+    items = re.split(r"[\s,#]+", value) if isinstance(value, str) else [str(v) for v in value or []]
+    seen: dict[str, str] = {}
+    for item in items:
+        tag = "".join(c for c in item if c == "_" or unicodedata.category(c)[0] in "LMN")
+        if tag:
+            seen.setdefault(tag.casefold(), tag)
+    return list(seen.values())
+
+
+def _credit(item) -> str:
+    if not isinstance(item, dict):
+        return str(item).strip()
+    who = item.get("credit") or Path(str(item.get("path") or item.get("src") or "")).name or "unnamed asset"
+    return "; ".join(str(part) for part in
+                     (who, item.get("license") or "license not stated", item.get("url")) if part)
+
+
+def _portable(item):
+    if not isinstance(item, dict):
+        return item
+    return {key: Path(str(value)).name if key in ("path", "src") else value for key, value in item.items()}
+
+
+def _timeline(value, folder: Path) -> Timeline | None:
+    if not value:
+        return None
+    return Timeline.from_dict(value) if isinstance(value, dict) else Timeline.load(folder / str(value))
+
+
+def read_post(meta: dict, folder: Path, given: dict | None = None) -> Post:
+    """What `given` says wins over the video's meta, which wins over its timeline. The AI flag only ever sticks:
+    any one of them saying the footage is AI-made is enough."""
+    if not isinstance(meta, dict):
+        raise ValueError("the video's meta.json must hold a JSON object")
+    given = {k: v for k, v in (given or {}).items() if v not in (None, "", [])}
+    post = Post()
+    try:
+        timeline = _timeline(meta.get("timeline"), folder)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+        timeline = None
+        post.notes.append(f"SKIPPED the timeline could not be read ({type(error).__name__})")
+    planned = timeline.meta if timeline else {}
+    layers = (given, meta, planned)
+
+    def first(key):
+        return next((layer[key] for layer in layers if layer.get(key) not in (None, "", [])), None)
+
+    post.title = " ".join(_text(first("title")).split())
+    post.caption = _text(first("caption"))
+    post.hashtags = clean_tags(first("hashtags"))
+    post.format = _text(first("format"))
+    post.say = _text(first("say") or first("script"))
+    if post.say:
+        post.say_from = "script"
+    elif timeline:
+        spoken = sorted((t for t in timeline.texts if t.role in ("hook", "title", "caption", "cta")),
+                        key=lambda t: t.start)
+        post.say = "\n".join(t.text.strip() for t in spoken if t.text.strip())
+        post.say_from = "screen" if post.say else ""
+
+    credits = [item for layer in layers for item in _as_list(layer.get("credits"))]
+    post.credit_records = [_portable(item) for item in credits]
+    post.credits = list(dict.fromkeys(line for line in map(_credit, credits) if line))
+    flags = [_flag(layer.get("ai_generated")) for layer in (*layers, *(c for c in credits if isinstance(c, dict)))]
+    post.ai_generated = True if True in flags else False if False in flags else None
+    if post.ai_generated and _flag(given.get("ai_generated")) is False:
+        post.notes.append("the video's own data says it is AI-made, so the AI label stays on")
+    return post
+
+
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else [value] if value else []
+
+
+# --------------------------------------------------------------------------- per platform
+def units(text: str) -> int:
+    """Length in UTF-16 units, the strictest way the platforms count (an emoji is two)."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def shorten(text: str, limit: int) -> str:
+    """At most `limit` units, cut between words and marked with an ellipsis."""
+    if units(text) <= limit:
+        return text
+    used, end = 0, 0
+    for char in text:
+        used += units(char)
+        if used > limit - 1:                  # one unit for the ellipsis
+            break
+        end += 1
+    cut = text[:end]
+    if end < len(text) and not text[end].isspace():
+        words = cut.rsplit(None, 1)
+        if len(words) == 2:
+            cut = words[0]
+        elif cut.startswith(("#", "@")):      # half a tag or a name is another tag or name
+            cut = ""
+    cut = cut.rstrip()
+    return cut + "…" if cut else ""
+
+
+def _keep_first(pattern: re.Pattern, text: str, allowed: int) -> str:
+    """Matches beyond the `allowed` first lose their "#" or "@" and stay as words."""
+    count = 0
+
+    def one(match):
+        nonlocal count
+        count += 1
+        return match.group(0) if count <= allowed else match.group(0)[1:]
+    return pattern.sub(one, text)
+
+
+@dataclass
+class Fitted:
+    platform: str
+    title: str                    # "" for a platform without a title field
+    text: str                     # caption and hashtags, ready to paste
+    hashtags: list
+    notes: list
+
+
+def fit(post: Post, platform: str) -> Fitted:
+    """The caption, hashtags and title cut to what `platform` takes."""
+    spec = platforms.load(platform)
+    max_chars = spec.get("post", "max_caption_chars", 2200)
+    max_tags = spec.get("post", "max_hashtags", 5)
+    max_mentions = spec.get("post", "max_mentions")
+    notes = []
+    title = ""
+    if platform in _TITLED:
+        title = shorten(post.title, spec.get("post", "max_title_chars", 100))
+        if title != post.title:
+            notes.append("title shortened")
+    quota = max(0, max_tags - len(_TAG.findall(title)))
+
+    body = _keep_first(_TAG, post.caption, quota)
+    if max_mentions is not None:
+        body = _keep_first(_MENTION, body, max_mentions)
+        if len(_MENTION.findall(post.caption)) > max_mentions:
+            notes.append(f"mentions cut to {max_mentions}")
+
+    wanted = clean_tags(_TAG.findall(post.caption) + post.hashtags)
+
+    def extras() -> list[str]:
+        inline = [t.casefold() for t in _TAG.findall(body)]
+        return [t for t in wanted if t.casefold() not in inline][:max(0, quota - len(inline))]
+
+    def joined(tags) -> str:
+        return "\n\n".join(part for part in (body, " ".join("#" + t for t in tags)) if part)
+
+    tags = extras()
+    full = body
+    while body and units(joined(tags)) > max_chars:
+        room = max_chars - (units(" ".join("#" + t for t in tags)) + 2 if tags else 0)
+        body = shorten(body, max(0, min(room, units(body) - 1)))
+        tags = extras()
+    while tags and units(joined(tags)) > max_chars:
+        tags.pop()
+    if body != full:
+        notes.append(f"caption shortened to fit {max_chars} characters")
+    used = clean_tags(_TAG.findall(body) + tags)
+    if len(used) < len(wanted):
+        notes.append(f"hashtags cut from {len(wanted)} to {len(used)}")
+    low, high = spec.get("post", "good_hashtags", [0, max_tags])
+    if not low <= len(used) <= high:
+        notes.append(f"{len(used)} hashtags; {low}-{high} usually works better")
+    return Fitted(platform, title, joined(tags), used, notes)
+
+
+# --------------------------------------------------------------------------- the pictures
+def _write_jpeg(path: Path, image) -> None:
+    import cv2
+
+    for quality in (92, 85, 75, 60, 45):
+        ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if not ok:
+            raise RuntimeError(f"could not encode {path.name}")
+        if len(data) <= _JPEG_MAX:
+            break
+    path.write_bytes(data.tobytes())
+
+
+def _samples(media: Media):
+    times, frames = media.frames(fps=_SAMPLES / max(media.duration, 0.1), width=270)
+    if not len(frames):
+        times, frames = media.frames(fps=0, width=270)
+    if not len(frames):
+        raise ValueError(f"no picture could be read from {media.path.name}")
+    return times, frames
+
+
+def pick_time(media: Media) -> float:
+    """The sharp, well-exposed, contrasty moment, away from the very start and end."""
+    import cv2
+
+    times, frames = _samples(media)
+
+    def score(index: int) -> float:
+        gray = cv2.cvtColor(frames[index], cv2.COLOR_BGR2GRAY)
+        exposure = max(0.0, 1.0 - abs(float(gray.mean()) - 128) / 128)
+        detail = 1 + float(cv2.Laplacian(gray, cv2.CV_64F).var()) ** 0.5
+        return detail * exposure * (1 + float(gray.std()) / 64)
+
+    inside = [i for i, t in enumerate(times) if 0.05 * media.duration <= t <= 0.9 * media.duration]
+    return float(times[max(inside or range(len(times)), key=score)])
+
+
+def _still(media: Media, at: float, width: int, height: int):
+    """The frame at `at`, whole, on a blurred copy of itself where its shape is not the target's."""
+    import numpy as np
+
+    graph = (f"[0:v:0]scale='trunc(iw*sar/2)*2':ih,setsar=1,split[a][b];"
+             f"[a]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=24[bg];"
+             f"[b]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+             f"[bg][fg]overlay=(W-w)/2:(H-h)/2[v]")
+    for moment in (at, 0.0):
+        raw = media._decode(["-ss", f"{moment:.3f}", "-i", str(media.path), "-filter_complex", graph, "-map", "[v]",
+                             "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"])
+        if len(raw) == width * height * 3:
+            return np.frombuffer(raw, np.uint8).reshape(height, width, 3).copy()
+    raise ValueError(f"no picture could be read from {media.path.name}")
+
+
+def draw_title(image, title: str, box: tuple):
+    """`title` in at most three lines inside `box` [left, top, right, bottom]. Returns (image, "") or
+    (the image unchanged, why the text was left off)."""
+    try:
+        import numpy as np
+        from PIL import Image, ImageDraw, ImageFont
+
+        from editkit.effects import EMOJI, find_font
+    except ImportError as error:
+        return image, f"{error.name or 'Pillow'} is not installed"
+    words = EMOJI.sub("", title).split()
+    if not words:
+        return image, "the title has no letters"
+    face = find_font()
+
+    def load(size: int):
+        return ImageFont.truetype(face, size) if face else ImageFont.load_default(size)
+
+    probe = load(48)
+
+    def shape(char: str):
+        mask = probe.getmask(char)
+        return mask.size, bytes(mask)
+
+    missing = shape("\U0010ffff")
+    if any(shape(c) == missing for c in set("".join(words)) if unicodedata.category(c)[0] in "LN"):
+        return image, "no installed font has the title's letters (set EDIT_FONT to one that does)"
+    left, top, right, bottom = box
+
+    def wrap(font, items):
+        lines = [""]
+        for word in items:
+            trial = f"{lines[-1]} {word}".strip()
+            if font.getlength(trial) <= right - left - 24:
+                lines[-1] = trial
+            elif font.getlength(word) <= right - left - 24:
+                lines.append(word)
+            else:
+                return None
+        return [line for line in lines if line]
+
+    def fits(size: int, items):
+        lines = wrap(load(size), items)
+        return lines if lines and len(lines) <= 3 and len(lines) * size * 1.2 <= bottom - top else None
+
+    size = 140
+    while size > 56 and not fits(size, words):
+        size -= 6
+    lines = fits(size, words)
+    kept = list(words)
+    while not lines and kept:                 # too long even when small: keep the first words
+        if len(kept) > 1:
+            kept.pop()
+            lines = fits(size, [*kept[:-1], kept[-1] + "…"])
+        else:
+            word = kept.pop()
+            while len(word) > 1 and not lines:
+                word = word[:-1]
+                lines = fits(size, [word + "…"])
+    if not lines:
+        return image, "the title does not fit"
+    canvas = Image.fromarray(np.ascontiguousarray(image[:, :, ::-1]))
+    draw = ImageDraw.Draw(canvas)
+    step = size * 1.2
+    y = (top + bottom - step * len(lines)) / 2 + step / 2
+    for line in lines:
+        draw.text(((left + right) / 2, y), line, font=load(size), anchor="mm", fill="white",
+                  stroke_width=max(3, size // 14), stroke_fill="black")
+        y += step
+    return np.asarray(canvas)[:, :, ::-1].copy(), ""
+
+
+def thumbnail(media: Media, path: Path, title: str = "", at: float | None = None) -> tuple[float, str]:
+    """Writes the cover picture. Returns the moment used and why there is no title on it ("" when there is)."""
+    width = media.spec.get("delivery.frame", "width", 1080)
+    height = media.spec.get("delivery.frame", "height", 1920)
+    if at is None:
+        at = pick_time(media)
+    elif not 0 <= at < media.duration:
+        raise ValueError(f"the thumbnail time must be between 0 and {media.duration:.1f} s")
+    image = _still(media, at, width, height)
+    why = "no title was given"
+    if title:
+        left, top, right, bottom = media.spec.get("safe_zone", "strict", [120, 270, 940, 1248])
+        top = max(top, (height - width) // 2)          # feeds crop the cover to the middle square
+        image, why = draw_title(image, title, (left, top, right, bottom))
+    _write_jpeg(path, image)
+    return at, why
+
+
+def contact_sheet(media: Media, path: Path, columns: int = 4, rows: int = 3) -> None:
+    """Frames from start to end, each with its time."""
+    import cv2
+    import numpy as np
+
+    times, frames = _samples(media)
+    picks = np.unique(np.linspace(0, len(frames) - 1, columns * rows).round().astype(int))
+    h, w = frames.shape[1:3]
+    used = -(-len(picks) // columns)
+    sheet = np.zeros((used * (h + 8) + 8, columns * (w + 8) + 8, 3), np.uint8)
+    for cell, index in enumerate(picks):
+        tile = frames[index].copy()
+        label = f"{times[index]:.1f}s"
+        for color, thickness in (((0, 0, 0), 4), ((255, 255, 255), 1)):
+            cv2.putText(tile, label, (6, h - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, thickness, cv2.LINE_AA)
+        row, column = divmod(cell, columns)
+        y, x = 8 + row * (h + 8), 8 + column * (w + 8)
+        sheet[y:y + h, x:x + w] = tile
+    _write_jpeg(path, sheet)
+
+
+# --------------------------------------------------------------------------- post.md and report.md
+def _block(text: str) -> str:
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}text\n{text}\n{fence}"
+
+
+def _disclosure(ai: bool | None) -> str:
+    if ai:
+        return ("**YES, this video has AI-made content.** Turn on the AI content label on every platform when you "
+                "upload. If the account regularly shows an AI person, Meta also asks for the AI profile label.")
+    if ai is None:
+        return ("**UNKNOWN. Decide before posting.** If any picture, voice or music is AI-made and could pass as "
+                "real, turn on the AI content label.")
+    return "Declared as not AI-made. No label needed unless that is wrong."
+
+
+def _posting_notes(platform: str, seconds: float, cover_at: float) -> list[str]:
+    cover = f"the frame at {cover_at:.1f} s"
+    return {
+        "tiktok": [f"Set the cover to {cover} (thumbnail.jpg shows it).",
+                   "3 to 5 hashtags that match the video is the usual advice (no official number)."],
+        "reels": ["Upload thumbnail.jpg as the cover. The profile grid crops it to 3:4.",
+                  "Keep it to 5 hashtags or fewer."],
+        "shorts": [f"Pick {cover} as the cover, or upload thumbnail.jpg if your account offers custom thumbnails.",
+                   "Vertical and up to 3 minutes counts as a Short.",
+                   *(["Over 1 minute: a Short with a Content ID music claim is blocked worldwide. Check the music."]
+                     if seconds > 60 else [])],
+    }.get(platform, [])
+
+
+def post_markdown(post: Post, fitted: list, report: Report, cover_at: float, seconds: float) -> str:
+    lines = [f"# {post.title or 'Untitled video'}", ""]
+    if report.verdict not in ("pass", "warn"):
+        failed = ", ".join(report.ids("fail", "error")) or "nothing could be checked"
+        lines += [f"> **NOT READY TO POST.** The quality checks did not pass: {failed}. See report.md.", ""]
+    missing = [name for name, value in (("a title", post.title), ("a caption", post.caption),
+                                        ("hashtags", any(f.hashtags for f in fitted))) if not value]
+    if missing:
+        lines += [f"**Still to write:** {', '.join(missing)}.", ""]
+    lines += ["## AI disclosure", "", _disclosure(post.ai_generated), "",
+              "## Title", "", _block(post.title) if post.title else "No title was given.", "",
+              "## What to say", ""]
+    if post.say_from == "screen":
+        lines += ["The words on screen, in order (your voice-over, if you narrate it):", ""]
+    lines += [_block(post.say) if post.say else "No script was given.", ""]
+    for item in fitted:
+        lines += [f"## {NAMES.get(item.platform, item.platform.title())}", ""]
+        if item.title:
+            lines += ["Title:", "", _block(item.title), ""]
+        lines += ["Caption:", "", _block(item.text) if item.text else "Nothing to paste yet.", ""]
+        lines += [f"- {note}" for note in _posting_notes(item.platform, seconds, cover_at)]
+        lines += [f"- Kit: {note}" for note in item.notes]
+        lines.append("")
+    lines += ["## Before and after posting", "",
+              "- Watch it once with sound on, on a phone.",
+              "- Post only footage and music you have the right to use; add your own take, not a repost.",
+              "- There is no official best time to post. Compare each post with your own analytics.", "",
+              "## Credits", ""]
+    if post.credits:
+        lines += [*(f"- {line}" for line in post.credits), "",
+                  "Put a credit in the caption where the license asks for it."]
+    else:
+        lines.append("None recorded. Check where the footage and music came from before posting.")
+    return "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- the folder
+def slug(text: str, limit: int = 60) -> str:
+    """Lowercase words joined by "-", safe as a file name, at most `limit` bytes."""
+    kept = "".join(c if unicodedata.category(c)[0] in "LMN" else " "
+                   for c in unicodedata.normalize("NFC", text).lower())
+    result = "-".join(kept.split()).encode("utf-8")[:limit]
+    return result.decode("utf-8", "ignore").strip("-")
+
+
+def _copy_video(media: Media, dest: Path) -> None:
+    if media.path.suffix.lower() in (".mp4", ".m4v"):
+        shutil.copyfile(media.path, dest)
+        return
+    picture = ["copy"] if media.video.codec == "h264" else ["libx264", "-crf", "18", "-pix_fmt", "yuv420p"]
+    sound = "copy" if media.audio and media.audio.codec == "aac" else "aac"
+    media._decode(["-i", str(media.path), "-map", "0:v:0", "-map", "0:a:0?", "-c:v", *picture, "-c:a", sound,
+                   "-movflags", "+faststart", str(dest)])
+
+
+def _claim(staging: Path, out: Path, name: str) -> Path:
+    number = 1
+    while True:
+        folder = out / (name if number == 1 else f"{name}-{number}")
+        if not folder.exists():
+            try:
+                staging.rename(folder)
+                return folder
+            except OSError:
+                if not folder.exists():
+                    raise
+        number += 1
+
+
+@dataclass
+class Kit:
+    folder: Path
+    report: Report
+    post: Post
+    notes: list
+
+    @property
+    def ready(self) -> bool:
+        return self.report.verdict in ("pass", "warn")
+
+
+def build(video: Path, out: Path, *, platform: str = "default", given: dict | None = None,
+          day: date | None = None, thumb_at: float | None = None) -> Kit:
+    """Write the kit for `video` under `out`. The video itself is not changed. A folder appears only when it is
+    complete. `platform` is the one the quality checks run for; the post text covers every platform."""
+    source = Media(video, platform)
+    if source.video is None:
+        raise ValueError(f"{source.path.name} has no video stream")
+    meta = source.meta
+    post = read_post(meta, source.path.parent, given)
+    name = "-".join([(day or date.today()).isoformat(), slug(post.format, 40) or "video",
+                     slug(post.title) or slug(source.path.stem) or "untitled"])
+    out.mkdir(parents=True, exist_ok=True)
+    staging = out / f".kit-{uuid.uuid4().hex}"
+    staging.mkdir()
+    try:
+        target = staging / "video.mp4"
+        _copy_video(source, target)
+        known = {"title": post.title, "caption": post.caption, "hashtags": post.hashtags, "format": post.format,
+                 "ai_generated": post.ai_generated, "credits": post.credit_records}
+        if post.say_from == "script":
+            known["say"] = post.say
+        known = {k: v for k, v in known.items() if v not in ("", [], None)}
+        (staging / "video.meta.json").write_text(json.dumps(known, indent=1, ensure_ascii=False), encoding="utf-8")
+        media = Media(target, platform, {**meta, **known})
+        report = run_checks(media)
+        report.path = "video.mp4"                 # the folder travels; this computer's paths stay here
+        at, why = thumbnail(media, staging / "thumbnail.jpg", post.title, thumb_at)
+        contact_sheet(media, staging / "contact_sheet.jpg")
+        fitted = [fit(post, p) for p in platforms.names() if p != "default"]
+
+        notes = list(post.notes)
+        notes.append(f"SKIPPED title on the thumbnail: {why}" if why else "title drawn on the thumbnail")
+        notes += [f"{NAMES.get(f.platform, f.platform)}: {note}" for f in fitted for note in f.notes]
+        if post.ai_generated is None:
+            notes.append("AI disclosure is unknown")
+        if not post.credits:
+            notes.append("no credits or licenses recorded")
+        (staging / "post.md").write_text(post_markdown(post, fitted, report, at, media.duration), encoding="utf-8")
+        (staging / "report.md").write_text(
+            report.to_markdown() + "\n## The kit\n\n" + "".join(f"- {note}\n" for note in notes), encoding="utf-8")
+        folder = _claim(staging, out, name)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return Kit(folder, report, post, notes)
