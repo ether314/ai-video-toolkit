@@ -18,7 +18,8 @@ What these do not do. `rights` checks that a source and a license are on record,
 The wording checks are guesses (word patterns, English only) over written text: speech is not transcribed, and they
 can miss a claim or flag a harmless one. That is why they only warn unless the video says it is AI-made (or, for
 advice, spoken by an AI persona). Text that does not look English is `skipped` when nothing is found, but that is
-judged by counting common English words: a few words in another Latin-script language can still pass. Post limits come from data/platforms.json (group "post"); sources and confidence
+judged by counting common English words: short text, text mixed with English and languages that share some of those
+words ("to", "is") can still pass. Post limits come from data/platforms.json (group "post"); sources and confidence
 are in docs/research/platforms.md sections 1 and 3.
 """
 from __future__ import annotations
@@ -28,7 +29,7 @@ import re
 
 from shorts.checks import check, failed, passed, skipped, warned
 
-_NO_LICENSE = {"", "unknown", "none", "n/a", "?"}
+_NO_LICENSE = {"", "unknown", "unknown license", "none", "null", "n/a", "tbd", "todo", "?", "-"}
 _SEAM = "\v"              # marks where one caption ends and the next begins: white space, but not a line break
 # common English words, without those that are also everyday words elsewhere ("in", "a", "on", "was")
 _ENGLISH = frozenset("""the you your is are and to of this that these it its it's for with my our they their what which
@@ -267,8 +268,10 @@ _ADVICE = re.compile("|".join((
     r"\byou (?:should|must|ought to|need to|have to|gotta|had better)\b",
     r"\b(?:should|must) (?:buy|sell|invest|vote|sue|file|stop|start|avoid|eat|drink|take|sign|refinance)\b",
     r"\b(?:do not|don't|never|always) (?:buy|sell|invest|vote|sue|file|sign|take|pay|eat|drink|trust|vaccinate)\b",
-    _START + r"(?:just )?(?:buy|sell|invest in|vote (?:for|against|yes|no)|sue|stop taking|start taking|refinance)\b",
-    _START + r"take (?:this|these|one|two|\d+)\b",
+    # like the banner below, an imperative may open after an emoji or a quote mark
+    _START + r"[^\w.!?\n]*(?:just )?"
+    r"(?:buy|sell|invest in|vote (?:for|against|yes|no)|sue|stop taking|start taking|refinance)\b",
+    _START + r"[^\w.!?\n]*take (?:this|these|one|two|\d+)\b",
     r"\b(?:i recommend|my advice)\b",
     r"\bguaranteed (?:returns?|profits?|income|cure)\b",
     r"\b(?:cures?|reverses?|heals?) (?:your )?(?:diabetes|cancer|arthritis|anxiety|depression|high blood pressure)\b",
@@ -294,14 +297,15 @@ _TOPICS = {
 
 
 def _advice(fields: list) -> tuple[list, list]:
-    """(topics, excerpts): advice wording and its topic in one sentence or two neighboring ones. A new caption may
-    open a sentence (the one before often has no full stop), or carry on the phrase before it."""
+    """(topics, excerpts): advice wording and its topic in one sentence or two neighboring ones. A new line or
+    caption may open a sentence (the one before often has no full stop), or carry on the phrase before it."""
     topics, excerpts = set(), []
     for field in fields:
         sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", field) if s.strip()]
         for i in range(len(sentences)):
-            window = " ".join(sentences[i:i + 2])
-            read, opened = window.replace(_SEAM, " "), window.replace(_SEAM, "\n")
+            pair = sentences[i:i + 2]
+            read = " ".join(pair).replace(_SEAM, " ")
+            opened = "\n".join(pair).replace(_SEAM, "\n")
             found = [topic for topic, pattern in _TOPICS.items() if pattern.search(read)]
             if found and (_ADVICE.search(read) or _ADVICE.search(opened)):
                 topics.update(found)

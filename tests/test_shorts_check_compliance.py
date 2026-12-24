@@ -120,6 +120,11 @@ class RightsTest(Case):
             result = self.result("rights", meta)
             self.assertEqual((result.status, result.measured), ("fail", 1), more)
 
+    def test_a_placeholder_is_not_a_license(self):
+        for value in ("TBD", "todo", "null", "-", " Unknown license "):
+            meta = {"assets": [record("a.mp4", license=value)], "timeline": plan("a.mp4")}
+            self.assertEqual(self.status("rights", meta), "fail", value)
+
     def test_a_listed_asset_counts_even_when_no_clip_names_it(self):
         meta = {"assets": [record("/m/a.mp4"), record("/m/font.ttf", license="")], "timeline": plan("/m/a.mp4")}
         self.assertEqual(self.status("rights", meta), "fail")
@@ -234,6 +239,21 @@ class ExpertAdviceTest(Case):
                       ("you", "should", "buy", "bitcoin")):
             meta = {"ai_persona": True, "timeline": plan("a.mp4", texts=texts)}
             self.assertEqual(self.status("expert_advice", meta), "fail", texts)
+
+    def test_a_later_line_may_open_a_sentence(self):
+        for meta in ({"say": ["Worried about cancer", "Take these every morning"]},
+                     {"script": ["Crypto is exploding", "Sell everything today"]},
+                     {"narration": ["Worried about cancer", "  Take these every morning"]},
+                     {"caption": "Struggling with debt\nTake these 3 steps"},
+                     {"timeline": plan("a.mp4", texts=("Worried about cancer\nTake these every morning",))},
+                     {"say": ["Money tip: you should", "buy bitcoin now"]}):
+            self.assertEqual(self.status("expert_advice", {"ai_persona": True, **meta}), "fail", meta)
+
+    def test_an_emoji_or_a_quote_mark_does_not_hide_an_imperative(self):
+        for meta in ({"caption": "\U0001F680 Buy bitcoin now"}, {"caption": '"Buy bitcoin now"'},
+                     {"caption": "Worried about cancer? \u201cTake these every morning\u201d"},
+                     {"timeline": plan("a.mp4", texts=("Crypto is exploding", "\U0001F680 Buy bitcoin now"))}):
+            self.assertEqual(self.status("expert_advice", {"ai_persona": True, **meta}), "fail", meta)
 
     def test_another_language_in_latin_letters_is_skipped(self):
         for text in ("Deber\u00edas invertir todos tus ahorros en bitcoin.",
