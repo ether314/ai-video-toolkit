@@ -293,18 +293,28 @@ def check_cuts(m: dict, spec: dict) -> dict:
 
 def check_sharpness(m: dict, spec: dict) -> dict:
     title = "Picture stays sharp"
-    samples = [(f["t"], f["blur"]) for f in m["frames"] if f["blur"] is not None]
+    samples: list[tuple[int, float, float]] = []                 # (shot, time, blur)
+    shot = 0
+    for index, frame in enumerate(m["frames"]):
+        if index and frame["change"] >= T["cut_score"]:
+            shot += 1
+        if frame["blur"] is not None:
+            samples.append((shot, frame["t"], frame["blur"]))
     if len(samples) < 12:
         return result("sharpness", "technical", title, SKIP, "not enough detail in the picture to measure")
-    typical = statistics.median(value for _, value in samples)
-    buckets: dict[int, list[float]] = {}
-    for t, value in samples:
-        buckets.setdefault(int(t * 2), []).append(value)
+    typical = statistics.median(value for _, _, value in samples)
+    shots: dict[int, list[float]] = {}
+    buckets: dict[tuple[int, int], list[float]] = {}
+    for shot, t, value in samples:
+        shots.setdefault(shot, []).append(value)
+        buckets.setdefault((int(t * 2), shot), []).append(value)
+    # A shot with a soft background is no fault: a stretch must be soft for its own shot as well as for the clip.
+    sharp = {shot: sorted(values)[len(values) // 4] for shot, values in shots.items()}
     worst_ratio, soft = 1.0, []
-    for bucket, values in sorted(buckets.items()):
-        level = statistics.median(values)
-        ratio = level / typical if typical > 0 else 1.0
-        if ratio >= T["blur_warn"] and level - typical >= 1.0:
+    for (bucket, shot), values in sorted(buckets.items()):
+        level, usual = statistics.median(values), max(typical, sharp[shot])
+        ratio = level / usual if usual > 0 else 1.0
+        if ratio >= T["blur_warn"] and level - usual >= 1.0:
             soft.append((bucket / 2, bucket / 2 + 0.5))
             worst_ratio = max(worst_ratio, ratio)
     merged: list[tuple[float, float]] = []

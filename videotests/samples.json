@@ -240,6 +240,16 @@
       "license": "CC BY-SA 4.0",
       "credit": "van Lierop, de Wit, Pronk and Geradts, Netherlands Forensic Institute synthetic portrait videos",
       "page": "https://huggingface.co/datasets/NetherlandsForensicInstitute/synthetic-portrait-videos"
+    },
+    {
+      "file": "montage-hard-cuts.mp4",
+      "shows": "A rapid montage of round objects with many hard cuts. Smears for roulette numbers, nonsense lens markings. Treated as if one take was asked for, so the cuts check must fire.",
+      "url": "https://archive.org/download/6989b-74b-0bc-0819190a-0b-24adce-097da/gen_01kbjn0xnxecw98zqgtqhmphy1.mp4",
+      "sha256": "aac3b1916597db42ca05652d190556b572b490c9a713e79f241b4ac065690515",
+      "model": "Sora 2",
+      "license": "CC0 1.0 as marked by the uploader",
+      "credit": "Maen, on the Internet Archive",
+      "page": "https://archive.org/details/6989b-74b-0bc-0819190a-0b-24adce-097da"
     }
   ]
 }

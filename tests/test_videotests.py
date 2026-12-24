@@ -218,6 +218,17 @@ class CasesTest(unittest.TestCase):
         self.clip.write_bytes(b"changed")
         self.assertEqual(cases.rerun_case(case)["state"], "missing")
 
+    def test_marking_a_case_keeps_what_was_asked_of_its_video(self):
+        clip = Path(self.tmp.name) / "inbox" / "clip.mp4"                  # not in a run folder
+        clip.parent.mkdir()
+        shutil.copy(self.clip, clip)
+        cases.save_case(cases.run_tests(clip, {"single_take": True}))
+        report = cases.run_tests(clip)                                      # tested again, with nothing said
+        self.assertTrue(report["spec"]["single_take"])
+        case = cases.review(report, "looks_text", "fail", "garbled")
+        self.assertTrue(case["spec"]["single_take"])
+        self.assertEqual(cases.rerun_case(case)["state"], "ok")
+
     def test_what_you_saw_can_be_marked_without_a_paid_look(self):
         report = cases.run_tests(self.clip, synth.spec("quiet"))
         self.assertEqual(checks.summary(report).split(",")[0], "passes free checks")

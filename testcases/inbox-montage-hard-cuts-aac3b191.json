@@ -1,0 +1,61 @@
+{
+  "id": "inbox-montage-hard-cuts-aac3b191",
+  "sha256": "aac3b1916597db42ca05652d190556b572b490c9a713e79f241b4ac065690515",
+  "reviews": {
+    "cuts": {
+      "should_be": "fail",
+      "said": "skip",
+      "note": "the picture changes shot about thirteen times"
+    },
+    "looks_text": {
+      "should_be": "warn",
+      "said": "skip",
+      "note": "smears for roulette numbers at 6.8 s, nonsense lens markings at 4.8 s"
+    }
+  },
+  "added": "2026-12-24",
+  "note": "Sample: A rapid montage with many hard cuts, treated as if one take was asked for, so the cuts check must fire. Flaws were marked from sampled frames; check them yourself.",
+  "video": "inbox/montage-hard-cuts.mp4",
+  "spec": {
+    "expect_audio": true,
+    "aspect": "9:16",
+    "single_take": true
+  },
+  "results": {
+    "format": "fail",
+    "bars": "pass",
+    "duration": "skip",
+    "decode": "pass",
+    "av_length": "pass",
+    "frozen": "pass",
+    "blank": "pass",
+    "flicker": "pass",
+    "cuts": "skip",
+    "sharpness": "pass",
+    "audio": "pass",
+    "dead_air": "pass",
+    "clipping": "pass",
+    "loudness": "pass",
+    "flow": "skip",
+    "script": "skip",
+    "pace": "skip",
+    "ending": "skip",
+    "lip_sync": "skip",
+    "captions": "skip",
+    "opening_motion": "pass",
+    "opening_sound": "pass",
+    "loop": "skip",
+    "length": "pass",
+    "color": "skip",
+    "looks_body": "skip",
+    "looks_hands": "skip",
+    "looks_teeth": "skip",
+    "looks_face": "skip",
+    "looks_identity": "skip",
+    "looks_text": "skip",
+    "looks_morphing": "skip",
+    "looks_objects": "skip",
+    "looks_blur": "skip",
+    "looks_physics": "skip"
+  }
+}

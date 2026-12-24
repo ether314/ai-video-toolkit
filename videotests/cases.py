@@ -297,9 +297,13 @@ def run_tests(video: Path, overrides: dict | None = None) -> dict:
     sha = file_hash(video)
     spec = spec_for(video, overrides)
     old = _read(report_path(sha)) or {}
-    # The same bytes copied out of a run are still that run's video: keep what was expected of it.
-    if not spec.get("from_run") and not overrides and (old.get("spec") or {}).get("from_run"):
-        spec = old["spec"]
+    if not spec.get("from_run") and not overrides:
+        # The same bytes copied out of a run are still that run's video, and a saved case says what was asked
+        # of its file (one take, say). Keep it, or testing the file again would judge it differently.
+        if (old.get("spec") or {}).get("from_run"):
+            spec = old["spec"]
+        else:
+            spec.update((case_for(sha) or {}).get("spec") or {})
     live = dict(spec, video_path=str(video))
     if live.get("captions_ass"):
         live["captions_ass"] = str(resolve(live["captions_ass"]))

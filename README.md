@@ -131,7 +131,7 @@ python vtest.py samples
 | `python vtest.py run` | re-run every case |
 | `python vtest.py score` | how often the checks agreed with you |
 | `python vtest.py prove` | each check against a planted defect |
-| `python vtest.py samples` | download 24 AI videos that have test cases (about 70 MB) |
+| `python vtest.py samples` | download 25 AI videos that have test cases (about 70 MB) |
 
 | Kind | Checks |
 |---|---|
@@ -151,7 +151,7 @@ otherwise.
 A check that did not run says "not checked", never "pass". You can mark what you saw on any "looks fake" line
 without paying for a review; when Claude later looks, it is held to your answer.
 
-`testcases/` starts with 24 openly licensed AI videos: known flaws (four arms, extra fingers, garbled text, a bottle
+`testcases/` starts with 25 openly licensed AI videos: known flaws (four arms, extra fingers, garbled text, a bottle
 that turns into another, black bars, a clip that stalls) and four clean controls. Fetch them with
 `python vtest.py samples`, then `python vtest.py run`. The free checks cannot see the anatomy and text flaws; those
 cases test the visual review.
