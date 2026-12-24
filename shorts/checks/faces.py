@@ -5,6 +5,10 @@ Every check is skipped, never passed, when a model is missing or no face is foun
 samples in a row (see shorts/vision/faces.py), so a face passing through the edge of the picture is not reported.
 Only the main faces of a frame are judged: those at least half as wide as the largest, and not tiny.
 
+face_drift follows a face only within one shot. A new shot starts where the whole picture changes (at once, or within
+half a second) and at the clip starts of a timeline in the video's meta. A cut or fade between two people over the same
+backdrop changes too little to be seen that way, so without a timeline it is reported as a changed face.
+
 All thresholds are guesses to tune on real results, overridable in platforms.json, except face_drift's
 min_similarity, which is the same-person cosine threshold OpenCV publishes for SFace.
 
@@ -16,11 +20,12 @@ min_similarity, which is the same-person cosine threshold OpenCV publishes for S
 from __future__ import annotations
 
 from functools import wraps
-from statistics import median
 
 from shorts import models
 from shorts.checks import check, failed, passed, skipped, warned
 from shorts.vision import faces
+
+TRANSITION_SECONDS = 0.5        # a guess: the timeline does not say how long a transition lasts
 
 
 def _with_faces(function):
@@ -125,23 +130,41 @@ def face_small(media, samples):
     widths = [sample.faces[0].width for sample in samples if sample.faces]
     tiny = [bool(sample.faces) and sample.faces[0].width < least for sample in samples]
     share = sum(tiny) / len(widths)
-    measured = round(median(widths), 3)
-    expected = f"at least {least:.0%} of the frame width"
+    measured = round(share, 3)
+    expected = (f"under {most:.0%} of the frames with a face having the largest below {least:.0%} of the width, "
+                "or no two such samples in a row")
     if share >= most and _held([sample.time for sample in samples], tiny):
         return warned(f"even the largest face is tiny in {share:.0%} of the frames with a face", measured=measured,
                       expected=expected)
     return passed(measured=measured, expected=expected)
 
 
+def _clip_starts(media) -> list:
+    """Where a clip of the video's own timeline comes in, and ends coming in when it does not simply cut."""
+    timeline = media.meta.get("timeline")
+    starts = []
+    for clip in (timeline.get("clips", []) if isinstance(timeline, dict) else []):
+        starts.append(float(clip["start"]))
+        if clip.get("transition", "cut") != "cut":
+            starts.append(float(clip["start"]) + TRANSITION_SECONDS)
+    return starts
+
+
 def _shot_starts(media) -> list:
-    """Times where the whole picture changes at once. Missing a cut would compare two people, so it errs low."""
+    """Times where a new shot starts. Missing a cut would compare two people, so it errs low."""
     def make():
         import numpy as np
 
         times, frames = media.frames(fps=8.0, width=135)
         jump = media.spec.get("content.face_drift", "cut", 25)
-        return [float(times[i]) for i in range(1, len(frames))
-                if np.abs(frames[i].astype(np.int16) - frames[i - 1]).mean() > jump]
+
+        def changed(one, other) -> bool:
+            return np.abs(frames[one].astype(np.int16) - frames[other]).mean() > jump
+
+        steps = [i > 0 and changed(i, i - 1) for i in range(len(frames))]
+        # A fade changes little from frame to frame: compare across half a second too, where no cut explains it.
+        fades = [not any(steps[max(0, i - 3):i + 1]) and changed(i, max(0, i - 4)) for i in range(len(frames))]
+        return _clip_starts(media) + [float(times[i]) for i in range(len(frames)) if steps[i] or fades[i]]
     return media.cached("faces.shot_starts", make)
 
 
@@ -190,8 +213,9 @@ def face_drift(media, samples):
         alike = [faces.similarity(first, recognizer.feature(sample.image, face)) for sample, face in track[1:]]
         lowest = min(lowest, *alike)
         starts += _held([sample.time for sample, _ in track[1:]], [value < least for value in alike])
-    expected = f"similarity of at least {least:g}"
+    expected = f"no two samples in a row with a similarity under {least:g}"
     if starts:
-        return warned(f"a face turns into a different-looking one within a shot {_at(sorted(starts))}",
+        return warned(f"a face turns into a different-looking one within a shot {_at(sorted(starts))} "
+                      "(a cut or fade between two people over one backdrop reads the same)",
                       measured=round(lowest, 3), expected=expected)
     return passed(measured=round(lowest, 3), expected=expected)

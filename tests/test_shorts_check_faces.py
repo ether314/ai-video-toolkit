@@ -76,9 +76,12 @@ class Recognizer:
 
 
 def draw(path: Path, *boxes, seconds: float = 4.0, size: str = "540x960", background: str = "gray",
-         change: tuple = ()) -> Path:
-    """`boxes` are ((x, y, w, h), color, from, to); `change` is (color, from) for the background."""
+         change: tuple = (), fade: tuple = ()) -> Path:
+    """`boxes` are ((x, y, w, h), color, from, to); `change` is (color, from) for the background,
+    `fade` (from, seconds) fades the background to black."""
     filters = []
+    if fade:
+        filters.append(f"fade=t=out:st={fade[0]}:d={fade[1]}")
     if change:
         filters.append(f"drawbox=x=0:y=0:w=iw:h=ih:color={change[0]}:t=fill:enable='gte(t,{change[1]})'")
     for (x, y, w, h), color, start, end in boxes:
@@ -105,8 +108,8 @@ class FaceCheckTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return value
 
-    def results(self, *boxes, **options):
-        report = run_checks(Media(draw(self.tmp / "v.mp4", *boxes, **options)), only=IDS)
+    def results(self, *boxes, meta=None, **options):
+        report = run_checks(Media(draw(self.tmp / "v.mp4", *boxes, **options), meta=meta), only=IDS)
         self.assertEqual(sorted(report.results), sorted(IDS))
         self.assertEqual(report.ids("error"), [], report.to_markdown())
         return report.results
@@ -146,6 +149,7 @@ class FaceCheckTest(unittest.TestCase):
         results = self.results(((250, 400, 36, 44), "red", 0, 4))
         self.assertEqual(results[SMALL].status, "warn", results[SMALL])
         self.assertEqual({results[i].status for i in (CUT, COVERED, DRIFT)}, {"skip"})
+        self.assertEqual(results[SMALL].measured, 1.0)      # the share of tiny frames, which decides the result
 
     def test_a_small_face_behind_a_large_one_is_left_alone(self):
         results = self.results((MIDDLE, "red", 0, 4), ((0, 800, 36, 44), "blue", 0, 4))
@@ -159,6 +163,17 @@ class FaceCheckTest(unittest.TestCase):
 
     def test_another_face_after_a_cut_is_not_a_change(self):
         result = self.results((MIDDLE, "red", 0, 2), (MIDDLE, "lime", 2, 4), change=("black", 2))[DRIFT]
+        self.assertEqual(result.status, "pass", result)
+
+    def test_a_cut_over_one_backdrop_is_known_from_the_timeline(self):
+        boxes = (MIDDLE, "red", 0, 2), (MIDDLE, "lime", 2, 4)
+        meta = {"timeline": {"clips": [{"start": 0.0}, {"start": 2.0}]}}
+        result = self.results(*boxes, meta=meta)[DRIFT]
+        self.assertEqual(result.status, "pass", result)
+
+    def test_another_face_during_a_fade_is_not_a_change(self):
+        boxes = (MIDDLE, "red", 0, 2), (MIDDLE, "lime", 2, 6)
+        result = self.results(*boxes, seconds=6.0, fade=(1.5, 1.0))[DRIFT]
         self.assertEqual(result.status, "pass", result)
 
     def test_two_faces_side_by_side_are_followed_apart(self):
