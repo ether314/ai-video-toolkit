@@ -25,7 +25,7 @@ except ImportError:
 from shorts.cli import main
 
 if HAVE:
-    from shorts.library import Library
+    from shorts.library import Library, locked
     from tests.shorts_media import ffmpeg, make_video
 
 
@@ -42,6 +42,21 @@ def sound(path: Path, source: str = "sine=frequency=440", seconds: float = 3.0) 
 
 def video(path: Path, **options) -> Path:
     return make_video(path, **{"size": "270x480", "seconds": 3.0, **options})
+
+
+def words(path: Path, text: str, px: int, over: Path | None = None) -> Path:
+    """A 540x960 picture of `text` about `px` high, on a flat color, on `over`, or ("-layer") on nothing."""
+    from PIL import Image, ImageDraw
+
+    small = Image.new("RGBA", (5400 // px, 9600 // px))
+    draw = ImageDraw.Draw(small)
+    draw.text(((small.width - draw.textlength(text)) / 2, small.height * 0.7), text, fill="white")
+    layer = small.resize((540, 960), Image.Resampling.NEAREST)
+    if not path.stem.endswith("-layer"):
+        under = Image.open(over).convert("RGBA") if over else Image.new("RGBA", layer.size, (20, 20, 40, 255))
+        layer = Image.alpha_composite(under, layer).convert("RGB")
+    layer.save(path)
+    return path
 
 
 @unittest.skipUnless(HAVE, "needs ffmpeg, numpy and Pillow")
@@ -112,6 +127,114 @@ class LibraryTest(unittest.TestCase):
         ffmpeg("-i", str(self.inbox / "c.mp4"), "-vf", "drawbox=c=black:t=fill:enable='gt(t,2.5)'", "-c:v", "libx264",
                "-c:a", "copy", str(self.inbox / "d.mp4"))
         self.assertEqual(self.statuses(self.inbox), ["added"] * 4)
+
+    def test_pictures_that_differ_only_in_their_text_are_kept_apart(self):
+        photo = picture(self.tmp / "photo.png", "mandelbrot", "540x960")
+        for name, text, px, over in (("a", "YES", 80, None), ("b", "NO", 80, None), ("c", "Buy now", 50, None),
+                                     ("d", "Sold out", 50, None), ("e", "Summer is here", 30, photo),
+                                     ("f", "Winter is near", 30, photo)):
+            words(self.inbox / f"{name}.png", text, px, over)
+        self.assertEqual(self.statuses(self.inbox), ["added"] * 6)
+        ffmpeg("-i", str(self.inbox / "c.png"), "-vf", "scale=270:480", "-q:v", "8", str(self.tmp / "c.jpg"))
+        ffmpeg("-i", str(self.inbox / "e.png"), "-vf", "scale=270:480", "-q:v", "8", str(self.tmp / "e.jpg"))
+        self.assertEqual(self.statuses(self.tmp / "c.jpg", self.tmp / "e.jpg"), ["near-duplicate"] * 2)
+
+    def test_one_clip_with_two_captions_is_two_assets(self):
+        clip = video(self.tmp / "clip.mp4", size="540x960")
+        for name, text in (("a", "I love this place"), ("b", "Me encanta este sitio")):
+            layer = words(self.tmp / f"{name}-layer.png", text, 30)
+            ffmpeg("-i", str(clip), "-i", str(layer), "-filter_complex", "overlay", "-c:v", "libx264",
+                   "-pix_fmt", "yuv420p", "-c:a", "copy", str(self.inbox / f"{name}.mp4"))
+        ffmpeg("-i", str(self.inbox / "a.mp4"), "-vf", "scale=270:480", "-r", "24", "-c:v", "libx264", "-crf", "32",
+               "-c:a", "aac", str(self.inbox / "c.mov"))
+        self.assertEqual(self.statuses(self.inbox), ["added", "added", "near-duplicate"])
+
+    def test_different_recordings_that_are_equally_loud_are_kept_apart(self):
+        def chord(third):
+            return (f"aevalsrc='(sin(2*PI*220*t)+sin(2*PI*{third}*t)+sin(2*PI*329.63*t))/4*lt(mod(t,0.5),0.25)'"
+                    ":s=48000")
+
+        sources = ["sine=frequency=440", "sine=frequency=470", "anoisesrc=color=pink:seed=1",
+                   "anoisesrc=color=pink:seed=2", chord(277.18), chord(261.63), "anoisesrc=color=white:seed=1"]
+        for number, source in enumerate(sources):
+            sound(self.inbox / f"{number}.wav", source)
+        self.assertEqual(self.statuses(self.inbox), ["added"] * len(sources))
+        for number in (4, 6):               # the same recording, re-encoded
+            ffmpeg("-i", str(self.inbox / f"{number}.wav"), "-b:a", "64k", str(self.tmp / f"{number}.m4a"))
+        self.assertEqual(self.statuses(self.tmp / "4.m4a", self.tmp / "6.m4a"), ["near-duplicate"] * 2)
+
+    def test_a_copy_keeps_its_own_terms(self):
+        first = picture(self.inbox / "a.png", "smptebars", "540x960")
+        self.statuses(first, credit="Ann", license="CC0")
+        ffmpeg("-i", str(first), "-vf", "scale=270:480", str(self.inbox / "b.png"))
+        self.statuses(self.inbox / "b.png", credit="Bob", license="Editorial use only")
+        self.library.save()
+        self.library = Library(self.tmp / "library")
+        found, = self.library.query()
+        self.assertEqual((found.credit, found.license), ("Ann", "CC0"))
+        first.unlink()
+        found, = self.library.query()
+        self.assertEqual((Path(found.path).name, found.credit, found.license), ("b.png", "Bob", "Editorial use only"))
+        picture(first, "testsrc2")                                  # replaced: the copy is promoted with its terms
+        self.statuses(first)
+        kept = self.library.assets[0]
+        self.assertEqual((Path(kept.path).name, kept.credit, kept.license), ("b.png", "Bob", "Editorial use only"))
+
+    def test_another_path_only_fills_blanks_of_a_record_waiting_for_its_file(self):
+        first = picture(self.inbox / "a.png", "smptebars")
+        original = first.read_bytes()
+        self.statuses(first, credit="Ann", license="CC0", ai_generated=True)
+        picture(first, "testsrc2")
+        self.statuses(first)
+        keep = self.inbox / "keep.png"
+        keep.write_bytes(original)
+        self.statuses(keep, credit="Bob", license="Editorial", url="https://example.com/k")
+        entry = self.library.assets[0]
+        self.assertEqual((Path(entry.path).name, entry.credit, entry.license, entry.url, entry.ai_generated),
+                         ("keep.png", "Ann", "CC0", "https://example.com/k", True))
+        found = self.library.query()[0]
+        self.assertEqual((found.credit, found.license), ("Bob", "Editorial"))
+
+    def test_a_video_trimmed_in_place_says_what_it_no_longer_carries(self):
+        first = video(self.inbox / "a.mp4", seconds=6.0)
+        where = str(self.tmp / "library")
+
+        def run(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["ingest", str(first), "--library", where, *args]), 0, out.getvalue())
+            return out.getvalue()
+
+        run("--credit", "Ann", "--ai")
+        ffmpeg("-i", str(first), "-t", "4", "-c", "copy", str(self.tmp / "cut.mp4"))
+        (self.tmp / "cut.mp4").replace(first)
+        out = run()
+        for text in ('credit "Ann"', "AI flag", "--ai", "holds 1 assets, and 1 without a file"):
+            self.assertIn(text, out)
+        self.assertNotIn("Ann", run())                              # said once
+
+    def test_one_ingest_at_a_time(self):
+        picture(self.inbox / "a.png")
+        where = str(self.tmp / "library")
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out), contextlib.redirect_stdout(out):
+            with locked(where):
+                self.assertEqual(main(["ingest", str(self.inbox), "--library", where]), 2)
+            self.assertIn("another ingest", out.getvalue())
+            self.assertEqual(main(["ingest", str(self.inbox), "--library", where]), 0)
+        self.assertEqual(len(Library(where).assets), 1)
+
+    def test_linked_folders_are_searched_once(self):
+        photos = self.tmp / "photos"
+        photos.mkdir()
+        picture(photos / "a.png")
+        try:
+            (self.inbox / "linked").symlink_to(photos, target_is_directory=True)
+            (photos / "back").symlink_to(self.inbox, target_is_directory=True)     # a loop
+        except OSError:
+            self.skipTest("no symlinks here")
+        outcomes = self.library.ingest([self.inbox])
+        self.assertEqual([(o.status, Path(o.path).name) for o in outcomes], [("added", "a.png")])
 
     def test_credits_come_from_the_sidecar_then_the_stock_file_then_the_command_line(self):
         picture(self.inbox / "pexels-7.png", "smptebars")
@@ -198,7 +321,9 @@ class LibraryTest(unittest.TestCase):
         self.statuses(first, credit="Ann", ai_generated=True)
         whole = first.read_bytes()
         first.write_bytes(whole[: len(whole) // 2])
-        self.assertEqual(self.statuses(first), ["added"])
+        outcome, = self.library.ingest([first])
+        self.assertEqual(outcome.status, "added")
+        self.assertIn('credit "Ann", AI flag', outcome.reason)
         self.library.save()
         self.library = Library(self.tmp / "library")
         self.assertEqual([a.credit for a in self.library.query()], [""])
