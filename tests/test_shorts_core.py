@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -18,7 +20,7 @@ try:
 except ImportError:
     HAVE = False
 
-from shorts import platforms
+from shorts import models, platforms
 from shorts.checks import CATEGORIES, registry as checks
 from shorts.cli import main
 from shorts.fixes import improve, registry as fixes
@@ -50,6 +52,24 @@ class PluginTest(unittest.TestCase):
             self.assertEqual(platforms.load(name).get("delivery.frame", "width"), 1080)
         with self.assertRaises(KeyError):
             platforms.load("myspace")
+
+
+class ModelTest(unittest.TestCase):
+    def test_catalog_is_pinned_and_free_to_use(self):
+        for name, model in models.CATALOG.items():
+            self.assertRegex(model.sha256, "^[0-9a-f]{64}$", name)
+            self.assertTrue(model.url.startswith("https://"), name)
+            self.assertNotRegex(model.license, "(?i)\\bNC\\b|AGPL|GPL", name)
+
+    def test_nothing_is_downloaded_offline_and_a_wrong_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SHORTS_MODELS": tmp,
+                                                                                "SHORTS_OFFLINE": "1"}):
+            self.assertFalse(models.have("yunet"))
+            with self.assertRaises(models.ModelUnavailable):
+                models.fetch("yunet")
+            models.path_of("yunet").write_bytes(b"not the model")
+            with self.assertRaises(models.ModelUnavailable):
+                models.fetch("yunet")
 
 
 class TimelineTest(unittest.TestCase):
@@ -124,6 +144,8 @@ class CheckTest(unittest.TestCase):
             self.assertEqual(main(["check", str(self.good), "--platform", "tiktok"]), 0)
             self.assertEqual(main(["check", str(self.bad)]), 1)
             self.assertEqual(main(["list", "checks"]), 0)
+            self.assertEqual(main(["models"]), 0)
+            self.assertEqual(main(["site", "-o", str(Path(self.tmp.name) / "site")]), 0)
             self.assertEqual(main(["check", "nope.mp4"]), 2)
         self.assertIn("audio.loudness", out.getvalue())
 

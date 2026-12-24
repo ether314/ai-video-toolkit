@@ -1,0 +1,4 @@
+# Optional extras for shorts.py, on top of requirements.txt and requirements-edit.txt. Each feature that needs one
+# says "skipped" without it. Choices and licenses: docs/research/models.md.
+faster-whisper>=1.1     # speech to text with word timings (MIT); downloads a 75 MB model on first use
+ptts>=0.1               # Phonon 31M text to speech (runtime MIT/Apache-2.0, weights Apache-2.0); use the 31M model only
