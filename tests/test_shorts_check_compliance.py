@@ -229,6 +229,23 @@ class ExpertAdviceTest(Case):
         meta = {"ai_persona": True, "say": ["Money tip.", "You should invest today."]}
         self.assertEqual(self.status("expert_advice", meta), "fail")
 
+    def test_a_later_caption_may_open_a_sentence(self):
+        for texts in (("Crypto is exploding", "Buy bitcoin now"), ("Worried about cancer", "Take these every morning"),
+                      ("you", "should", "buy", "bitcoin")):
+            meta = {"ai_persona": True, "timeline": plan("a.mp4", texts=texts)}
+            self.assertEqual(self.status("expert_advice", meta), "fail", texts)
+
+    def test_another_language_in_latin_letters_is_skipped(self):
+        for text in ("Deber\u00edas invertir todos tus ahorros en bitcoin.",
+                     "Du solltest dein ganzes Erspartes in Bitcoin investieren.",
+                     "\u00daltima hora: los cient\u00edficos confirman que la luna desapareci\u00f3."):
+            meta = {"ai_persona": True, "caption": text}
+            self.assertEqual(self.status("expert_advice", meta), "skip", text)
+            self.assertEqual(self.status("deceptive_wording", meta), "skip", text)
+        meta = {"ai_persona": True, "caption": "Five tiny kitchens, and the one that we would pick for you."}
+        self.assertEqual(self.status("expert_advice", meta), "pass")
+        self.assertEqual(self.status("deceptive_wording", meta), "pass")
+
     def test_what_cannot_be_read_is_skipped(self):
         self.assertEqual(self.status("expert_advice", {"ai_persona": True}), "skip")
         self.assertEqual(self.status("expert_advice", {"ai_persona": True, "caption": "今すぐ投資"}), "skip")

@@ -17,7 +17,8 @@ A check with nothing to read says `skipped`, never `pass`. A value of the wrong 
 What these do not do. `rights` checks that a source and a license are on record, not that the license allows the use.
 The wording checks are guesses (word patterns, English only) over written text: speech is not transcribed, and they
 can miss a claim or flag a harmless one. That is why they only warn unless the video says it is AI-made (or, for
-advice, spoken by an AI persona). Post limits come from data/platforms.json (group "post"); sources and confidence
+advice, spoken by an AI persona). Text that does not look English is `skipped` when nothing is found, but that is
+judged by counting common English words: a few words in another Latin-script language can still pass. Post limits come from data/platforms.json (group "post"); sources and confidence
 are in docs/research/platforms.md sections 1 and 3.
 """
 from __future__ import annotations
@@ -28,6 +29,10 @@ import re
 from shorts.checks import check, failed, passed, skipped, warned
 
 _NO_LICENSE = {"", "unknown", "none", "n/a", "?"}
+_SEAM = "\v"              # marks where one caption ends and the next begins: white space, but not a line break
+# common English words, without those that are also everyday words elsewhere ("in", "a", "on", "was")
+_ENGLISH = frozenset("""the you your is are and to of this that these it its it's for with my our they their what which
+how why when not don't have has be from here there about i'm you're""".split())
 
 
 # ------------------------------------------------------------------ reading meta
@@ -230,14 +235,15 @@ def _plain(text: str) -> str:
     return text.replace("\u2019", "'")
 
 
-def _written(meta: dict) -> list[str]:
-    """Every piece of text that will be read or heard. Captions on screen are read on as one passage."""
+def _written(meta: dict, seam: str = " ") -> list[str]:
+    """Every piece of text that will be read or heard. Captions on screen are read on as one passage, joined by
+    `seam`."""
     fields = [_text(meta, key) for key in ("title", "caption", "script", "say", "narration")]
     fields.append(" ".join(_declared_tags(meta)))
     captions = []
     for item in _on_screen(meta):
         (captions if item.get("role", "caption") == "caption" else fields).append(_text(item, "text"))
-    fields.append(" ".join(captions))
+    fields.append(seam.join(captions))
     return [_plain(field) for field in fields if field.strip()]
 
 
@@ -248,7 +254,10 @@ def _readable(meta: dict) -> str:
     letters = [c for c in re.sub(r"[#@]\w+", " ", prose) if c.isalpha()]
     if not letters:
         return "no written text to read"
-    if 2 * sum(c.isascii() for c in letters) <= len(letters):
+    words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)*", re.sub(r"[#@]\w+", " ", prose).lower())
+    # Spanish or German is ASCII too; a few words are too few to tell
+    foreign = len(words) > 5 and 7 * sum(word in _ENGLISH for word in words) < len(words)
+    if foreign or 2 * sum(c.isascii() for c in letters) <= len(letters):
         return "only English wording can be checked"
     return ""
 
@@ -285,16 +294,18 @@ _TOPICS = {
 
 
 def _advice(fields: list) -> tuple[list, list]:
-    """(topics, excerpts): advice wording and its topic in one sentence or two neighboring ones."""
+    """(topics, excerpts): advice wording and its topic in one sentence or two neighboring ones. A new caption may
+    open a sentence (the one before often has no full stop), or carry on the phrase before it."""
     topics, excerpts = set(), []
     for field in fields:
         sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n+", field) if s.strip()]
         for i in range(len(sentences)):
             window = " ".join(sentences[i:i + 2])
-            found = [topic for topic, pattern in _TOPICS.items() if pattern.search(window)]
-            if found and _ADVICE.search(window):
+            read, opened = window.replace(_SEAM, " "), window.replace(_SEAM, "\n")
+            found = [topic for topic, pattern in _TOPICS.items() if pattern.search(read)]
+            if found and (_ADVICE.search(read) or _ADVICE.search(opened)):
                 topics.update(found)
-                excerpts.append(window[:100])
+                excerpts.append(read[:100])
                 break
     return sorted(topics), excerpts[:3]
 
@@ -305,7 +316,7 @@ def expert_advice(media):
     made, persona = _ai_made(media), _flag(media.meta, "ai_persona")
     if persona is False or (persona is None and made is False):
         return passed("no AI persona")
-    topics, excerpts = _advice(_written(media.meta))
+    topics, excerpts = _advice(_written(media.meta, seam=_SEAM))
     if not topics:
         why_not = _readable(media.meta)
         if why_not:
