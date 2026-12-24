@@ -78,6 +78,17 @@ drop where the style wants it. It is a whole number of bars long, so it loops cl
 | `y2016` | The 2016 throwback: warm faded color, glow and grain |
 | `clean` | Plain beat cuts for products and vlogs |
 
+### No song? Compose one
+
+```
+python edit.py make --music phonk --footage library/night-drive --title "NIGHT DRIVE"
+python edit.py song synthwave --seed 7      # just the track, into music/
+```
+
+`phonk`, `trap`, `synthwave` and `cinematic` tracks are synthesized from scratch on your computer: no samples and no
+one else's recording in your video. The same `--seed` gives the same track, and another gives a new key, riff and
+drum pattern. The beats and drop are saved beside each track, so the cuts land exactly.
+
 ### Making many of them quickly
 
 ```

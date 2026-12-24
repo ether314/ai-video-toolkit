@@ -320,6 +320,46 @@ class UnusualInputTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE, "edit kit packages are not installed")
+class ComposedSongTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        for name in ("MUSIC", "EDITS"):
+            self.addCleanup(setattr, edit, name, getattr(edit, name))
+            setattr(edit, name, self.dir / name.lower())
+
+    def run_edit(self, *args):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            code = edit.main(list(args))
+        return code, said.getvalue()
+
+    def test_its_beats_are_known_exactly_and_follow_speed_effects(self):
+        song = edit.write_song("phonk", seed=5, seconds=16)
+        grid = edit.known_beats(song, [])
+        self.assertEqual(grid.bpm, 140.0)
+        fast = edit.known_beats(song, ["sped-up"])
+        self.assertAlmostEqual(fast.bpm, 175.0)
+        self.assertAlmostEqual(fast.times[fast.drop], grid.times[grid.drop] / 1.25)
+        make_song(song)                                        # another recording under the same name
+        self.assertIsNone(edit.known_beats(song, []))
+
+    def test_make_composes_a_song_when_given_a_kind(self):
+        make_clip(self.dir / "clip.mp4", "testsrc2", "360x640")
+        code, said = self.run_edit("make", "--music", "phonk", "--footage", str(self.dir / "clip.mp4"), "--seconds", "4",
+                                   "--seed", "2", "--draft", "--name", "c")
+        self.assertEqual(code, 0, said)
+        music = json.loads((self.dir / "edits" / "c" / "plan.json").read_text(encoding="utf-8"))["music"]
+        self.assertEqual((Path(music["path"]).name, music["bpm"]), ("phonk-2.wav", 140.0))
+        self.assertEqual((music["muffle"], music["sfx"]), (False, False))
+        self.assertIn("audio", probe(self.dir / "edits" / "c" / "draft.mp4"))
+        code, said = self.run_edit("make", "--music", "polka", "--footage", str(self.dir / "clip.mp4"))
+        self.assertEqual(code, 1)
+        self.assertIn("phonk", said)                           # told what there is to choose from
+
+
+@unittest.skipUnless(HAVE, "edit kit packages are not installed")
 class RenderTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -9,6 +9,8 @@
   python edit.py fetch "red sports car night"       stock clips from Pexels or Pixabay into library/
   python edit.py background grid                    make your own footage in Blender (grid or tunnel)
   python edit.py beats song.mp3                     tempo and where the drop is
+  python edit.py song phonk                         compose an original track into music/
+  python edit.py make --music phonk                 the same, and cut an edit to it
   python edit.py audio song.mp3 --fx slowed-reverb  just the sound, with effects
   python edit.py styles                             what each style does
 """
@@ -28,6 +30,7 @@ from vlogkit.http import ApiError
 
 LIBRARY = ROOT / "library"
 EDITS = ROOT / "edits"
+MUSIC = ROOT / "music"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,7 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--font", help="font file for flat and 3D titles")
 
     make = sub.add_parser("make", help="cut a new edit")
-    make.add_argument("--music", required=True, type=Path, help="the song (any audio or video file)")
+    make.add_argument("--music", required=True, type=Path,
+                      help="a song (any audio or video file), or phonk, trap, synthwave or cinematic to compose one")
     make.add_argument("--footage", nargs="+", type=Path, default=[LIBRARY], help="folders or files (default: library/)")
     make.add_argument("--style", choices=list(STYLES), default="phonk")
     make.add_argument("--seconds", type=float, default=15.0, help="rounded to whole bars so it loops")
@@ -89,6 +93,13 @@ def build_parser() -> argparse.ArgumentParser:
     beats = sub.add_parser("beats", help="analyze a song")
     beats.add_argument("song", type=Path)
 
+    song = sub.add_parser("song", help="compose an original track, so there is no one else's music in the video")
+    song.add_argument("kind", help="phonk, trap, synthwave or cinematic")
+    song.add_argument("--seconds", type=float, default=30.0)
+    song.add_argument("--bpm", type=float, help="tempo, if not the usual one for the kind")
+    song.add_argument("--seed", type=int, help="same seed, same track")
+    song.add_argument("-o", "--out", type=Path, help="default: music/<kind>-<seed>.wav")
+
     sound = sub.add_parser("audio", help="apply effects to a song")
     sound.add_argument("song", type=Path)
     sound.add_argument("--fx", required=True, help="comma separated")
@@ -131,6 +142,40 @@ def plain_title(text: str) -> str:
     return plain
 
 
+def beats_file(song: Path) -> Path:
+    return song.with_suffix(".beats.json")
+
+
+def write_song(kind: str, out: Path | None = None, *, seed: int, seconds: float = 30.0, bpm: float | None = None) -> Path:
+    """Compose a track, and note beside it exactly where its beats and drop are."""
+    from editkit import audio, synth
+
+    if kind not in synth.STYLES:
+        raise ValueError(f"unknown kind of song {kind!r}: choose from {', '.join(synth.STYLES)}")
+    y, grid = synth.compose(kind, bpm=bpm, seconds=seconds, seed=seed)
+    out = audio.save_wav(audio.master(y), out or MUSIC / f"{kind}-{seed}.wav")
+    beats_file(out).write_text(json.dumps(grid.to_dict()) + "\n", encoding="utf-8")
+    return out
+
+
+def known_beats(song: Path, fx: list[str]):
+    """The beats noted beside a composed song, moved to match the speed effects. None for any other song."""
+    from editkit import audio, beats
+
+    try:
+        grid = beats.Beats.from_dict(json.loads(beats_file(song).read_text(encoding="utf-8")))
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return None
+    plain = audio.load(song)
+    if abs(plain.shape[1] / audio.SR - grid.duration) > 0.05:      # the note is about some other recording
+        return None
+    speed = audio.speed_of(fx)
+    grid.bpm *= speed
+    grid.times = [t / speed for t in grid.times]
+    grid.duration = (audio.apply_fx(plain, fx) if fx else plain).shape[1] / audio.SR
+    return grid
+
+
 def moments(plan: dict, numbers: list[int] | None = None) -> list[tuple[str, float, float]]:
     """(file, from, to) of the footage each shot shows: all shots, or the numbered ones."""
     from editkit.plan import source_times
@@ -171,8 +216,15 @@ def cmd_make(args) -> None:
     args.color = assets.parse_color(args.color)     # said now, not after minutes of analysis
     args.title, args.drop_title = plain_title(args.title), plain_title(args.drop_title)
     fx = names(args.fx)
+    seed = random.randrange(10000) if args.seed is None else args.seed
+    kind = str(args.music)
+    if not args.music.exists() and not args.music.suffix:              # `--music phonk`: compose one
+        print(f"Composing a {kind} track ...")
+        args.music = write_song(kind, seed=seed, seconds=max(30.0, 2 * args.seconds))
+        print(f"  {args.music}")
     print(f"Listening to {args.music.name} ...")
-    track = beats.analyze(audio.apply_fx(audio.load(args.music), fx))
+    composed = known_beats(args.music, fx)
+    track = composed or beats.analyze(audio.apply_fx(audio.load(args.music), fx))
     if args.drop is not None:                       # given in the song's own time, before any speed effect
         at = args.drop / audio.speed_of(fx)
         if not 0 <= at < track.duration:
@@ -187,7 +239,6 @@ def cmd_make(args) -> None:
     sources = [*args.footage, Path(hook)] if hook else args.footage      # the opening clip may live elsewhere
     shots = footage.scan(sources)
     print(f"  {len(shots)} shots from {len({s.path for s in shots})} files")
-    seed = random.randrange(10000) if args.seed is None else args.seed
     name = args.name or f"{args.style}-{time.strftime('%m%d-%H%M%S')}"
     avoid, seen = by_file(rejected()), by_file(used_before()) if args.fresh else {}
     for take in range(max(args.variants, 1)):
@@ -196,6 +247,8 @@ def cmd_make(args) -> None:
                              title_look=args.title_look, color=args.color, behind=args.behind,
                              hook=hook, loop=args.loop, avoid=avoid, seen=seen)
         plan["music"].update(path=str(args.music.resolve()), fx=fx)
+        if composed:                                # it has its own filtered build and impact on the drop
+            plan["music"].update(muffle=False, sfx=False)
         plan["footage"] = [os.path.abspath(os.path.expanduser(p)) for p in sources]         # as scan() names them
         folder = EDITS / (name if args.variants <= 1 else f"{name}-{take + 1}")
         save(plan, folder)
@@ -259,6 +312,10 @@ def main(argv: list[str] | None = None) -> int:
             track = beats.analyze(audio.load(args.song))
             print(f"{track.bpm:.1f} BPM, {len(track.times)} beats, {track.duration:.1f}s long")
             print(f"Drop at {stamp(track.times[track.drop])}")
+        elif args.cmd == "song":
+            out = write_song(args.kind, args.out, seconds=args.seconds, bpm=args.bpm,
+                             seed=random.randrange(10000) if args.seed is None else args.seed)
+            print(f"{out}\nCut to it with:  python edit.py make --music {out} --footage YOUR_CLIPS")
         elif args.cmd == "audio":
             from editkit import audio
 
