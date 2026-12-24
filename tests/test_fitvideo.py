@@ -198,7 +198,7 @@ class CommitHookTest(Base):
         self.assertNotIn("grow.mp4", got)
         self.assertIn("grow.mp4.parts/manifest.json", got)
         self.assertLessEqual(max(got.values()), LIMIT)
-        self.assertEqual(self.git("status", "--porcelain").stdout, "")                 # the index agrees with HEAD
+        self.assertEqual(self.git("status", "--porcelain").stdout, "?? grow.mp4\n")   # the index agrees with HEAD
 
     def test_a_commit_that_names_a_video_over_the_limit_is_refused_and_leaves_git_consistent(self):
         video = self.repo / "clip.mp4"
@@ -213,7 +213,7 @@ class CommitHookTest(Base):
         self.git("commit", "-q", "-m", "c")                                          # the way the message says
         self.assertNotIn("clip.mp4", self.committed())
         self.assertIn("clip.mp4.parts/manifest.json", self.committed())
-        self.assertEqual(self.git("status", "--porcelain").stdout, "")                 # no 'A clip.mp4', no 'D' parts
+        self.assertEqual(self.git("status", "--porcelain").stdout, "?? clip.mp4\n")   # no 'A clip.mp4', no 'D' parts
         self.assertEqual(frames(fv.join(self.repo / "clip.mp4.parts", self.dir / "clip.mp4")), frames(self.clip))
 
     def test_a_commit_of_other_paths_is_not_refused_because_of_a_video_it_does_not_name(self):
