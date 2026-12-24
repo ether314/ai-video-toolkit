@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  note: {problem}")
             return 1 if problems and not signals else 0
         if args.cmd == "paste":
-            text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8", errors="replace")
+            text = sys.stdin.read() if args.file == "-" else sources.read_text(Path(args.file))
             signals = sources.parse_paste(text, region=args.region, window=args.window, source_url=args.url)
             if not signals:
                 print("No hashtags found. Copy rows that contain #names.")
@@ -71,8 +71,7 @@ def main(argv: list[str] | None = None) -> int:
             store.add(signals, "paste")
             print(f"{len(signals)} hashtag(s) added.")
         elif args.cmd == "import":
-            signals = sources.parse_file(args.file.read_text(encoding="utf-8", errors="replace"),
-                                         name=args.file.name, region=args.region)
+            signals = sources.parse_file(sources.read_text(args.file), name=args.file.name, region=args.region)
             store.add(signals, "file")
             print(f"{len(signals)} signal(s) added.")
         elif args.cmd == "momentum":

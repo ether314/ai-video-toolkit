@@ -23,16 +23,26 @@ from vlogkit.config import Settings
 from vlogkit.http import ApiError
 
 MARK = {"pass": "ok  ", "warn": "WARN", "fail": "FAIL", "skip": "  - "}
+SHAPE_MARK = dict(MARK, warn="check", fail="WRONG")       # a wrong shape or loudness is not a failure of the video
+EXIT_BROKEN, EXIT_FORMAT = 1, 3                           # argparse already uses 2
 
 
 def show(report: dict) -> None:
     print(f"\n{report['video']}: {checks.summary(report)}")
+    yours = {r["id"]: r for r in report.get("flagged", []) if r["by_you"]}
+    reviews = (cases.case_for(report["sha256"]) or {}).get("reviews", {})
     for category, label in checks.CATEGORIES.items():
         rows = [r for r in report["results"] if r["category"] == category]
-        if rows and not (category == "looks" and category in report.get("unchecked", [])):
+        rows += [dict(r, detail="") for r in yours.values() if r["id"] == "other" and r["category"] == category]
+        if category == "looks" and category in report.get("unchecked", []):
+            rows = [r for r in rows if r["id"] in reviews or r["id"] == "other"]
+        if rows:
             print(f"\n  {label}")
             for r in rows:
-                print(f"    {MARK[r['status']]} {r['id']:16} {r['detail']}")
+                status = reviews[r["id"]]["should_be"] if r["id"] in reviews else r["status"]
+                mark = (SHAPE_MARK if category == "format" else MARK)[status]
+                said = f"(you) {r['title'] if r['id'] == 'other' else r['detail']}" if r["id"] in reviews else r["detail"]
+                print(f"    {mark:5} {r['id']:16} {said}")
     for category in report.get("unchecked", []):
         hint = "  (--looks, paid)" if category == "looks" else ""
         print(f"\n  {checks.CATEGORIES[category]}: NOT CHECKED{hint}")
@@ -51,6 +61,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--plan", type=Path, help="fight plan to compare the cuts with")
     p.add_argument("--save", action="store_true", help="keep the result as a test case")
     p.add_argument("--report-only", action="store_true", help="exit 0 whatever the verdict; errors still exit 1")
+    p.epilog = "exit status: 1 broken (or an error), 3 not broken but wrong format, 0 otherwise"
     sub.add_parser("sweep", help="test new videos and keep them as cases")
     p = sub.add_parser("review", help="correct one check's answer")
     p.add_argument("video", type=Path)
@@ -89,8 +100,11 @@ def main(argv: list[str] | None = None) -> int:
             show(report)
             if args.save:
                 print(f"\nKept as case {cases.save_case(report)['id']}.")
-            failed = checks.FAIL in (report["verdict"], report["format_verdict"], report["hook_verdict"])
-            return 1 if failed and not args.report_only else 0
+            if args.report_only:
+                return 0
+            if report["verdict"] == checks.FAIL:
+                return EXIT_BROKEN
+            return EXIT_FORMAT if report["format_verdict"] == checks.FAIL else 0
         if args.cmd == "sweep":
             added = cases.sweep()
             print(f"{len(added)} new case(s).")

@@ -109,8 +109,7 @@ def _video_tests(folder: Path, names: list[str]) -> list[dict]:
         if report:
             row.update(verdict=report["verdict"], format_verdict=report["format_verdict"],
                        hook_verdict=report["hook_verdict"], unchecked=report.get("unchecked", []),
-                       problems=sum(r["status"] in ("warn", "fail") and r["category"] != "format"
-                                    for r in report["results"]))
+                       problems=sum(r["category"] != "format" for r in report["flagged"]))
         rows.append(row)
     return rows
 
@@ -182,7 +181,9 @@ def describe(run_id: str, jobs: list[dict] | None = None) -> dict:
         "warn" if any(t["verdict"] == "warn" for t in tested) else "pass"
     broken = sum(t["verdict"] == "fail" for t in tested)
     misshapen = sum(t["format_verdict"] == "fail" for t in tested)
-    said = f"{broken} broken" if broken else "possible flaws" if worst == "warn" else "no defects found"
+    looked = not any("looks" in t["unchecked"] for t in tested)
+    said = f"{broken} broken" if broken else "possible flaws" if worst == "warn" \
+        else "no flaws found" if looked else "passes free checks"
     said += f", {misshapen} wrong format" if misshapen else ""
     stage("tests", "Tests", "blocked" if not tested else "ready" if untested else "done",
           "no video yet" if not tested else f"{len(untested)} not tested" if untested else said,

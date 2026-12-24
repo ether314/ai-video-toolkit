@@ -97,10 +97,17 @@ def _vlog_spec(video: Path, meta: dict, spec: dict) -> None:
     plan, timings = _read(folder / "plan.json"), _read(folder / "timings.json")
     spec.update(profile="vlog", single_take=True, loop=True, duration=meta.get("duration"), aspect=meta.get("aspect"))
     if name == "probe.mp4":
-        spec.update(duration=4, loop=False)
+        spec.update(duration=4, loop=False, probe=True)
         if plan and plan.get("lines"):
             spec["script"] = pb.spoken_text(plan["lines"][0]["text"])
         return
+    # Footage carried over from an earlier run may have been trimmed there. That holds until it is rendered again.
+    carried = meta.get("footage") or {}
+    source = folder / "muse_raw.mp4"
+    if not (carried and source.is_file() and file_hash(source) == carried.get("sha256")):
+        carried = {}
+    if carried.get("seconds"):
+        spec["duration"] = carried["seconds"]
     if not plan:
         return
     spec["script"] = " ".join(pb.spoken_text(line["text"]) for line in plan["lines"])
@@ -110,6 +117,7 @@ def _vlog_spec(video: Path, meta: dict, spec: dict) -> None:
     for line, span in zip(plan["lines"], (timings or {}).get("spans", [])):
         if line["beat"] in ("command", "reveal", "punch"):
             windows.append([max(span["start"] - 0.5, 0.0), span["end"] + float(line.get("pause_after", 0)) + 0.8])
+    windows += [[join - 0.4, join + 0.4] for join in carried.get("joins", [])]
     spec["change_windows"] = windows
     spec["intended"] = pb.REVEALS.get(plan.get("reveal"), {}).get("summary", "")
 
@@ -197,17 +205,40 @@ def report_for(sha256: str) -> dict | None:
     report = _read(report_path(sha256))
     if report and "format_verdict" not in report:         # saved before format and broken were told apart
         ours = str(report.get("video", "")).startswith("runs/")
+        mute = any(r["id"] == "audio" and r["detail"] == "the audio track is silent" for r in report["results"])
         for row in report["results"]:
             if row["id"] in checks.FORMAT_CHECKS or (row["id"] == "audio" and not ours):
                 row["category"] = "format"
+            if mute and not ours and row["id"] in ("dead_air", "opening_sound"):
+                row.update(status=checks.SKIP, detail="the whole track is silent", spans=[])
     return _judge(report) if report else None
 
 
 def _judge(report: dict) -> dict:
-    """The answers for a video: what the checks said, overridden by what a person marked."""
+    """The answers for a video: what the checks said, overridden by what a person marked.
+
+    "results" stay as the checks gave them. The answers, "unchecked" and "flagged" (what is worth a look) count
+    the person's marks, including a flaw of their own that no check has a name for.
+    """
     reviews = (case_for(report["sha256"]) or {}).get("reviews", {})
-    rows = [dict(r, status=reviews[r["id"]]["should_be"]) if r["id"] in reviews else r for r in report["results"]]
+    rows = [dict(r, status=reviews[r["id"]]["should_be"], by_you=True) if r["id"] in reviews else r
+            for r in report["results"]]
+    unchecked = set(checks.unchecked(rows))
+    # A look is Claude's review, or your own answer to every question it would have asked. One mark is not a look.
+    asked = [r for r in report["results"] if r["category"] == "looks"]
+    if not any(r["status"] != checks.SKIP for r in asked) and not (asked and all(r["id"] in reviews for r in asked)):
+        unchecked.add("looks")
+    else:
+        unchecked.discard("looks")
+    other = reviews.get("other")
+    if other:
+        rows.append({"id": "other", "category": "looks", "title": other.get("note") or "Something you saw",
+                     "status": other["should_be"], "detail": "", "by_you": True})
     report.update(checks.judged(rows))
+    report["unchecked"] = [category for category in checks.CATEGORIES if category in unchecked]
+    report["flagged"] = [{"id": r["id"], "title": r["title"], "category": r["category"], "status": r["status"],
+                          "by_you": bool(r.get("by_you"))}
+                         for r in rows if r["status"] in (checks.WARN, checks.FAIL)]
     return report
 
 
@@ -220,18 +251,20 @@ def run_tests(video: Path, overrides: dict | None = None) -> dict:
     video = Path(video).resolve()
     sha = file_hash(video)
     spec = spec_for(video, overrides)
+    old = _read(report_path(sha)) or {}
+    # The same bytes copied out of a run are still that run's video: keep what was expected of it.
+    if not spec.get("from_run") and not overrides and (old.get("spec") or {}).get("from_run"):
+        spec = old["spec"]
     live = dict(spec, video_path=str(video))
     if live.get("captions_ass"):
         live["captions_ass"] = str(resolve(live["captions_ass"]))
     measures = measure.measure(video)
     results = checks.run_free(measures, live)
-    old = _read(report_path(sha)) or {}
     results += [r for r in old.get("results", []) if r["category"] == "looks"]
     have = {r["id"] for r in results}
     results += [r for r in looks.placeholders() if r["id"] not in have]
     report = {
         "video": relative(video), "sha256": sha, "info": measures["info"], "spec": spec, "results": results,
-        "unchecked": checks.unchecked(results),
         "looks_summary": old.get("looks_summary", ""),
         "measured_at": datetime.now().isoformat(timespec="seconds"),
     }
@@ -241,7 +274,6 @@ def run_tests(video: Path, overrides: dict | None = None) -> dict:
 
 def add_looks(report: dict, results: list[dict], summary: str) -> dict:
     report["results"] = [r for r in report["results"] if r["category"] != "looks"] + results
-    report["unchecked"] = checks.unchecked(report["results"])
     report["looks_summary"] = summary
     _write(report_path(report["sha256"]), _judge(report))
     if case_for(report["sha256"]):

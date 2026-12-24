@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import shutil
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -95,7 +96,7 @@ class App:
                 if not ref:
                     continue
                 report = cases.load_report(path)
-                flagged = [r for r in report["results"] if r["status"] in ("warn", "fail")] if report else []
+                flagged = report["flagged"] if report else []
                 videos.append({
                     "video": ref, "verdict": report and report["verdict"],
                     "format_verdict": report and report["format_verdict"],
@@ -180,7 +181,7 @@ class App:
         key = job["key"]
         if any(j["state"] == "running" for j in self.jobs.for_key(key)):
             raise Busy("something is already running for this video; wait for it to finish")
-        on_done, log_dir = None, cases.ROOT / "data" / "logs"
+        on_done, log_dir = None, Path(os.environ.get("STUDIO_LOGS_DIR") or cases.ROOT / "data" / "logs")
         if step in actions.RUN_STEPS:
             actions.keep_previous(job, key)
             folder = flow.run_path(key)
@@ -205,7 +206,7 @@ class App:
             with self.files_lock:
                 report = cases.run_tests(folder / name)
                 cases.save_case(report)
-            found = [r["title"] for r in report["results"] if r["status"] in ("warn", "fail")]
+            found = [r["title"] for r in report["flagged"]]
             self.jobs.note(job, f"  {checks.summary(report)}" + (f" ({'; '.join(found)})" if found else ""))
 
     def _find_new_run(self, job: dict) -> None:
@@ -294,7 +295,7 @@ class App:
         with self.files_lock:
             report = cases.run_tests(path)
             cases.save_case(report)
-        return {"verdict": report["verdict"]}
+        return {key: report[key] for key in ("verdict", "format_verdict", "hook_verdict", "unchecked")}
 
     def tests_review(self, body) -> dict:
         path = uploads.video_path(body.get("video", ""))
@@ -378,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
             self._refuse(400, str(err))
         except SystemExit as err:             # the toolkit reports setup problems this way
             self._refuse(400, str(err).strip())
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
         except Exception as err:              # noqa: BLE001 - the page must get an answer, not a hang
             self._refuse(500, f"{type(err).__name__}: {str(err)[:300]}")
@@ -516,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(block)
                     left -= len(block)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             self.close_connection = True      # the player moved on
 
 
@@ -525,6 +526,11 @@ class Server(ThreadingHTTPServer):
     # On Windows "reuse address" lets a second program listen on a port that is already taken: a --demo studio
     # could then share it with the real one, and clicks meant for the demo would spend money.
     allow_reuse_address = os.name != "nt"
+
+    def handle_error(self, request, client_address):
+        # A browser that stops loading a video drops the connection; Windows reports that as "aborted".
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 def serve(app: App, port: int = 8787) -> ThreadingHTTPServer:

@@ -60,6 +60,7 @@ class StudioTest(unittest.TestCase):
             VLOG_RUNS_DIR=str(self.work / "runs"), TRENDS_DATA_DIR=str(self.work / "trends"),
             VTEST_CASES_DIR=str(self.work / "cases"), VTEST_REPORTS_DIR=str(self.work / "reports"),
             VTEST_INBOX_DIR=str(self.work / "inbox"), STUDIO_UPLOADS_DIR=str(self.work / "uploads"),
+            STUDIO_LOGS_DIR=str(self.work / "logs"),
             ASSETS_DIR=str(self.work / "library"),
         )
         os.environ.pop("CARTESIA_VOICE_ID", None)

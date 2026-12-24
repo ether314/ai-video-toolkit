@@ -41,6 +41,14 @@ class ParsingTest(unittest.TestCase):
         with self.assertRaises(sources.SourceError):
             sources.parse_file("{broken", name="x.json")
 
+    def test_files_saved_by_windows_editors_are_read_whole(self):
+        rows = "#snow 1.2M views\n#caf\u00e9 900K views\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp1252"):
+                path = Path(tmp) / f"{encoding}.txt"
+                path.write_text(rows, encoding=encoding)
+                self.assertEqual(sources.read_text(path), rows, encoding)
+
     def test_a_signal_refuses_a_script_link(self):
         with self.assertRaises(ValueError):
             Signal(kind="headline", name="x", source="s", authorization="manual", observed_at="2026-12-23",

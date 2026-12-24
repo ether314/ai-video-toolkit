@@ -74,6 +74,17 @@ def parse_paste(text: str, *, region: str = "", window: str = "", source_url: st
 
 
 # --------------------------------------------------------------------------- manual: CSV or JSON
+def read_text(path: Path) -> str:
+    """A file the user made. Windows editors and PowerShell write UTF-16, UTF-8 with a mark, or cp1252."""
+    data = Path(path).read_bytes()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
 def parse_file(text: str, *, name: str = "import.csv", region: str = "", observed_at: str | None = None) -> list[Signal]:
     """CSV with a header row, or a JSON list of objects. Needs a `name` (or `hashtag`) column;
     `kind`, `rank`, `posts`, `views`, `region`, `window`, `source_url`, `observed_at` and `note`

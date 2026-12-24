@@ -294,16 +294,23 @@ def check_audio(m: dict, spec: dict) -> dict:
     if m["audio"] is None:
         status = FAIL if spec.get("expect_audio", True) else SKIP
         return result("audio", category, title, status, "there is no audio track")
-    lufs = m["audio"]["lufs"]
-    if lufs is None or lufs < T["lufs_silent"]:
+    if _mute(m):
         return result("audio", category, title, FAIL, "the audio track is silent")
     return result("audio", category, title, PASS, "audio is present")
+
+
+def _mute(m: dict) -> bool:
+    """There is a sound track, and nothing on it."""
+    lufs = m["audio"]["lufs"]
+    return lufs is None or lufs < T["lufs_silent"]
 
 
 def check_dead_air(m: dict, spec: dict) -> dict:
     title = "No dead air"
     if m["audio"] is None:
         return result("dead_air", "technical", title, SKIP, "no audio track")
+    if _mute(m) and not spec.get("from_run"):              # a silent clip from elsewhere: that is "Has sound"'s job
+        return result("dead_air", "technical", title, SKIP, "the whole track is silent")
     spans = [(a, b) for a, b in m["audio"]["silences"] if b - a >= T["dead_air_warn_s"]]
     if not spans:
         return result("dead_air", "technical", title, PASS, "no long silences")
@@ -464,6 +471,8 @@ def check_opening_sound(m: dict, spec: dict) -> dict:
     title = "Sound starts at once"
     if m["audio"] is None:
         return result("opening_sound", "hold", title, SKIP, "no audio track")
+    if _mute(m) and not spec.get("from_run"):
+        return result("opening_sound", "hold", title, SKIP, "the whole track is silent")
     silences = m["audio"]["silences"]
     first = silences[0][1] if silences and silences[0][0] <= 0.05 else 0.0
     status = FAIL if first > T["first_sound_fail_s"] else WARN if first > T["first_sound_warn_s"] else PASS
@@ -488,6 +497,8 @@ def check_loop(m: dict, spec: dict) -> dict:
 def check_length(m: dict, spec: dict) -> dict:
     title = "Length suits the format"
     got, typical = m["info"]["duration"], spec.get("typical_seconds")
+    if spec.get("probe"):
+        return result("length", "format", title, SKIP, "a probe is only a short test")
     if typical:
         status = PASS if 0.6 * typical <= got <= 1.6 * typical else WARN
         return result("length", "format", title, status, f"{got:.0f}s; this theme usually runs about {typical}s")

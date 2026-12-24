@@ -31,7 +31,7 @@ def start_demo(folder: Path):
         VTEST_CASES_DIR=str(folder / "testcases"), VTEST_REPORTS_DIR=str(folder / "reports"),
         VTEST_INBOX_DIR=str(folder / "inbox"), STUDIO_UPLOADS_DIR=str(folder / "uploads"),
         VLOG_ENV_FILE=str(folder / "no.env"), VLOG_POLL_INTERVAL="1", VLOG_X264_PRESET="ultrafast",
-        ASSETS_DIR=str(folder / "library"),
+        ASSETS_DIR=str(folder / "library"), STUDIO_LOGS_DIR=str(folder / "logs"),
     )
     os.environ.pop("CARTESIA_VOICE_ID", None)
     sys.path.insert(0, str(ROOT / "tests"))
@@ -72,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
 
     scratch = mock = None
     if args.demo:
-        scratch = tempfile.TemporaryDirectory(prefix="studio-demo-", ignore_cleanup_errors=True)
+        forgiving = {"ignore_cleanup_errors": True} if sys.version_info >= (3, 10) else {}    # Python 3.9 lacks it
+        scratch = tempfile.TemporaryDirectory(prefix="studio-demo-", **forgiving)
         print("Preparing the demo...", flush=True)
         mock = start_demo(Path(scratch.name))
     from webui.server import App, serve

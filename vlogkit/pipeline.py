@@ -62,9 +62,9 @@ class Run:
         self.dir = path
 
     @staticmethod
-    def create(slug: str) -> "Run":
+    def create(slug: str, root: Path | None = None) -> "Run":
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        path = RUNS_DIR / f"{stamp}-{re.sub(r'[^a-z0-9]+', '-', slug.lower()).strip('-')[:30] or 'vlog'}"
+        path = (root or RUNS_DIR) / f"{stamp}-{re.sub(r'[^a-z0-9]+', '-', slug.lower()).strip('-')[:30] or 'vlog'}"
         (path / "lines").mkdir(parents=True)
         return Run(path)
 

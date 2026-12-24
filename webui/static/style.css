@@ -13,7 +13,10 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-wrap: anywhere; }
+/* Long file names and paths may break anywhere so a page never scrolls sideways; short labels may not. */
+.chip, button, th, .brand, nav a { overflow-wrap: normal; }
+img { max-width: 100%; }
 a { color: var(--accent); }
 h1 { font-size: 20px; margin: 0; }
 h2 { font-size: 16px; margin: 0 0 10px; }
@@ -55,7 +58,7 @@ label.check { flex-direction: row; align-items: center; gap: 7px; font-size: 13p
 .columns.report { grid-template-columns: 340px minmax(0, 1fr); }
 @media (max-width: 900px) { .columns, .columns.half, .columns.report { grid-template-columns: minmax(0, 1fr); } }
 
-.list { display: grid; gap: 6px; }
+.list { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
 .item { display: block; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); text-decoration: none; }
 .item.on { border-color: var(--accent); background: var(--accent-bg); }
 .item b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -626,7 +626,7 @@ async function reportView(ref) {
     });
     return h("div", { class: "check-row" },
       unseen ? chip("not checked", "hollow") : statusChip(r, r.status),
-      h("div", {}, h("b", {}, r.title), review ? chip(`you: ${review.should_be}`, review.should_be) : null, h("div", { class: "muted small" }, r.detail),
+      h("div", {}, h("b", {}, r.title), review ? statusChip(r, review.should_be, "you: ") : null, h("div", { class: "muted small" }, r.detail),
         h("div", { class: "row" }, r.times.map(([a, b]) =>
           h("button", { class: `chip ${r.status}`, onclick: () => seek(a) }, `▶ ${a.toFixed(1)}–${b.toFixed(1)}s`))),
         review?.note ? h("div", { class: "small" }, "Your note: " + review.note) : null),
@@ -635,15 +635,16 @@ async function reportView(ref) {
 
   const order = { fail: 0, warn: 1, pass: 2, skip: 3 };
   // A format check is never "fail": the video is not broken, it is the wrong shape or level.
-  const statusChip = (r, status) => r.category === "format" && (status === "fail" || status === "warn")
-    ? chip(status === "fail" ? "wrong" : "check", status === "fail" ? "shape" : "hollow")
-    : chip(status, status === "skip" ? "hollow" : status);
+  const statusChip = (r, status, prefix = "") => r.category === "format" && (status === "fail" || status === "warn")
+    ? chip(prefix + (status === "fail" ? "wrong" : "check"), status === "fail" ? "shape" : "hollow")
+    : chip(prefix + status, status === "skip" ? "hollow" : status);
   // What a person marked counts over what a check said.
   const seen = (r) => data.case?.reviews?.[r.id]?.should_be || r.status;
-  const problems = (report?.results || []).filter((r) => seen(r) === "fail" || seen(r) === "warn")
+  const own = (report?.flagged || []).filter((r) => r.id === "other").map((r) => ({ ...r, times: [] }));
+  const problems = [...(report?.results || []), ...own].filter((r) => seen(r) === "fail" || seen(r) === "warn")
     .sort((a, b) => order[seen(a)] - order[seen(b)]);
-  const toLook = [["Broken or flawed", ["technical", "speech", "looks"]], ["Wrong format", ["format"]],
-    ["May lose viewers", ["hold"]]]
+  const toLook = [["Broken or flawed", ["technical", "speech", "looks"]],
+    [report?.format_verdict === "fail" ? "Wrong format" : "Format", ["format"]], ["May lose viewers", ["hold"]]]
     .map(([title, keys]) => [title, problems.filter((r) => keys.includes(r.category))])
     .filter(([, rows]) => rows.length);
   const groups = report ? Object.entries(data.categories).map(([key, label]) => {
@@ -668,7 +669,8 @@ async function reportView(ref) {
       toLook.length ? h("div", { class: "card" }, toLook.map(([title, rows]) => [h("h3", {}, title), rows.map((r) =>
         h("div", { class: "row" }, statusChip(r, seen(r)),
           r.times.length ? h("button", { class: "chip", onclick: () => seek(r.times[0][0]) }, `▶ ${r.times[0][0].toFixed(1)}s`) : null,
-          h("span", {}, r.title)))])) : null,
+          h("span", {}, r.title),
+          data.case?.reviews?.[r.id] ? h("span", { class: "muted small" }, "your mark") : null))])) : null,
       h("div", { class: "muted small" }, ref),
       report ? h("div", { class: "muted small" }, `${report.info.width}×${report.info.height} · ${report.info.duration.toFixed(1)}s · ${report.info.fps} fps`) : null,
       log),
@@ -688,7 +690,7 @@ async function libraryView() {
   const results = h("div", { class: "stack" });
   const search = h("input", { type: "search", placeholder: "Search titles, prompts, scripts, themes, tags", size: 40, value: libraryFilter.q });
   const role = select(ROLES, libraryFilter.role);
-  const verdict = select([["", "any condition"], ["pass", "nothing flagged"], ["warn", "possible flaw"], ["fail", "broken"]],
+  const verdict = select([["", "any condition"], ["pass", "no flaws found"], ["warn", "possible flaw"], ["fail", "broken"]],
     libraryFilter.verdict, { "aria-label": "Condition" });
   const format = select([["", "any format"], ...Object.entries(SHAPE).map(([key, [text]]) => [key, text])],
     libraryFilter.format, { "aria-label": "Format" });
@@ -776,7 +778,8 @@ async function assetView(id) {
           }),
         }, "Save"))),
       a.problems.length || a.format_problems.length ? h("div", { class: "card" },
-        [["Broken, flawed or may lose viewers", a.problems], ["Wrong format", a.format_problems]]
+        [["Broken, flawed or may lose viewers", a.problems],
+          [a.format_verdict === "fail" ? "Wrong format" : "Format", a.format_problems]]
           .filter(([, list]) => list.length)
           .map(([title, list]) => [h("h3", {}, title), list.map((p) => h("div", {}, p))])) : null,
       block("Script", a.script),
@@ -790,11 +793,16 @@ function header() {
   const box = document.getElementById("status");
   box.replaceChildren(
     chip("OpenRouter key", STATUS.keys.openrouter ? "ok" : "hollow"),
-    chip("Cartesia key", STATUS.keys.cartesia ? "ok" : "hollow"),
-    ...Object.entries(STATUS.tools).filter(([, found]) => !found).map(([name]) => chip(`${name} missing`, "fail")));
+    chip("Cartesia key", STATUS.keys.cartesia ? "ok" : "hollow"));
+  // Missing tools go in the banner, which can wrap; in the header they pushed it to a third row on phones.
+  const missing = Object.entries(STATUS.tools).filter(([, found]) => !found).map(([name]) => name);
+  const notes = [
+    STATUS.problem || (STATUS.demo ? "DEMO: a stand-in replaces the video and voice services. Nothing is real or billed." : ""),
+    missing.length ? `Not found on this computer: ${missing.join(", ")}. Steps that need ${missing.length > 1 ? "them" : "it"} will fail.` : "",
+  ].filter(Boolean);
   const banner = document.getElementById("banner");
-  banner.hidden = !(STATUS.demo || STATUS.problem);
-  banner.textContent = STATUS.problem || "DEMO: a stand-in replaces the video and voice services. Nothing is real or billed.";
+  banner.hidden = !notes.length;
+  banner.textContent = notes.join(" ");
 }
 
 async function route() {

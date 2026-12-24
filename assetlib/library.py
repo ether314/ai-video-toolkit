@@ -162,9 +162,23 @@ def _recipe_for(folder: Path, made: Path, meta: dict, ingredients: dict) -> tupl
         sent = (folder / "video_prompt.txt").read_text(encoding="utf-8")
     script = "" if clip or not plan else " ".join(str(line.get("text", "")) for line in plan.get("lines", []))
     frame_checks = folder / "frame_checks.json"
-    recipe = {"meta": meta, "plan": plan, "timings": timings, "prompt": sent,
+    footage = _trim_of(folder, made, meta)
+    recipe = {**({"footage": footage} if footage else {}), "meta": meta, "plan": plan, "timings": timings, "prompt": sent,
               "checks": _read_json(frame_checks) if _still_true(frame_checks, made) else None, **used}
     return recipe, sent, script
+
+
+def _trim_of(folder: Path, made: Path, meta: dict) -> dict | None:
+    """{"seconds", "joins"} when this file was deliberately cut shorter, so that later runs expect that length."""
+    log = _read_json(folder / "manifest.json") or []
+    edit = next((e for e in reversed(log) if isinstance(e, dict) and e.get("step") == "retouch"
+                 and e.get("out") == made.name), None)
+    if edit and edit.get("cut") and edit.get("frames_out") and edit.get("fps"):
+        return {"seconds": round(edit["frames_out"] / edit["fps"], 2), "joins": [edit["cut"][0] / edit["fps"]]}
+    carried = meta.get("footage") or {}
+    if made.name == "muse_raw.mp4" and carried and cases.file_hash(made) == carried.get("sha256"):
+        return {key: carried[key] for key in ("seconds", "joins") if key in carried}
+    return None
 
 
 def record_run(folder: Path) -> list[str]:
@@ -247,7 +261,7 @@ def _public(row: sqlite3.Row) -> dict:
     for key in ("verdict", "format_verdict", "hook_verdict"):
         asset[key] = report[key] if report else None
     asset["unchecked"] = report.get("unchecked", []) if report else []
-    flagged = [r for r in report["results"] if r["status"] in ("warn", "fail")] if report else []
+    flagged = report["flagged"] if report else []
     asset["problems"] = [r["title"] for r in flagged if r["category"] != "format"]
     asset["format_problems"] = [r["title"] for r in flagged if r["category"] == "format"]
     return asset
@@ -338,6 +352,9 @@ def reuse(sha: str, *, footage: bool = False) -> Path:
     if footage and source is None:
         raise ValueError("there is no clean footage here: a probe is only a test, and a cut has captions burned in")
     meta = {**recipe["meta"], "reused_from": asset["sha256"]}
+    meta.pop("footage", None)
+    if source and source["recipe"].get("footage"):
+        meta["footage"] = {**source["recipe"]["footage"], "sha256": source["sha256"]}
     clip = meta.get("kind") == "clip"
 
     def kept(key: str) -> Path | None:
@@ -350,7 +367,7 @@ def reuse(sha: str, *, footage: bool = False) -> Path:
     base = f"again-{asset['title'] or 'asset'}"[:22]
     for attempt in range(100):
         try:
-            run = Run.create(base if not attempt else f"{base}-{attempt}")
+            run = Run.create(base if not attempt else f"{base}-{attempt}", runs_dir())
             break
         except FileExistsError:
             continue

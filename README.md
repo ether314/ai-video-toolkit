@@ -52,9 +52,14 @@ rejected for choppy cuts, which must keep failing.
 ## The studio
 
 ```
-python studio.py --demo     # try every step with no keys and no spend
-python studio.py            # your own runs, at http://127.0.0.1:8787
+python studio.py --demo
+python studio.py
 ```
+
+| Command | What it does |
+|---|---|
+| `python studio.py --demo` | try every step with no keys and no spend |
+| `python studio.py` | your own runs, at http://127.0.0.1:8787 |
 
 - **Flow:** each video as a row of stages (trend, script, voice, prompt, probe, render, retouch, finish, tests), with
   its files, an editor for the script, prompt and retouch zones, and the log of the step that is running. A stage made
@@ -78,12 +83,19 @@ page listens on your computer only.
 ## Trend themes
 
 ```
-python trendscout.py collect            # headlines and hashtags from public feeds
-python trendscout.py paste rows.txt     # rows you copied from TikTok's trend pages
-python trendscout.py themes             # what to make, best first
-python vlog.py clip --theme <id>        # a one-prompt clip from a theme, then `python vlog.py video`
+python trendscout.py collect
+python trendscout.py paste rows.txt
+python trendscout.py themes
+python vlog.py clip --theme <id>
 python vlog.py plan --theme <id> --face your_photo.png
 ```
+
+| Command | What it does |
+|---|---|
+| `python trendscout.py collect` | headlines and hashtags from public feeds |
+| `python trendscout.py paste rows.txt` | rows you copied from TikTok's trend pages |
+| `python trendscout.py themes` | what to make, best first |
+| `python vlog.py clip --theme <id>` | a one-prompt clip from a theme, then `python vlog.py video` |
 
 Nothing here scrapes tiktok.com: TikTok does not allow automated collection without approval, and its official
 trend data needs an approved business or research account. The numbers are the ones you paste or import. Feeds are
@@ -95,15 +107,26 @@ score halves every three weeks, and you add new ones with `trendscout.py add` or
 ## Test cases for videos
 
 ```
-python vtest.py check clip.mp4                        # free checks
-python vtest.py check clip.mp4 --looks                # plus Claude on 12 frames (paid, asks first)
-python vtest.py sweep                                 # test new videos in runs/ and inbox/, keep each as a case
-python vtest.py review clip.mp4 frozen pass "why"     # say what a check should have answered
-python vtest.py run                                   # re-run every case
-python vtest.py score                                 # how often the checks agreed with you
-python vtest.py prove                                 # each check against a planted defect
-python vtest.py samples                               # download 8 flawed AI videos that have test cases
+python vtest.py check clip.mp4
+python vtest.py check clip.mp4 --looks
+python vtest.py sweep
+python vtest.py review clip.mp4 frozen pass "why"
+python vtest.py run
+python vtest.py score
+python vtest.py prove
+python vtest.py samples
 ```
+
+| Command | What it does |
+|---|---|
+| `python vtest.py check clip.mp4` | free checks |
+| `python vtest.py check clip.mp4 --looks` | plus Claude on 12 frames (paid, asks first) |
+| `python vtest.py sweep` | test new videos in runs/ and inbox/, keep each as a case |
+| `python vtest.py review clip.mp4 frozen pass "why"` | say what a check should have answered |
+| `python vtest.py run` | re-run every case |
+| `python vtest.py score` | how often the checks agreed with you |
+| `python vtest.py prove` | each check against a planted defect |
+| `python vtest.py samples` | download 8 flawed AI videos that have test cases |
 
 | Kind | Checks |
 |---|---|
@@ -117,7 +140,8 @@ Each video gets separate answers. **Broken** comes from the technical, speech an
 marked yourself. A clip that nothing has looked at says **passes free checks**, because those cannot see an extra arm
 or garbled text. **Wrong format** means it is not broken but needs reshaping or a sound change before posting.
 **May lose viewers** is advice. A silent clip that this toolkit did not make counts as wrong format; one of its own
-renders with no sound counts as broken.
+renders with no sound counts as broken. `vtest.py check` exits with 1 for broken, 3 for wrong format only, and 0
+otherwise.
 
 A check that did not run says "not checked", never "pass". You can mark what you saw on any "looks fake" line
 without paying for a review; when Claude later looks, it is held to your answer.
@@ -138,14 +162,22 @@ database, together with its prompt, script, trend theme and test results. A late
 nothing is deleted. New ones are added by themselves; for videos you made before this, run `index` once.
 
 ```
-python assets.py index                      # keep what is already in runs/ and inbox/
-python assets.py add old_videos/            # keep videos from anywhere else
-python assets.py list snow                  # search titles, prompts, scripts, themes, tags, notes
-python assets.py reuse <id>                 # new run: same script, prompt, face and voice
-python assets.py reuse <id> --footage       # new run that starts from the video itself, nothing to render
+python assets.py index
+python assets.py add old_videos/
+python assets.py list snow
+python assets.py reuse <id>
+python assets.py reuse <id> --footage
 python assets.py tag <id> "hook best"
 python assets.py export <id> somewhere/
 ```
+
+| Command | What it does |
+|---|---|
+| `python assets.py index` | keep what is already in runs/ and inbox/ |
+| `python assets.py add old_videos/` | keep videos from anywhere else |
+| `python assets.py list snow` | search titles, prompts, scripts, themes, tags, notes |
+| `python assets.py reuse <id>` | new run: same script, prompt, face and voice |
+| `python assets.py reuse <id> --footage` | new run that starts from the video itself, nothing to render |
 
 The same is on the studio's Library tab. `library/` is ignored by git, like `runs/`, because it holds your face and
 voice: back it up yourself, or point `ASSETS_DIR` at a synced folder.
@@ -157,9 +189,14 @@ voice: back it up yourself, or point `ASSETS_DIR` at a synced folder.
 tab, the Retouch stage edits the same file.
 
 ```
-python vlog.py retouch                          # muse_raw.mp4 -> muse_edit.mp4
-python vlog.py finish --source muse_edit.mp4    # the phone cuts, from the repaired copy
+python vlog.py retouch
+python vlog.py finish --source muse_edit.mp4
 ```
+
+| Command | What it does |
+|---|---|
+| `python vlog.py retouch` | muse_raw.mp4 -> muse_edit.mp4 |
+| `python vlog.py finish --source muse_edit.mp4` | the phone cuts, from the repaired copy |
 
 Frame numbers count from 0 in the original; a render has 24 frames a second.
 
@@ -171,7 +208,7 @@ Frame numbers count from 0 in the original; a render has 24 frames a second.
 }
 ```
 
-- `cut` removes frames `from` up to, not including, `to`, from picture and sound, with a crossfade of `fade` seconds.
+- `cut` removes frames `from` up to, not including, `to`, from picture and sound. The picture is a hard cut; the sound crossfades over `fade` seconds.
 - `snow` adds falling flakes between `start` and `end` (seconds). Most fall behind the speaker, over the blue parts.
 - `zones` repairs a ragged or missing tooth. Each entry needs `ref` (a frame where the face is clear), `k0` and `k1`
   (first and last frame to repair), and six pixel rectangles `[left, top, right, bottom]` measured on frame `ref`:

@@ -117,8 +117,26 @@ class LibraryTest(unittest.TestCase):
         self.assertFalse((again / "muse_raw.mp4").exists())
         other = library.reuse(sha, footage=True)
         self.assertNotEqual(other, again)
+        self.assertEqual({again.parent, other.parent}, {self.work / "runs"})     # never your real runs folder
         self.assertEqual((other / "muse_raw.mp4").read_bytes(), self.good)
         self.assertEqual(sorted(u["how"] for u in library.get(sha)["uses"]), ["footage", "recipe"])
+
+    def test_footage_that_was_trimmed_is_expected_at_its_new_length(self):
+        self.vlog()
+        self.put("muse_edit.mp4", self.quiet)
+        self.put("manifest.json", json.dumps([{"step": "retouch", "source": "muse_raw.mp4", "out": "muse_edit.mp4",
+                                               "cut": [48, 72], "frames_out": 120, "fps": 24.0, "zones": 0}]))
+        library.record_run(self.run)
+        repaired = library.search(role="retouched")[0]
+        again = library.reuse(repaired["sha256"], footage=True)
+        spec = cases.spec_for(again / "muse_raw.mp4")
+        self.assertEqual(spec["duration"], 5.0)
+        self.assertIn([1.6, 2.4], spec["change_windows"])            # where the piece was taken out
+        (again / "final_native.mp4").write_bytes(self.quiet)
+        self.assertEqual(cases.spec_for(again / "final_native.mp4")["duration"], 5.0)
+
+        (again / "muse_raw.mp4").write_bytes(self.good)              # rendered again: the request counts again
+        self.assertEqual(cases.spec_for(again / "muse_raw.mp4")["duration"], 6)
 
     def test_index_keeps_your_own_videos_and_skips_the_downloaded_samples(self):
         self.vlog()

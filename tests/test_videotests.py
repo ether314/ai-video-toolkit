@@ -96,6 +96,14 @@ class PlantedDefectsTest(unittest.TestCase):
         self.assertEqual((ours["status"], ours["category"]), ("fail", "technical"))
         self.assertEqual((theirs["status"], theirs["category"]), ("fail", "format"))
 
+    def test_a_silent_sound_track_from_elsewhere_is_not_broken_either(self):
+        mute = {"audio": {"lufs": None, "silences": [(0.0, 6.0)]}}
+        for check in (checks.check_dead_air, checks.check_opening_sound):
+            self.assertEqual(check(mute, {})["status"], "skip")
+            self.assertEqual(check(mute, {"from_run": True})["status"], "fail")
+        probe = checks.check_length({"info": {"duration": 4.0}}, {"probe": True})
+        self.assertEqual(probe["status"], "skip")
+
     def test_a_playlist_named_like_a_video_is_refused(self):
         trap = Path(self.tmp.name) / "trap.mp4"
         trap.write_text("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:1/x.ts\n#EXT-X-ENDLIST\n")
@@ -140,7 +148,7 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(checks.summary(report).split(",")[0], "passes free checks")
         case = cases.review(report, "looks_body", "fail", "four arms")
         self.assertEqual(cases.report_for(report["sha256"])["verdict"], "fail")       # what you saw counts
-        self.assertIn("looks", report["unchecked"])
+        self.assertIn("looks", report["unchecked"])                  # one mark is not a look
         self.assertEqual(cases.rerun_case(case)["state"], "ok")    # nothing has looked, so nothing disagrees
         self.assertEqual(cases.score(), [])
 
@@ -160,6 +168,35 @@ class CasesTest(unittest.TestCase):
         cases.report_path(old["sha256"]).write_text(json.dumps(old), encoding="utf-8")
         read = cases.report_for(old["sha256"])
         self.assertEqual((read["verdict"], read["format_verdict"]), ("pass", "fail"))
+
+    def test_your_marks_count_everywhere_including_a_flaw_of_your_own(self):
+        report = cases.run_tests(self.clip, synth.spec("quiet"))
+        sha = report["sha256"]
+        for row in [r for r in report["results"] if r["category"] == "looks"]:
+            cases.review(report, row["id"], "pass")
+        cases.review(report, "loudness", "pass")
+        seen = cases.report_for(sha)
+        self.assertNotIn("looks", seen["unchecked"])                 # you answered everything Claude would be asked
+        self.assertEqual((seen["verdict"], seen["format_verdict"], seen["flagged"]), ("pass", "pass", []))
+        self.assertEqual({r["id"]: r["status"] for r in seen["results"]}["loudness"], "warn")   # the check's own answer
+
+        cases.review(report, "other", "fail", "an extra arm at 2s")
+        seen = cases.report_for(sha)
+        self.assertEqual(seen["verdict"], "fail")
+        self.assertEqual([(f["id"], f["title"], f["by_you"]) for f in seen["flagged"]],
+                         [("other", "an extra arm at 2s", True)])
+
+    def test_a_copy_of_a_render_keeps_what_was_expected_of_it(self):
+        folder = self.runs / "r2"
+        folder.mkdir()
+        (folder / "run.json").write_text(json.dumps({"kind": "clip", "duration": 30}))
+        shutil.copy(self.clip, folder / "clip.mp4")
+        ours = cases.run_tests(folder / "clip.mp4")
+        self.assertIn("duration", [f["id"] for f in ours["flagged"]])
+        copy = Path(self.tmp.name) / "copy.mp4"
+        shutil.copy(self.clip, copy)
+        again = cases.run_tests(copy)
+        self.assertEqual((again["spec"]["from_run"], again["spec"]["duration"]), (True, 30))
 
     def test_bad_ids_and_answers_are_refused(self):
         report = cases.run_tests(self.clip, synth.spec("quiet"))
