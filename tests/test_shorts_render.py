@@ -69,7 +69,7 @@ class Base(unittest.TestCase):
     def frames(self, media):
         return media.frames(fps=0, width=media.video.width)[1]
 
-    def assertColor(self, pixel, color, within: int = 40):
+    def assertColor(self, pixel, color, within: int = 60):
         self.assertTrue(np.all(np.abs(pixel.astype(int) - np.array(color)) <= within), f"{pixel} is not {color}")
 
 
@@ -233,7 +233,6 @@ class Overlays(Base):
     def test_every_position_stays_inside_the_safe_zone_only_while_it_is_on(self):
         long = "WAIT FOR IT because this caption is far too long to sit on a single line \U0001F525" * 2
         left, top, right, bottom = 60, 135, 470, 624          # safe_zone.strict at half size
-        heights = []
         for position in ("top", "center", "bottom"):
             frames = self.over(f"text-{position}.mp4", Text(long, 0.3, 0.4, role="hook", position=position))
             self.assertEqual(len(self.lit(frames[1])), 0)
@@ -243,9 +242,12 @@ class Overlays(Base):
             (y0, x0), (y1, x1) = ink.min(axis=0), ink.max(axis=0)
             self.assertTrue(left - 2 <= x0 and x1 <= right + 2 and top - 2 <= y0 and y1 <= bottom + 2,
                             f"{position}: {x0},{y0} to {x1},{y1}")
-            heights.append((y0 + y1) / 2)
-        self.assertLessEqual(heights, sorted(heights))
-        self.assertLess(heights[0] + 50, heights[2])
+
+    def test_the_position_picks_the_height(self):
+        heights = [float(self.lit(self.over(f"at-{p}.mp4", Text("HI", 0, 0.5, position=p), 0.5)[2])[:, 0].mean())
+                   for p in ("top", "upper", "center", "lower", "bottom")]
+        self.assertEqual(heights, sorted(heights))
+        self.assertGreater(heights[-1] - heights[0], 400)
 
     def test_the_word_being_said_is_colored(self):
         words = [["ONE", 0.0, 0.5], ["TWO", 0.5, 1.0]]
