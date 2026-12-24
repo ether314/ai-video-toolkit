@@ -252,7 +252,8 @@ class LibraryTest(unittest.TestCase):
 
         with mock.patch("os.scandir", refuse):
             outcomes = self.library.ingest([self.inbox])
-        self.assertEqual([(o.status, Path(o.path).name) for o in outcomes], [("rejected", "locked"), ("added", "a.png")])
+        self.assertEqual([(o.status, Path(o.path).name) for o in outcomes],
+                         [("rejected", "locked"), ("added", "a.png")])
         self.assertIn("Permission denied", outcomes[0].reason)
 
     def test_query_by_kind_and_tag_gives_paths_that_exist(self):
