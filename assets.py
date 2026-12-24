@@ -15,11 +15,13 @@ New videos are added by themselves as `vlog.py` and the studio make them. `add` 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from assetlib import library
 from videotests import measure
+from vlogkit import config
 
 
 def parser() -> argparse.ArgumentParser:
@@ -43,7 +45,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("tags")
     p = sub.add_parser("export", help="copy an asset out")
     p.add_argument("id")
-    p.add_argument("dest", type=Path)
+    p.add_argument("dest", help="a file name, or a folder (end it with / to make a new one)")
     return ap
 
 
@@ -55,17 +57,33 @@ def line(asset: dict) -> str:
             f" {condition:6} {shape:12} {asset['title'] or asset['name']}")
 
 
+def next_step(folder: Path, footage: bool) -> str:
+    """What to run now, which depends on the kind of video and on what the new run could be given."""
+    clip = json.loads((folder / "run.json").read_text(encoding="utf-8")).get("kind") == "clip"
+    voiced = (folder / "voice.mp3").is_file()
+    if footage and clip:
+        return f'A clip needs no finishing. To check it: `python vtest.py check "{folder / "clip.mp4"}"`.'
+    if footage:
+        return "Next: " + ("" if voiced else "`python vlog.py voice`, then ") + "`python vlog.py finish`."
+    if clip or voiced and (folder / "video_prompt.txt").is_file():
+        return "Next: `python vlog.py video` (paid)."
+    return ("Next: " + ("" if voiced else "`python vlog.py voice`, then ")
+            + "`python vlog.py direct`, then `python vlog.py video` (paid).")
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = parser().parse_args(argv)
     try:
+        config.load_env()                   # so that ASSETS_DIR in .env means here what it means to vlog.py
         if args.cmd == "index":
             print(f"{library.index()} new file(s). {library.count()} kept in {library.root()}.")
         elif args.cmd == "add":
             added = 0
             for path in args.paths:
-                files = sorted(p for p in path.rglob("*") if p.suffix.lower() in library.VIDEO) if path.is_dir() else [path]
+                files = sorted(p for p in path.rglob("*") if p.suffix.lower() in library.VIDEO
+                               and not p.name.startswith(".")) if path.is_dir() else [path]
                 for video in files:
                     try:
                         library.add(video, "imported", title=video.stem)
@@ -96,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "reuse":
             folder = library.reuse(args.id, footage=args.footage)
             print(f"New run: {folder}")
-            print("Next: `python vlog.py finish`." if args.footage else "Next: `python vlog.py video` (paid).")
+            print(next_step(folder, args.footage))
         elif args.cmd == "tag":
             print("Tags: " + library.update(args.id, tags=args.tags)["tags"])
         elif args.cmd == "export":

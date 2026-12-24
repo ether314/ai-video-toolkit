@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import shutil
 import time
 from pathlib import Path
 
@@ -117,10 +118,38 @@ def _clip_new(options: dict) -> list[str]:
     return args
 
 
+def out_of_date(step: str, run_id: str, source: str = "") -> str:
+    """What a paid step would be made from that is no longer current, said for the price dialog. "" if nothing."""
+    run = flow.describe(run_id)
+    old = {s["id"] for s in run["stages"] if s["state"] == "stale"}
+    if run["kind"] == "clip":                   # one prompt and one render: nothing can lag behind
+        return ""
+    if "voice" in old and step in ("direct", "probe", "video", "finish"):
+        would = {"direct": "the timecodes would be the OLD ones", "probe": "this test uses the OLD voice",
+                 "video": "this buys the OLD voice", "finish": "the cuts would have the OLD voice"}[step]
+        redo = "Record the voice again, then rebuild the prompt," if step == "video" else "Record the voice again"
+        return f"The voice was recorded before the script changed: {would}. {redo} before paying."
+    if step == "video":
+        if "direct" in old:
+            return ("The prompt was written before the script or the voice changed: this buys the OLD prompt. "
+                    "Rebuild the prompt before paying.")
+        missing = flow.lines_not_in_prompt(flow.run_path(run_id))
+        if missing:
+            return (f"The prompt does not have line {', '.join(map(str, missing[:4]))} of the script as it is now, "
+                    "so the video may not say it. Check the prompt before paying.")
+    if "video" in old and step in ("finish", "critique"):
+        return (f"The render was made before the voice or the prompt changed: this "
+                f"{'reviews' if step == 'critique' else 'finishes'} the OLD picture.")
+    if step == "finish" and source == "muse_edit.mp4" and "retouch" in old:
+        return "The repaired copy is older than the render: this finishes the OLD picture. Apply the retouch again first."
+    return ""
+
+
 def build(step: str, run_id: str | None, video: str | None, options: dict) -> dict:
-    """{"script", "args", "paid", "usd", "price", "needs": [keys], "key", "ok_codes"} for one request."""
+    """{"script", "args", "paid", "usd", "price", "warning", "needs": [keys], "key", "ok_codes"} for one request."""
     st = Settings.from_env()
-    job = {"script": "vlog.py", "paid": False, "usd": None, "price": "free", "needs": [], "ok_codes": (0,)}
+    job = {"script": "vlog.py", "paid": False, "usd": None, "price": "free", "warning": "", "needs": [],
+           "ok_codes": (0,)}
 
     def paid(price: str, *needs: str, usd: float | None = None) -> None:
         job.update(paid=True, price=price, usd=usd, needs=list(needs))
@@ -162,7 +191,7 @@ def build(step: str, run_id: str | None, video: str | None, options: dict) -> di
         else:
             args.append("--no-claude")
     elif step in ("probe", "video"):
-        args += _audio_url(options) + ["--yes"]
+        args += _audio_url(options)
         fallback = ""
         if step == "video" and _flag(options, "allow_native_voice", False):
             args.append("--allow-native-voice")
@@ -175,6 +204,9 @@ def build(step: str, run_id: str | None, video: str | None, options: dict) -> di
             usd = round(seconds * price_per_second(st), 2)
             sends = ", sending the face photo" if meta.get("kind") == "clip" and (folder / "face.jpg").is_file() else ""
             paid(f"{seconds}s of Muse Video 2: about ${usd:.2f}{sends}{fallback}", "openrouter", usd=usd)
+            # Only for a price the person has seen. A collect goes without: if the job file is gone by the
+            # time the command looks, it then refuses to buy a new render.
+            args.append("--yes")
     elif step == "critique":
         paid(f"Claude reviews keyframes: {CENTS}", "openrouter")
     elif step == "finish":
@@ -189,6 +221,8 @@ def build(step: str, run_id: str | None, video: str | None, options: dict) -> di
         else:
             args.append("--no-stt")
     job["args"] = args
+    if job["paid"]:
+        job["warning"] = out_of_date(step, folder.name, str(options.get("source") or ""))
     return job
 
 
@@ -209,7 +243,7 @@ class Quotes:
     @staticmethod
     def _what(job: dict) -> tuple:
         return (job["script"], tuple(a for a in job["args"] if not a.startswith("--plan-file=")),
-                job["key"], job["price"])
+                job["key"], job["price"], job["warning"])
 
     def make(self, job: dict) -> str:
         now = time.time()
@@ -236,4 +270,4 @@ def keep_previous(job: dict, run_id: str) -> None:
     if old.is_file():
         target = folder / "previous" / f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
         target.parent.mkdir(exist_ok=True)
-        target.write_bytes(old.read_bytes())
+        shutil.copy2(old, target)                    # with its time, which says what it was made from

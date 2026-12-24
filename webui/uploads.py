@@ -19,6 +19,7 @@ MAX_VIDEO = 300_000_000
 SERVED = {
     ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
     ".mkv": "video/x-matroska", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
     ".png": "image/png", ".webp": "image/webp", ".json": "text/plain; charset=utf-8",
     ".txt": "text/plain; charset=utf-8", ".ass": "text/plain; charset=utf-8", ".log": "text/plain; charset=utf-8",
 }

@@ -51,7 +51,7 @@ class Jobs:
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", env={**os.environ, "PYTHONUNBUFFERED": "1"},
             )
-        except OSError as err:
+        except (OSError, ValueError) as err:      # ValueError: a NUL byte or half a surrogate in an argument
             job.update(state="failed", ended=time.time(), lines=[f"could not start: {err}"])
             return self.view(job["id"])
         threading.Thread(target=self._follow, args=(job, process, log, ok_codes, on_done), daemon=True).start()
@@ -69,6 +69,7 @@ class Jobs:
                 handle.flush()
                 self.note(job, line.rstrip("\n"))
             code = process.wait()
+            job["written"] = True      # the command has ended: its files are whole, whatever the follow-up does
             state = "done" if code in ok_codes else "failed"
             if on_done and state == "done":
                 try:

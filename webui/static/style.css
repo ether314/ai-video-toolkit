@@ -23,6 +23,7 @@ h2 { font-size: 16px; margin: 0 0 10px; }
 h3 { font-size: 14px; margin: 0 0 8px; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
+.warning { color: var(--warn); font-weight: 600; }
 
 header { display: flex; align-items: center; gap: 24px; padding: 10px 20px; background: var(--card); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .brand { font-weight: 700; color: var(--ink); text-decoration: none; }
@@ -75,6 +76,8 @@ label.check { flex-direction: row; align-items: center; gap: 7px; font-size: 13p
 .stage.stale { border-top-color: var(--warn); } .stage.stale .state { color: var(--warn); }
 .stage.failed { border-top-color: var(--bad); } .stage.failed .state { color: var(--bad); }
 .stage.blocked { opacity: .65; }
+.stage.done.warn { border-top-color: var(--warn); } .stage.done.warn .state { color: var(--warn); }
+.stage.done.fail { border-top-color: var(--bad); } .stage.done.fail .state { color: var(--bad); }
 .stage.optional { border-style: dashed; }
 .stage.running { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { background: var(--accent-bg); } }
@@ -116,6 +119,8 @@ dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--c
 dialog::backdrop { background: rgba(0, 0, 0, .55); }
 #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 10px; max-width: min(620px, 92vw); }
 #toast.bad { background: var(--bad); color: #fff; }
+/* The dark theme's accents are light: white on them cannot be read. */
+@media (prefers-color-scheme: dark) { button.primary, button.paid, #toast.bad { color: var(--bg); } }
 
 .assets { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); align-items: start; }
 .asset { display: grid; gap: 6px; padding: 9px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); color: var(--ink); text-decoration: none; min-width: 0; }

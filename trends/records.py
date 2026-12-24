@@ -9,6 +9,7 @@ import hashlib
 import re
 from dataclasses import asdict, dataclass, fields
 from datetime import date
+from urllib.parse import urlsplit
 
 KINDS = ("hashtag", "sound", "format", "headline")
 # How the data was obtained, shown next to it so it is never mistaken for an official ranking.
@@ -52,11 +53,22 @@ class Signal:
     @staticmethod
     def from_dict(data: dict) -> "Signal":
         known = {f.name for f in fields(Signal)}
-        return Signal(**{k: v for k, v in data.items() if k in known})
+        kept = {k: v for k, v in data.items() if k in known}
+        if not web_url(kept.get("source_url")):
+            kept["source_url"] = ""      # a stored link that cannot be opened must not lose the whole snapshot
+        return Signal(**kept)
 
 
 def web_url(url: str) -> bool:
-    return bool(re.match(r"^https?://[^\s<>\"']+$", url or ""))
+    """An http or https address with a host, and a port that is a number if it names one."""
+    if not isinstance(url, str) or not re.match(r"^https?://[^\s<>\"']+$", url):
+        return False
+    try:
+        parts = urlsplit(url)
+        parts.port                       # raises for a port that is not a number
+    except ValueError:
+        return False
+    return bool(parts.hostname)
 
 
 def slug(text: str) -> str:

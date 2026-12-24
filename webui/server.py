@@ -14,6 +14,7 @@ import secrets
 import shutil
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -21,6 +22,7 @@ from urllib.parse import quote as url_quote
 
 from assetlib import library
 from trends import brief, sources
+from trends.records import web_url
 from trends.store import Store
 from videotests import cases, checks, measure
 from vlogkit import playbook as pb
@@ -36,6 +38,18 @@ PAGE_POLICY = ("default-src 'self'; img-src 'self' data:; media-src 'self'; fram
                "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
+def plain_line(line: str) -> str:
+    """One line of a command's output as the page shows it. The commands write for a terminal; their
+    hints about commands and long folder paths only get in the way here."""
+    line = line.replace(str(flow.runs_dir()) + os.sep, "").replace("  [--yes]", "")
+    line = re.sub(r"Next: python vlog\.py finish --source (\S+)", r"Next: Finish, with \1 as the picture.", line)
+    line = line.replace("then run `python vlog.py video`", "then press Render")
+    line = line.replace("copy it over video_prompt.txt to retry", "press Use the revised prompt to try it")
+    line = line.replace("re-run with --audio-url <URL>", "put its address in the box beside Render")
+    line = line.replace("(--allow-native-voice generates", "(Ticking “If Muse rejects the voice” renders")
+    return line.replace("run the full `video` step", "press Render")
+
+
 class App:
     def __init__(self, *, demo: bool = False):
         self.demo = demo
@@ -43,6 +57,9 @@ class App:
         self.jobs = Jobs()
         self.quotes = actions.Quotes()
         self.files_lock = threading.RLock()      # reports, cases, themes and snapshots are written by one at a time
+        self.test_lock = threading.Lock()        # one video is measured at a time; no page waits on this one
+        self.index_lock = threading.Lock()       # likewise for copying files into the library
+        self.progress = ""                       # how far a long round of tests has come
 
     # ----------------------------------------------------------------- reading
     def status(self, _query) -> dict:
@@ -76,7 +93,14 @@ class App:
         return {"text": text, "saved": (flow.run_path(query["id"]) / query["name"]).is_file()}
 
     def job(self, query) -> dict:
-        return self.jobs.view(query["id"])
+        job = self.jobs.view(query["id"])
+        lines = [plain_line(line) for line in job["lines"]]
+        if self.demo:                                  # the stand-in names a price, but nothing is billed
+            lines = [re.sub(r"\s*\(billed \$[\d.]+\)", "", line) for line in lines]
+        return dict(job, lines=lines)
+
+    def testing(self, _query) -> dict:
+        return {"text": self.progress}
 
     def trends(self, _query) -> dict:
         store = Store()
@@ -131,7 +155,13 @@ class App:
         hidden = {"recipe", "path"} | (set() if full else {"prompt", "script"})      # long text only on request
         shown = {k: v for k, v in asset.items() if k not in hidden}
         shown.update(url=f"/files/library/{sha}{Path(asset['path']).suffix}", can_again=again, can_footage=footage,
+                     why_not=library.why_not(asset),
+                     clip=(asset["recipe"].get("meta") or {}).get("kind") == "clip",
                      thumb=f"/files/library/{sha}.thumb.jpg" if kind == "video" and library.thumb_of(asset).is_file() else None)
+        if full and asset["role"] in ("voice", "face"):          # an ingredient: say which videos it went into
+            shown["used_by"] = [
+                {k: v[k] for k in ("sha256", "title", "name", "made")} for v in library.search()
+                if sha in (v["recipe"].get(key) for key in ("face", "voice_mp3", "voice_wav"))]
         return shown
 
     def assets(self, query) -> dict:
@@ -157,14 +187,14 @@ class App:
 
     def asset_index(self, _body) -> dict:
         skipped: list[str] = []
-        with self.files_lock:
+        with self.index_lock:
             added = library.index(say=skipped.append)
         return {"added": added, "log": skipped}
 
     # ----------------------------------------------------------------- jobs
     def quote(self, body) -> dict:
         job = actions.build(body.get("step", ""), body.get("run"), body.get("video"), body.get("options") or {})
-        answer = {"paid": job["paid"], "price": job["price"], "usd": job["usd"],
+        answer = {"paid": job["paid"], "price": job["price"], "usd": job["usd"], "warning": job["warning"],
                   "missing_keys": actions.missing_keys(job), "demo": self.demo}
         if job["paid"] and not answer["missing_keys"]:
             answer["quote_id"] = self.quotes.make(job)
@@ -203,11 +233,25 @@ class App:
             if before.get(name) == stamp:
                 continue
             self.jobs.note(job, f"Testing {name}...")
-            with self.files_lock:
-                report = cases.run_tests(folder / name)
-                cases.save_case(report)
+            report = self._tested(folder / name)
             found = [r["title"] for r in report["flagged"]]
             self.jobs.note(job, f"  {checks.summary(report)}" + (f" ({'; '.join(found)})" if found else ""))
+
+    def _measured(self, work):
+        """Run a test without holding up the pages: ffmpeg takes minutes on a busy computer. A report
+        is written whole or not at all (a temporary file, then a rename)."""
+        with self.test_lock:
+            try:
+                return work()
+            except PermissionError:          # Windows will not replace a file a page is reading this instant
+                time.sleep(0.5)
+                return work()
+
+    def _tested(self, path: Path) -> dict:
+        report = self._measured(lambda: cases.run_tests(path))
+        with self.files_lock:
+            cases.save_case(report)
+        return report
 
     def _find_new_run(self, job: dict) -> None:
         for line in reversed(self.jobs.view(job["id"])["lines"]):
@@ -236,17 +280,26 @@ class App:
                 raise ValueError("it must be a JSON object")
             if name == "plan.json":
                 try:
+                    asked = [(line.get("speed"), line.get("pause_after")) for line in data.get("lines") or []]
                     data, notes = pb.validate_plan(data)
+                    for line, (speed, pause) in zip(data["lines"], asked):
+                        for what, wanted, got in (("speed", speed, line["speed"]), ("pause", pause, line["pause_after"])):
+                            if wanted is not None and float(wanted) != got:
+                                notes.append(f"line {line['id']}: {what} {wanted} saved as {got}")
                 except (ValueError, KeyError, TypeError, AttributeError) as err:
                     raise ValueError(f"the script is not usable: {err}") from None
             text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
         path = folder / name
         if path.is_file():
             if path.read_text(encoding="utf-8", errors="replace") == text:
-                return {"saved": False, "notes": ["nothing changed"]}
+                return {"saved": False,
+                        "notes": [flow.keep_prompt(run_id) if name == "video_prompt.txt" else "nothing changed"]}
             (folder / "previous").mkdir(exist_ok=True)
             shutil.copy2(path, folder / "previous" / f"{secrets.token_hex(3)}-{name}")
-        path.write_text(text, encoding="utf-8")
+        if name == "plan.json":
+            flow.write_plan(folder, text)
+        else:
+            path.write_text(text, encoding="utf-8")
         return {"saved": True, "notes": notes}
 
     def trends_paste(self, body) -> dict:
@@ -275,6 +328,8 @@ class App:
 
     def trends_theme(self, body) -> dict:
         url = str(body.get("url", "")).strip()
+        if url and not web_url(url):
+            raise ValueError("that link is not a web address (it should start with https://)")
         with self.files_lock:
             return Store().save_theme({
                 "name": body.get("name", ""), "description": body.get("description", ""), "hook": body.get("hook", ""),
@@ -291,34 +346,55 @@ class App:
                 raise ValueError(err.args[0]) from None
 
     def tests_run(self, body) -> dict:
-        path = uploads.video_path(body.get("video", ""))
-        with self.files_lock:
-            report = cases.run_tests(path)
-            cases.save_case(report)
+        report = self._tested(uploads.video_path(body.get("video", "")))
         return {key: report[key] for key in ("verdict", "format_verdict", "hook_verdict", "unchecked")}
 
     def tests_review(self, body) -> dict:
         path = uploads.video_path(body.get("video", ""))
         with self.files_lock:
-            report = cases.load_report(path) or cases.run_tests(path)
+            report = cases.load_report(path)
+        report = report or self._measured(lambda: cases.run_tests(path))
+        with self.files_lock:
             case = cases.review(report, str(body.get("check", "")), str(body.get("should_be", "")),
                                 str(body.get("note", "")))
         return {"case": case["id"]}
 
     def tests_rerun(self, _body) -> dict:
-        with self.files_lock:
-            return {"outcomes": [cases.rerun_case(case) for case in cases.load_cases()]}
+        kept, outcomes = cases.load_cases(), []
+        try:
+            for number, case in enumerate(kept, 1):
+                self.progress = f"Testing {number} of {len(kept)}…"
+                outcomes.append(self._measured(lambda: cases.rerun_case(case)))
+        finally:
+            self.progress = ""
+        return {"outcomes": outcomes}
 
     def tests_sweep(self, _body) -> dict:
+        """What `vtest.py sweep` does, one video at a time, so the pages can be read meanwhile."""
         skipped: list[str] = []
-        with self.files_lock:
-            added = cases.sweep(flow.runs_dir(), say=skipped.append)
-        return {"added": len(added), "log": skipped}
+        known = {case["sha256"] for case in cases.load_cases()}
+        videos, added = cases.videos_to_test(flow.runs_dir()), 0
+        try:
+            for number, video in enumerate(videos, 1):
+                sha = cases.file_hash(video)
+                if sha in known:
+                    continue
+                self.progress = f"Testing {number} of {len(videos)}…"
+                try:
+                    self._tested(video)
+                except measure.MeasureError as err:
+                    skipped.append(f"  skipped {cases.relative(video)}: {err}")
+                    continue
+                known.add(sha)
+                added += 1
+        finally:
+            self.progress = ""
+        return {"added": added, "log": skipped}
 
 
 GET = {"/api/status": App.status, "/api/runs": App.runs, "/api/run": App.run, "/api/text": App.text,
        "/api/job": App.job, "/api/trends": App.trends, "/api/tests": App.tests, "/api/report": App.report,
-       "/api/assets": App.assets, "/api/asset": App.asset}
+       "/api/assets": App.assets, "/api/asset": App.asset, "/api/progress": App.testing}
 POST = {"/api/quote": App.quote, "/api/start": App.start, "/api/save": App.save,
         "/api/trends/paste": App.trends_paste, "/api/trends/import": App.trends_import,
         "/api/trends/collect": App.trends_collect, "/api/trends/theme": App.trends_theme,
@@ -449,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {"face": uploads.save_face(self.rfile.read(length), name)}
             saved = uploads.save_video(self.rfile, length, name)
             try:
-                with self.app.files_lock:
+                with self.app.index_lock:
                     library.add(cases.inbox_dir() / saved, "imported", title=Path(name).stem[:120])
             except (OSError, ValueError, measure.MeasureError):
                 pass                                   # "Add what is on this computer" tries again
@@ -458,7 +534,7 @@ class Handler(BaseHTTPRequestHandler):
         self._answer(work)
 
     @staticmethod
-    def _library_file(name: str) -> Path:
+    def _library_file(name: str) -> tuple[Path, dict]:
         """<checksum>.<ext> or <checksum>.thumb.jpg, looked up in the library, never built from the request."""
         match = re.fullmatch(r"([0-9a-f]{64})(\.thumb\.jpg|\.[a-z0-9]{3,4})", name)
         if not match:
@@ -467,18 +543,22 @@ class Handler(BaseHTTPRequestHandler):
         path = library.thumb_of(asset) if match.group(2) == ".thumb.jpg" else library.file_of(asset)
         if path.name != name or not path.is_file():
             raise FileNotFoundError(name)
-        return path
+        return path, asset
 
     def _file(self, ref: str) -> None:
         """Videos, audio and text from a run folder or the inbox, with byte ranges so a player can seek."""
         parts = ref.split("/")
+        saved_as = ""                    # every run has a final_native.mp4, so a download also says which run
         try:
             if len(parts) == 3 and parts[0] == "runs":
                 path = uploads.inside(flow.run_path(parts[1]), parts[2])
+                saved_as = f"{parts[1]}-{path.name}"
             elif len(parts) == 2 and parts[0] == "inbox":
                 path = uploads.inside(cases.inbox_dir(), parts[1])
             elif len(parts) == 2 and parts[0] == "library":
-                path = self._library_file(parts[1])
+                path, asset = self._library_file(parts[1])
+                if not parts[1].endswith(".thumb.jpg"):
+                    saved_as = "-".join(filter(None, (asset["run_id"], asset["name"])))
             else:
                 raise ValueError("not a file reference")
         except (ValueError, OSError, KeyError):
@@ -486,6 +566,8 @@ class Handler(BaseHTTPRequestHandler):
         size = path.stat().st_size
         start, end, code = 0, size - 1, 200
         headers = {"Accept-Ranges": "bytes", "Content-Security-Policy": "default-src 'none'"}
+        if saved_as:
+            headers["Content-Disposition"] = f"inline; filename*=UTF-8''{url_quote(saved_as, safe='')}"
         match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
         if match and (match.group(1) or match.group(2)):
             if match.group(1):

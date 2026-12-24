@@ -42,7 +42,8 @@ What the Python tests cover:
 - **Retouching:** tooth repair, cuts and the snow layer, on synthetic frames and a small generated video.
 
 - **Fitting on GitHub:** splitting, joining and automatic commits, in throwaway git repositories.
-- **Studio:** who may use the page, the price gate, and a whole vlog and trend clip through it.
+- **Studio:** who may use the page, the price gate, and a whole vlog and trend clip through it. One test drives the
+  page in a browser; it is skipped without Node and Playwright.
 - **Video checks:** every free check against a clip with that defect planted in it.
 - **Trends:** pasted and imported rows, feeds and `robots.txt`, history and ranking.
 
@@ -63,14 +64,17 @@ python studio.py
 
 - **Flow:** each video as a row of stages (trend, script, voice, prompt, probe, render, retouch, finish, tests), with
   its files, an editor for the script, prompt and retouch zones, and the log of the step that is running. A stage made
-  from something that has since changed is marked out of date.
+  from something that has since changed is marked out of date. When you save the script on the page, changing only a
+  caption card leaves the voice, prompt and render as they are.
 - **Trends:** the themes, what is rising in your own numbers, headlines, and a preview for a TikTok link you paste.
 - **Tests:** every video's report, with buttons that jump to the second in question.
 - **Library:** every video you made, to search and use again (below).
 
-Free steps start at once. A paid step shows its price and waits for a second click. Before a render is bought again,
-the old one is copied to the run's `previous/` folder, and so is a script or prompt before a step rewrites it. The
-page listens on your computer only.
+Free steps start at once. A paid step shows its price and waits for a second click, and says so first if it would buy
+something made from an older script or voice. Changes you typed but have not saved are kept while you move around, and
+a step that would use the old file waits until you save or discard them. Before a render is bought again, the old one
+is copied to the run's `previous/` folder, and so is a script or prompt before a step rewrites it. The page listens on
+your computer only.
 
 | Step | Cost |
 |---|---|
@@ -178,6 +182,10 @@ python assets.py export <id> somewhere/
 | `python assets.py list snow` | search titles, prompts, scripts, themes, tags, notes |
 | `python assets.py reuse <id>` | new run: same script, prompt, face and voice |
 | `python assets.py reuse <id> --footage` | new run that starts from the video itself, nothing to render |
+
+A video whose script (for a clip, its prompt) was never recorded, such as an imported one, can be exported but not
+made again. If the script was changed after the voice was recorded, `reuse` without `--footage` brings the new script
+with no voice or prompt: run `voice` and `direct` before `video`.
 
 The same is on the studio's Library tab. `library/` is ignored by git, like `runs/`, because it holds your face and
 voice: back it up yourself, or point `ASSETS_DIR` at a synced folder.
