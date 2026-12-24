@@ -27,7 +27,7 @@ from shorts.cli import main
 from shorts.timeline import Clip, Text, Timeline
 
 if HAVE:
-    from tests.shorts_media import join, make_video
+    from tests.shorts_media import ffmpeg, join, make_video
 
 
 class WordsTest(unittest.TestCase):
@@ -48,6 +48,13 @@ class WordsTest(unittest.TestCase):
         text = postkit.fit(many, "reels").text
         self.assertEqual(text.count("#"), 5)
         self.assertIn("w7", text)                      # the word stays, only its "#" goes
+
+    def test_a_hashtag_touching_an_emoji_is_not_said_twice(self):
+        post = postkit.Post(caption="So good #fun\U0001F600", hashtags=["fun", "a", "b", "c", "d"])
+        fitted = postkit.fit(post, "reels")
+        self.assertEqual(fitted.text, "So good #fun\U0001F600\n\n#a #b #c #d")
+        self.assertEqual(fitted.hashtags, ["fun", "a", "b", "c", "d"])
+        self.assertFalse(any("hashtags cut" in n for n in fitted.notes), fitted.notes)
 
     def test_a_long_caption_is_cut_between_words_with_its_hashtags_inside_the_limit(self):
         post = postkit.Post(caption="word " * 1000 + "#tail", hashtags=["alpha", "beta"])
@@ -169,8 +176,10 @@ class KitTest(unittest.TestCase):
         self.assertGreaterEqual(postkit.pick_time(postkit.Media(video)), 1.9)
         plain, titled = self.out / "plain.jpg", self.out / "titled.jpg"
         postkit.thumbnail(postkit.Media(grey), plain)
-        _, why = postkit.thumbnail(postkit.Media(grey), titled, "A very long title about " * 6)
+        _, why, notes = postkit.thumbnail(postkit.Media(grey), titled, "A very long title about \U0001F600 " * 6)
         self.assertEqual(why, "")
+        self.assertEqual(notes, ["title shortened on the thumbnail",
+                                 "emoji and symbols left off the thumbnail title"])
         changed = np.argwhere(np.abs(cv2.imread(str(titled)).astype(int) - cv2.imread(str(plain))).max(axis=2) > 60)
         self.assertGreater(len(changed), 1000)
         (top, left), (bottom, right) = changed.min(axis=0), changed.max(axis=0)
@@ -181,9 +190,40 @@ class KitTest(unittest.TestCase):
         grey = make_video(self.folder / "end.mp4", picture="color=c=gray", size="540x960", seconds=2)
         media = postkit.Media(join(self.folder / "late.mp4", [black, grey]))
         picture = self.out / "late.jpg"
-        moment, _ = postkit.thumbnail(media, picture, at=media.duration - 0.001)
+        moment, _, _ = postkit.thumbnail(media, picture, at=media.duration - 0.001)
         self.assertGreater(moment, 3.0)                       # not the first frame under a late time
         self.assertGreater(float(cv2.imread(str(picture)).mean()), 60)
+
+    def test_the_thumbnail_is_the_frame_that_was_scored_and_is_on_screen_then(self):
+        # 24 s, so one sample a second. Two half-second shots: one on screen at 6.0 s, one only after 11.0 s.
+        parts = [make_video(self.folder / f"shot{i}.mp4", picture=picture, size="270x480", seconds=seconds)
+                 for i, (picture, seconds) in enumerate([("color=c=black", 5.8), ("testsrc2", 0.5),
+                                                         ("color=c=black", 4.9), ("testsrc2", 0.5),
+                                                         ("color=c=black", 12.3)])]
+        media = postkit.Media(join(self.folder / "flashes.mp4", parts))
+        picture = self.out / "cover.jpg"
+        moment, _, _ = postkit.thumbnail(media, picture)
+        self.assertTrue(5.8 <= moment <= 6.3, moment)
+        times, frames = postkit._samples(media)
+        scored = frames[int(np.argmin(np.abs(times - moment)))]
+        cover = cv2.resize(cv2.imread(str(picture)), scored.shape[1::-1], interpolation=cv2.INTER_AREA)
+        self.assertLess(float(np.abs(cover.astype(int) - scored).mean()), 12)
+        self.assertGreater(float(cover.mean()), 60)
+
+    def test_a_time_after_the_picture_ends_takes_the_last_frame_and_says_so(self):
+        video = self.folder / "long-sound.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=c=black:size=270x480:rate=30:d=8",
+               "-f", "lavfi", "-i", "color=c=gray:size=270x480:rate=30:d=2",
+               "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=12",
+               "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
+               "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", str(video))
+        code, out = self.kit("--thumb-at", "11", video=video)
+        self.assertIn(code, (0, 1), out)
+        folder = next(self.out.iterdir())
+        self.assertGreater(float(cv2.imread(str(folder / "thumbnail.jpg")).mean()), 60)
+        self.assertIn("no picture at 11.00 s: the thumbnail is the frame at 9.97 s",
+                      (folder / "report.md").read_text(encoding="utf-8"))
+        self.assertIn("the frame at 10.0 s", (folder / "post.md").read_text(encoding="utf-8"))
 
     def test_without_the_drawing_package_the_title_is_skipped_and_said_so(self):
         with mock.patch.dict(sys.modules, {"PIL": None}):

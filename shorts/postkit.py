@@ -16,8 +16,10 @@ older one. The thumbnail's frame score and the posting notes are conventions and
 from __future__ import annotations
 
 import json
+import math
 import re
 import shutil
+import subprocess
 import unicodedata
 import uuid
 from dataclasses import dataclass, field
@@ -209,8 +211,9 @@ def fit(post: Post, platform: str) -> Fitted:
     wanted = clean_tags(_TAG.findall(post.caption) + post.hashtags)
 
     def extras() -> list[str]:
-        inline = [t.casefold() for t in _TAG.findall(body)]
-        return [t for t in wanted if t.casefold() not in inline][:max(0, quota - len(inline))]
+        found = _TAG.findall(body)
+        inline = {t.casefold() for t in clean_tags(found)}        # "#fun" with an emoji on it is still "fun"
+        return [t for t in wanted if t.casefold() not in inline][:max(0, quota - len(found))]
 
     def joined(tags) -> str:
         return "\n\n".join(part for part in (body, " ".join("#" + t for t in tags)) if part)
@@ -248,12 +251,23 @@ def _write_jpeg(path: Path, image) -> None:
 
 
 def _samples(media: Media):
-    times, frames = media.frames(fps=_SAMPLES / max(media.duration, 0.1), width=270)
-    if not len(frames):
-        times, frames = media.frames(fps=0, width=270)
-    if not len(frames):
-        raise ValueError(f"no picture could be read from {media.path.name}")
-    return times, frames
+    """(times, frames) spread over the picture, frames[i] being the one on screen at times[i]. Not Media.frames:
+    with ffmpeg's default rounding it returns the frame from half an interval after the time it names."""
+    def make():
+        import numpy as np
+
+        width = 270
+        height = max(2, math.floor(media.video.height * width / media.video.width / 2 + 0.5) * 2)
+        rate = _SAMPLES / max(media.duration, 0.1)
+        raw = media._decode(["-i", str(media.path), "-map", "0:v:0", "-vf",
+                             f"fps={rate}:start_time=0:round=up,scale={width}:{height}:flags=area",
+                             "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"])
+        count = len(raw) // (width * height * 3)
+        if not count:
+            raise ValueError(f"no picture could be read from {media.path.name}")
+        frames = np.frombuffer(raw[: count * width * height * 3], np.uint8).reshape(count, height, width, 3)
+        return np.arange(count) / rate, frames
+    return media.cached("postkit_samples", make)
 
 
 def pick_time(media: Media) -> float:
@@ -272,37 +286,60 @@ def pick_time(media: Media) -> float:
     return float(times[max(inside or range(len(times)), key=score)])
 
 
+def _last_frame_time(media: Media) -> float:
+    """When the last picture starts, from the packet times: the sound may run on well past it."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+                          "-of", "csv=p=0", str(media.path)],
+                         capture_output=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+    stamps = [float(stamp) for stamp in re.findall(r"-?\d+\.\d+", out.stdout)]
+    start = float(media.probe.get("format", {}).get("start_time") or 0)
+    return max(0.0, max(stamps, default=start) - start)
+
+
 def _still(media: Media, at: float, width: int, height: int):
-    """The frame at `at`, whole, on a blurred copy of itself where its shape is not the target's. Returns
-    (image, the second it was taken from): no frame starts in the last moments of a video, so a time there
-    steps back."""
+    """The frame on screen at `at`, whole, on a blurred copy of itself where its shape is not the target's.
+    Returns (image, the second it was taken from): `at`, or an earlier one when the picture has ended by then.
+    The fps filter picks it, as in _samples, so a scored frame and the one written are the same."""
     import numpy as np
 
-    graph = (f"[0:v:0]scale='trunc(iw*sar/2)*2':ih,setsar=1,split[a][b];"
-             f"[a]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=24[bg];"
-             f"[b]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
-             f"[bg][fg]overlay=(W-w)/2:(H-h)/2[v]")
-    for moment in (at, max(0.0, at - 0.5), 0.0):
-        raw = media._decode(["-ss", f"{moment:.3f}", "-i", str(media.path), "-filter_complex", graph, "-map", "[v]",
+    def decode(moment: float):
+        stamp = math.ceil(moment * 1000 - 1e-6) / 1000          # up, so a frame starting at `moment` counts
+        graph = (f"[0:v:0]fps=1000:start_time={stamp:.3f}:round=up,"
+                 f"scale='trunc(iw*sar/2)*2':ih,setsar=1,split[a][b];"
+                 f"[a]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                 f"crop={width}:{height},boxblur=24[bg];"
+                 f"[b]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
+                 f"[bg][fg]overlay=(W-w)/2:(H-h)/2[v]")
+        raw = media._decode(["-i", str(media.path), "-filter_complex", graph, "-map", "[v]",
                              "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"])
-        if len(raw) == width * height * 3:
-            return np.frombuffer(raw, np.uint8).reshape(height, width, 3).copy(), moment
+        if len(raw) != width * height * 3:
+            return None
+        return np.frombuffer(raw, np.uint8).reshape(height, width, 3).copy()
+
+    image = decode(at)
+    if image is not None:
+        return image, at
+    for fallback in (lambda: _last_frame_time(media), lambda: float(_samples(media)[0][-1])):
+        moment = fallback()
+        image = decode(moment)
+        if image is not None:
+            return image, moment
     raise ValueError(f"no picture could be read from {media.path.name}")
 
 
 def draw_title(image, title: str, box: tuple):
-    """`title` in at most three lines inside `box` [left, top, right, bottom]. Returns (image, "") or
-    (the image unchanged, why the text was left off)."""
+    """`title` in at most three lines inside `box` [left, top, right, bottom]. Returns (image, "", what was left
+    out of the title) or (the image unchanged, why the text was left off, [])."""
     try:
         import numpy as np
         from PIL import Image, ImageDraw, ImageFont
 
         from editkit.effects import EMOJI, find_font
     except ImportError as error:
-        return image, f"{error.name or 'Pillow'} is not installed"
+        return image, f"{error.name or 'Pillow'} is not installed", []
     words = EMOJI.sub("", title).split()
     if not words:
-        return image, "the title has no letters"
+        return image, "the title has no letters", []
     face = find_font()
 
     def load(size: int):
@@ -316,7 +353,7 @@ def draw_title(image, title: str, box: tuple):
 
     missing = shape("\U0010ffff")
     if any(shape(c) == missing for c in set("".join(words)) if unicodedata.category(c)[0] in "LN"):
-        return image, "no installed font has the title's letters (set EDIT_FONT to one that does)"
+        return image, "no installed font has the title's letters (set EDIT_FONT to one that does)", []
     left, top, right, bottom = box
 
     def wrap(font, items):
@@ -339,6 +376,7 @@ def draw_title(image, title: str, box: tuple):
     while size > 56 and not fits(size, words):
         size -= 6
     lines = fits(size, words)
+    shortened = not lines
     kept = list(words)
     while not lines and kept:                 # too long even when small: keep the first words
         if len(kept) > 1:
@@ -350,7 +388,7 @@ def draw_title(image, title: str, box: tuple):
                 word = word[:-1]
                 lines = fits(size, [word + "…"])
     if not lines:
-        return image, "the title does not fit"
+        return image, "the title does not fit", []
     canvas = Image.fromarray(np.ascontiguousarray(image[:, :, ::-1]))
     draw = ImageDraw.Draw(canvas)
     step = size * 1.2
@@ -359,25 +397,33 @@ def draw_title(image, title: str, box: tuple):
         draw.text(((left + right) / 2, y), line, font=load(size), anchor="mm", fill="white",
                   stroke_width=max(3, size // 14), stroke_fill="black")
         y += step
-    return np.asarray(canvas)[:, :, ::-1].copy(), ""
+    changes = ["title shortened on the thumbnail"] if shortened else []
+    # EMOJI also takes invisible joiners, which some scripts use: only a lost symbol is worth a note
+    if any(unicodedata.category(c) in ("So", "Cn") for run in EMOJI.findall(title) for c in run):
+        changes.append("emoji and symbols left off the thumbnail title")
+    return np.asarray(canvas)[:, :, ::-1].copy(), "", changes
 
 
-def thumbnail(media: Media, path: Path, title: str = "", at: float | None = None) -> tuple[float, str]:
-    """Writes the cover picture. Returns the moment used and why there is no title on it ("" when there is)."""
+def thumbnail(media: Media, path: Path, title: str = "", at: float | None = None) -> tuple[float, str, list]:
+    """Writes the cover picture. Returns the moment used, why there is no title on it ("" when there is) and
+    notes on what differs from what was asked for."""
     width = media.spec.get("delivery.frame", "width", 1080)
     height = media.spec.get("delivery.frame", "height", 1920)
     if at is None:
         at = pick_time(media)
     elif not 0 <= at < media.duration:
         raise ValueError(f"the thumbnail time must be between 0 and {media.duration:.1f} s")
+    asked = at
     image, at = _still(media, at, width, height)
+    notes = [] if at == asked else [f"no picture at {asked:.2f} s: the thumbnail is the frame at {at:.2f} s"]
     why = "no title was given"
     if title:
         left, top, right, bottom = media.spec.get("safe_zone", "strict", [120, 270, 940, 1248])
         top = max(top, (height - width) // 2)          # feeds crop the cover to the middle square
-        image, why = draw_title(image, title, (left, top, right, bottom))
+        image, why, changes = draw_title(image, title, (left, top, right, bottom))
+        notes += changes
     _write_jpeg(path, image)
-    return at, why
+    return at, why, notes
 
 
 def contact_sheet(media: Media, path: Path, columns: int = 4, rows: int = 3) -> None:
@@ -539,12 +585,13 @@ def build(video: Path, out: Path, *, platform: str = "default", given: dict | No
         media = Media(target, platform, {**meta, **known})
         report = run_checks(media)
         report.path = "video.mp4"                 # the folder travels; this computer's paths stay here
-        at, why = thumbnail(media, staging / "thumbnail.jpg", post.title, thumb_at)
+        at, why, changed = thumbnail(media, staging / "thumbnail.jpg", post.title, thumb_at)
         contact_sheet(media, staging / "contact_sheet.jpg")
         fitted = [fit(post, p) for p in platforms.names() if p != "default"]
 
         notes = list(post.notes)
         notes.append(f"SKIPPED title on the thumbnail: {why}" if why else "title drawn on the thumbnail")
+        notes += changed
         notes += [f"{NAMES.get(f.platform, f.platform)}: {note}" for f in fitted for note in f.notes]
         if post.ai_generated is None:
             notes.append("AI disclosure is unknown")
