@@ -163,6 +163,14 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual((Path(old.path).name, old.credit), ("b.png", "Ann"))
         self.assertEqual((Path(new.path).name, new.credit), ("a.png", ""))
 
+    def test_a_file_that_broke_in_place_keeps_its_record(self):
+        first = picture(self.inbox / "a.png", "smptebars")
+        self.statuses(first, credit="Ann")
+        first.write_bytes(b"half a copy")
+        self.assertEqual(self.statuses(first), ["rejected"])
+        entry, = self.library.assets
+        self.assertEqual((Path(entry.path).name, entry.credit), ("a.png", "Ann"))
+
     def test_a_file_re_encoded_in_place_keeps_its_credits(self):
         first = picture(self.inbox / "a.jpg", "smptebars")
         self.statuses(first, credit="Ann", ai_generated=True)

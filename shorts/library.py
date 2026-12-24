@@ -341,19 +341,21 @@ class Library:
             digest = sha256(name)
             old = None
             held = self._holder(name)
-            if held:
-                entry, had = held
-                if had == digest:
-                    _merge(entry, info, overwrite=entry.path == name)
-                    return Outcome("known", name, of=entry.path if entry.path != name else "")
-                old = replace(entry) if entry.path == name else None
-                self._release(entry, name)
+            if held and held[1] == digest:
+                entry = held[0]
+                _merge(entry, info, overwrite=entry.path == name)
+                return Outcome("known", name, of=entry.path if entry.path != name else "")
             status = "duplicate"
             match = next((e for e in self.assets
                           if digest == e.sha256 or any(digest == c["sha256"] for c in e.copies)), None)
             if match is None:
-                new = measure(name, kind)
+                new = measure(name, kind)           # raises before the catalog is touched
                 new.sha256 = digest
+            if held:                                # this path now holds something else
+                entry = held[0]
+                old = replace(entry) if entry.path == name else None
+                self._release(entry, name)
+            if match is None:
                 status = "near-duplicate"
                 match = next((e for e in self.assets if near(e, new)), None)
         except (OSError, ValueError, RuntimeError, KeyError) as error:
