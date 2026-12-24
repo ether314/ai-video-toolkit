@@ -176,6 +176,26 @@ class PlanTest(unittest.TestCase):
         self.assert_loops(plan)
         self.assertFalse(self.plan(shots=[fake_shot("/clips/tiny.mp4", seconds=0.6)], loop=True)["loop"])
 
+    def test_a_loop_does_not_double_a_file_or_keep_a_rejected_lead_in(self):
+        shots = [fake_shot(f"{name}.mp4") for name in "abc"]
+        for seed in range(30):
+            plan = self.plan(shots=shots, seed=seed, loop=True)
+            self.assert_loops(plan)
+            self.assertNotEqual(plan["segments"][-2]["clip"], plan["segments"][-1]["clip"], seed)
+
+        span = lambda s: planner.source_times(s["frames"], 30, s["speed"])[1]
+        other = fake_shot("other.mp4")
+        roomy = self.plan(shots=[fake_shot("tight.mp4"), other], hook="tight.mp4", loop=True)["segments"]
+        # an opening clip with room for one lead-in and no more
+        tight = fake_shot("tight.mp4", seconds=0.14 + span(roomy[0]) + span(roomy[-1]))
+        plan = self.plan(shots=[tight, other], hook="tight.mp4", loop=True)
+        old = dict(plan["segments"][-1])
+        planner.reroll(plan, [tight], [len(plan["segments"])], seed=5,
+                       avoid={old["clip"]: [(old["in"], old["in"] + span(old))]})
+        self.assertFalse(plan["loop"])
+        new = plan["segments"][-1]
+        self.assertNotEqual((new["clip"], new["in"]), (old["clip"], old["in"]))
+
     def test_reroll_changes_only_the_chosen_shot(self):
         shots = [fake_shot(f"/clips/{i}.mp4") for i in range(5)]
         plan = self.plan(shots=shots)
@@ -342,6 +362,8 @@ class ComposedSongTest(unittest.TestCase):
         fast = edit.known_beats(song, ["sped-up"])
         self.assertAlmostEqual(fast.bpm, 175.0)
         self.assertAlmostEqual(fast.times[fast.drop], grid.times[grid.drop] / 1.25)
+        named = edit.write_song("phonk", self.dir / "mine.mp3", seed=5, seconds=8)
+        self.assertEqual(named.name, "mine.wav")
         make_song(song)                                        # another recording under the same name
         self.assertIsNone(edit.known_beats(song, []))
 

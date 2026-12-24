@@ -153,7 +153,8 @@ def write_song(kind: str, out: Path | None = None, *, seed: int, seconds: float 
     if kind not in synth.STYLES:
         raise ValueError(f"unknown kind of song {kind!r}: choose from {', '.join(synth.STYLES)}")
     y, grid = synth.compose(kind, bpm=bpm, seconds=seconds, seed=seed)
-    out = audio.save_wav(audio.master(y), out or MUSIC / f"{kind}-{seed}.wav")
+    out = Path(out or MUSIC / f"{kind}-{seed}.wav").with_suffix(".wav")       # it is WAV whatever it is called
+    audio.save_wav(audio.master(y), out)
     beats_file(out).write_text(json.dumps(grid.to_dict()) + "\n", encoding="utf-8")
     return out
 

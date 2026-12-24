@@ -199,7 +199,18 @@ def reroll(plan: dict, shots: list, numbers: list[int], seed: int, avoid: dict |
                        focus=round(shot.focus, 3), **{"in": round(t_in, 3)})
     if looped and 1 in numbers:
         plan["loop"] = _close_loop(segments, shots, plan["fps"], avoid)
+        if not plan["loop"]:                          # the end still shows the old lead-in: give it its own shot
+            reroll(plan, shots, [len(segments)], seed + 1, avoid)
+    if len(segments) - 1 not in numbers:
+        _part_ways(plan, shots, seed, avoid)
     return plan
+
+
+def _part_ways(plan: dict, shots: list, seed: int, avoid: dict | None) -> None:
+    """A loop ends on the opening file, so the shot before the end should come from another one."""
+    segments = plan["segments"]
+    if plan.get("loop") and len(segments) > 2 and segments[-2]["clip"] == segments[0]["clip"]:
+        reroll(plan, shots, [len(segments) - 1], seed + 2, avoid)
 
 
 def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: int = 0,
@@ -282,7 +293,7 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
         titles.append({"text": drop_title, "from": drop_frame, "to": end, "look": title_look, "color": color,
                        "behind": behind})
 
-    return {
+    plan = {
         "version": 1, "style": style_name, "seed": seed, "fps": fps, "frames": total, "loop": looped,
         "music": {
             "start": round(origin, 3), "bpm": round(beats.bpm, 2), "muffle": style.muffle, "sfx": style.sfx,
@@ -292,3 +303,5 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
                  "bloom": style.bloom, "letterbox": style.letterbox},
         "segments": segments, "titles": titles,
     }
+    _part_ways(plan, shots, seed, avoid)
+    return plan
