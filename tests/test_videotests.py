@@ -82,6 +82,15 @@ class PlantedDefectsTest(unittest.TestCase):
         self.assertEqual(colored(110, 110, 70, 115), "pass")        # drawn in color alone
         self.assertEqual(colored(38, 70, 30, 30), "fail")           # flat, with noise
 
+    def test_one_color_under_a_caption_is_a_warning_not_a_broken_picture(self):
+        def frame(i, low, high):
+            return {"t": i / 8, "luma": (low + high) / 2, "low": low, "high": high, "min": 16, "max": 235}
+
+        frames = [frame(i, 235, 235) if 8 <= i < 16 else frame(i, 40, 200) for i in range(24)]
+        row = checks.check_blank({"frames": frames}, {})          # a dropout with a caption, or a title card
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("one color", row["detail"])
+
     def test_a_dark_edge_is_a_warning_and_padding_is_a_failure(self):
         def bars(y, height):
             last = {"crop_w": 720, "crop_h": height, "crop_x": 0, "crop_y": y}

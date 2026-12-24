@@ -247,6 +247,15 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(self.text(again, "voice.mp3"), "Watch the blizzard tonight. mp3")
         self.assertFalse((again / "video_prompt.txt").exists())            # the render's prompt says the old words
 
+        # Footage keeps the prompt that made it, and a second render from it is warned about until it is rewritten.
+        from webui import actions
+
+        footage = library.reuse(cut["sha256"], footage=True)
+        self.assertTrue((footage / "video_prompt.txt").is_file())
+        self.assertTrue(actions._written_for_another_take(footage))
+        (footage / "video_prompt.txt").write_text("Says: Watch the blizzard tonight.", encoding="utf-8")
+        self.assertFalse(actions._written_for_another_take(footage))
+
     def test_footage_that_cannot_be_copied_leaves_no_new_run(self):
         self.vlog()
         library.record_run(self.run)

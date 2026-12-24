@@ -7,6 +7,7 @@ so they are never out of date. Nothing here goes online, and nothing here is eve
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -577,8 +578,11 @@ def reuse(sha: str, *, footage: bool = False) -> Path:
     voice = {kind: kept(f"voice_{kind}") or kept(f"spare_voice_{kind}") for kind in ("mp3", "wav")}
     plan, timings = recipe.get("plan"), recipe.get("timings")
     prompt = recipe.get("full_prompt" if asset["role"] == "probe" else "prompt")   # never a probe's short one
-    if recipe.get("revoiced"):
-        prompt = None
+    if recipe.get("revoiced") and prompt:
+        if footage:     # it made this picture, so it stays; rendering it again is warned about
+            meta["prompt_for_other_take"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        else:
+            prompt = None
     spoken = _texts(_as_dict(timings).get("spans"))
     if not clip and spoken and spoken != _texts(plan.get("lines")):
         # The script was changed after the voice was recorded. Footage says what was voiced, so its captions

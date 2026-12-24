@@ -798,7 +798,7 @@ class PipelineTest(unittest.TestCase):
             http.call("Nowhere", "POST", "http://127.0.0.1:9/api/v1/videos", headers={}, tries=1, json={})
         self.assertTrue(caught.exception.never_sent)
 
-    def test_a_render_another_window_is_waiting_for_does_not_hold_up_a_new_episode(self):
+    def test_a_render_another_window_is_waiting_for_is_mentioned_and_a_killed_window_is_not_believed(self):
         import vlog
         from vlogkit import config
 
@@ -808,11 +808,34 @@ class PipelineTest(unittest.TestCase):
         before, config.RUNS_DIR = config.RUNS_DIR, self.runs
         self.addCleanup(setattr, config, "RUNS_DIR", before)
         self.assertIn("waiting to be collected", vlog.waiting_render())
+        self.assertEqual(vlog.unsettled_elsewhere(), "")
         busy = job.with_name("video.collecting")
-        busy.touch()
+        window = subprocess.Popen(                                     # another window, waiting for the job
+            [sys.executable, "-c", "import sys, time; from pathlib import Path; from vlogkit import muse; "
+             "lock = muse.hold(Path(sys.argv[1])); print('held', flush=True); time.sleep(120)", str(busy)],
+            cwd=ROOT, stdout=subprocess.PIPE, text=True,
+        )
+        self.addCleanup(window.stdout.close)
+        self.addCleanup(window.wait)
+        self.addCleanup(window.kill)
+        self.assertEqual(window.stdout.readline().strip(), "held")
         self.assertEqual(vlog.waiting_render(), "")
-        os.utime(busy, (time.time() - 600, time.time() - 600))         # that window is gone
+        self.assertIn("Another window is still waiting", vlog.unsettled_elsewhere())
+        window.kill()                                                  # closed, with no chance to tidy up
+        window.wait()
+        self.assertTrue(busy.is_file())
         self.assertIn("waiting to be collected", vlog.waiting_render())
+
+    def test_an_unanswered_probe_is_mentioned_before_a_new_episode_is_bought(self):
+        import vlog
+        from vlogkit import config
+
+        folder = self.runs / "20261224-000000-lost"
+        folder.mkdir(parents=True)
+        (folder / "probe.unanswered.json").write_text("{}", encoding="utf-8")
+        before, config.RUNS_DIR = config.RUNS_DIR, self.runs
+        self.addCleanup(setattr, config, "RUNS_DIR", before)
+        self.assertIn("20261224-000000-lost got no answer", vlog.unsettled_elsewhere())
 
     def test_the_terminal_warns_of_an_old_prompt_before_buying_it(self):
         run = self.made()

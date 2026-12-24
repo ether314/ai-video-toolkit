@@ -6,6 +6,8 @@ read as another option.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import secrets
 import shutil
@@ -140,6 +142,9 @@ def out_of_date(step: str, run_id: str, source: str = "") -> str:
         redo = "Record the voice again, then rebuild the prompt," if step == "video" else "Record the voice again"
         return f"The voice was recorded before the script changed: {would}. {redo} before paying."
     if step == "video":
+        if _written_for_another_take(flow.run_path(run_id)):
+            return ("The prompt was written for an earlier voice recording, so it may not fit this one. Rebuild the "
+                    "prompt before paying.")
         if "direct" in old:
             return ("The prompt was written before the script or the voice changed: this buys the OLD prompt. "
                     "Rebuild the prompt before paying.")
@@ -153,6 +158,16 @@ def out_of_date(step: str, run_id: str, source: str = "") -> str:
     if step == "finish" and source == "muse_edit.mp4" and "retouch" in old:
         return "The repaired copy is older than the render: this finishes the OLD picture. Apply the retouch again first."
     return ""
+
+
+def _written_for_another_take(folder: Path) -> bool:
+    """The prompt came with reused footage and has not been rewritten since."""
+    try:
+        meta = json.loads((folder / "run.json").read_text(encoding="utf-8-sig"))
+        prompt = (folder / "video_prompt.txt").read_text(encoding="utf-8")
+        return meta.get("prompt_for_other_take") == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def build(step: str, run_id: str | None, video: str | None, options: dict) -> dict:

@@ -50,27 +50,37 @@ def out_of_date(step: str, run: pl.Run) -> str:
         return ""
 
 
-def waiting_render() -> str:
-    """How to collect a render that was paid for and never downloaded. "" if there is none."""
+def _waiting_jobs():
+    """(step, job file, whether some window is waiting for it now) for every accepted job not yet downloaded."""
     for label in ("video", "probe"):
         for job in sorted(config.RUNS_DIR.glob(f"*/{label}.job.json")):
-            busy = job.with_name(f"{label}.collecting")
-            if busy.is_file() and time.time() - busy.stat().st_mtime < 120:
-                continue                                  # another window is waiting for it now
+            yield label, job, muse.held(job.with_name(f"{label}.collecting"))
+
+
+def waiting_render() -> str:
+    """How to collect a render that was paid for and never downloaded. "" if there is none."""
+    for label, job, live in _waiting_jobs():
+        if not live:
             return (f"A paid render is still waiting to be collected. Collect it first, which buys nothing:\n"
                     f"  python vlog.py {label} --run \"{job.parent}\"\n"
                     f"To start a new episode without it, delete {job}.")
     return ""
 
 
-def unanswered_elsewhere() -> str:
-    """A new episode gets a new folder, so say here that a recent submit for another one got no answer."""
-    lost = [marker.parent for marker in config.RUNS_DIR.glob("*/video.unanswered.json")
-            if time.time() - marker.stat().st_mtime < 7 * 86400 and muse.unanswered(marker.parent, "video")]
-    if not lost:
-        return ""
-    return (f"A render submitted for {max(f.name for f in lost)} got no answer, so it may have been billed. Check "
-            "your OpenRouter activity before paying again.")
+def unsettled_elsewhere() -> str:
+    """A new episode gets a new folder, so its price question has to say what other folders would."""
+    notes = []
+    live = [job.parent.name for _, job, waiting in _waiting_jobs() if waiting]
+    if live:
+        notes.append(f"Another window is still waiting for a render of {max(live)}, already paid for. This buys "
+                     "another one.")
+    lost = [marker.parent.name for label in ("video", "probe")
+            for marker in config.RUNS_DIR.glob(f"*/{label}.unanswered.json")
+            if time.time() - marker.stat().st_mtime < 7 * 86400 and muse.unanswered(marker.parent, label)]
+    if lost:
+        notes.append(f"A render submitted for {max(lost)} got no answer, so it may have been billed. Check your "
+                     "OpenRouter activity before paying again.")
+    return " ".join(notes)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -238,14 +248,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "run":
             if waiting_render():
                 raise SystemExit(waiting_render())
-            lost = unanswered_elsewhere()
+            unsettled = unsettled_elsewhere()
             run = plan()
             pl.step_voice(st, run, use_claude=not args.no_claude)
             pl.step_direct(st, run, use_claude=not args.no_claude)
             if args.probe:
-                pl.step_probe(st, run, audio_url=args.audio_url, yes=args.yes)
+                pl.step_probe(st, run, audio_url=args.audio_url, yes=args.yes, warning=unsettled)
             pl.step_video(st, run, audio_url=args.audio_url, allow_native_voice=args.allow_native_voice, yes=args.yes,
-                          warning=lost)
+                          warning=unsettled)
             finish(run)
             if args.critique and not args.no_claude:
                 pl.step_critique(st, run)

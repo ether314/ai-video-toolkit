@@ -8,6 +8,7 @@ Muse performs the dialogue itself, so the Cartesia track is its voice reference 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import math
@@ -504,14 +505,12 @@ def _generate(
         unanswered.unlink(missing_ok=True)
         say(f"  job {job['id']} accepted.")
 
-    busy = run.p(f"{label}.collecting")      # fresh while a process is waiting for this job
-
     def tick(status: str, elapsed: float) -> None:
-        busy.touch()
         say(f"  ... {status} ({int(elapsed)}s)")
 
+    busy = run.p(f"{label}.collecting")      # locked for as long as a process is waiting for this job
+    lock = muse.hold(busy)
     try:
-        busy.touch()
         done = muse.wait(st, job["polling_url"], on_tick=tick)
         if done["status"] == "completed":
             _keep_before_overwriting(run, out_name)   # an earlier render is about to be written over
@@ -521,7 +520,10 @@ def _generate(
             f"`python vlog.py {label} --run {_shown(run.dir)}` (on the page: Collect the paid render).")
         raise
     finally:
-        busy.unlink(missing_ok=True)
+        if lock:
+            lock.close()
+            with contextlib.suppress(OSError):
+                busy.unlink()
     if done["status"] != "completed":
         pending.unlink(missing_ok=True)
         raise SystemExit(f"Muse job ended as {done['status']}: {done.get('error', 'no detail')}")
@@ -923,12 +925,13 @@ def step_critique(st: Settings, run: Run) -> dict:
     _need_script(run)
     video = run.need("muse_raw.mp4", "video")
     checks = run.read_json(run.need("frame_checks.json", "direct").name)
+    written = run.need("video_prompt.txt", "direct")
     plan = run.plan()
     frames = media.extract_frames(video, [c["t"] for c in checks], run.p("frames"))
     say("Claude is reviewing keyframes...")
     result = claude.critique_video(
         st, plan=plan,
-        video_prompt=run.p("video_prompt.txt").read_text(encoding="utf-8"),
+        video_prompt=written.read_text(encoding="utf-8"),
         frames=frames, frame_checks=checks,
     )
     run.write_json("critique.json", result)

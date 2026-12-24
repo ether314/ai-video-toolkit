@@ -102,6 +102,37 @@ def unanswered(folder: Path, label: str) -> str:
             "Check your OpenRouter activity before paying again.")
 
 
+def hold(path: Path):
+    """Take the lock that says this process is waiting for a job. The system drops it when the process ends,
+    however it ends, so a closed window leaves nothing behind that still counts. None if another has it."""
+    handle = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def held(path: Path) -> bool:
+    """Whether some process holds the lock on `path` now."""
+    if not path.is_file():
+        return False
+    handle = hold(path)
+    if handle is None:
+        return True
+    handle.close()
+    return False
+
+
 def _same_origin_video_url(st: Settings, link: str) -> str:
     prefix = f"{st.openrouter_origin}/api/v1/videos/"
     if not link.startswith(prefix):

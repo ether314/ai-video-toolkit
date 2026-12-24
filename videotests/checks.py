@@ -302,16 +302,22 @@ def check_blank(m: dict, spec: dict) -> dict:
         empty = f.get("max") is not None and all(
             f.get(high) is None or f[high] - f[low] < T["blank_range"]
             for low, high in (("min", "max"), ("umin", "umax"), ("vmin", "vmax")))
-        # One color under captions: nine tenths is flat in a clip that is not normally like that.
-        washed = f["high"] is not None and f.get("low") is not None and f["high"] - f["low"] < 4 and usual >= 40
-        return is_black(f) or empty or washed
+        return is_black(f) or empty
+
+    def washed(_, f):
+        # One color in nine tenths of the picture, in a clip that is not normally like that. It may be a
+        # dropout with a caption still on it, or a title card or a small figure on a plain wall.
+        return f.get("high") is not None and f.get("low") is not None and f["high"] - f["low"] < 4 and usual >= 40
 
     step = _step(m["frames"])
-    spans = [(a, b) for a, b in _spans(m["frames"], blank, step) if b - a >= 1.5 * step]
-    if not spans:
+    hard, every = ([(a, b) for a, b in _spans(m["frames"], test, step) if b - a >= 1.5 * step]
+                   for test in (blank, lambda i, f: blank(i, f) or washed(i, f)))
+    if not every:
         return result("blank", "technical", "No blank frames", PASS, "no black, white or flat frames")
-    status = FAIL if max(b - a for a, b in spans) >= T["blank_fail_s"] else WARN
-    return result("blank", "technical", "No blank frames", status, f"blank at {_listing(spans)}", spans)
+    status = FAIL if any(b - a >= T["blank_fail_s"] for a, b in hard) else WARN
+    detail = f"blank at {_listing(every)}" if hard else \
+        f"nearly all one color at {_listing(every)}: a dropout, or a very plain picture"
+    return result("blank", "technical", "No blank frames", status, detail, every)
 
 
 def check_flicker(m: dict, spec: dict) -> dict:
