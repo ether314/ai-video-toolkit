@@ -32,6 +32,7 @@ _SCALES = {                                    # semitones above the root
 }
 _DROP_AT = 0.29      # where the drop lands, as a fraction of the track
 _PEAK = 0.7          # -3 dBFS, headroom for audio.master
+_CLIP_DB = {"phonk": 3.0}     # how much of the drum peaks the last clipper rounds off, so the hits sit louder
 
 
 def compose(kind: str, *, bpm: float | None = None, seconds: float = 30.0, seed: int = 0) -> tuple[np.ndarray, Beats]:
@@ -40,7 +41,7 @@ def compose(kind: str, *, bpm: float | None = None, seconds: float = 30.0, seed:
     The same arguments give the same audio; another seed gives another key, riff and drum pattern.
     """
     score = _arrange(kind, bpm, seconds, seed)
-    audio = _finish(sum(_stems(score).values()))
+    audio = _finish(sum(_stems(score).values()), clip_db=_CLIP_DB.get(kind, 0.0))
     duration = score.samples / SR
     times = [i * score.spb for i in range(int(duration / score.spb) + 1) if i * score.spb < duration - 0.03]
     return audio, Beats(bpm=score.bpm, times=times, drop=4 * score.drop_bar, energy=_energy(audio, times),
@@ -165,7 +166,8 @@ def _phrase(rng: np.random.Generator, cells=_CELLS, *, low: int = -3, high: int 
     return [[(int(s), int(n), d) for s, n, d in zip(starts, rhythm, degrees)] for degrees in (a, b, a, c)]
 
 
-def _lead_in(s: _Score, rng: np.random.Generator, *, hats: float = 0.45, roll: str = "clap") -> None:
+def _lead_in(s: _Score, rng: np.random.Generator, *, hats: float = 0.45, roll: str = "clap",
+             roll_vel: float = 1.0) -> None:
     """What every build shares: quiet hats, a roll that doubles twice, a riser, and the hit on the drop."""
     drop = 4 * s.drop_bar
     for eighth in range(8 * max(s.drop_bar - 2, 0), 2 * drop - 1):   # up to the gap before the drop
@@ -173,7 +175,7 @@ def _lead_in(s: _Score, rng: np.random.Generator, *, hats: float = 0.45, roll: s
     last = drop - 4
     hits = [0, 1, 2, 2.5, 3, 3.125, 3.25, 3.375]
     for k, beat in enumerate(hits):
-        s.add(roll, last + beat, vel=0.3 + 0.6 * k / len(hits))
+        s.add(roll, last + beat, vel=roll_vel * (0.3 + 0.6 * k / len(hits)))
     start = max(drop - 8, 0)
     s.add("riser", start, beats=drop - start)
     s.add("impact", drop)
@@ -220,7 +222,8 @@ def _phonk(s: _Score, rng: np.random.Generator) -> None:
     main, turn = rng.choice(len(patterns), 2, replace=False)
     rolls = {float(b): float(_pick(rng, (0.125, 1 / 6))) for b in rng.choice((1.5, 2.5, 3.0, 3.5), 2, replace=False)}
     glide = _pick(rng, ("octave", "octave", "up"))
-    _lead_in(s, rng)
+    _lead_in(s, rng, roll_vel=0.65)
+    s.add("clap", 4 * s.drop_bar)                                   # the drop opens with everything at once
     for bar in range(s.bars):
         start, since = 4 * bar, bar - s.drop_bar
         lift = 12 if since >= 4 and since % 8 == 7 else 0
@@ -433,6 +436,15 @@ def _saturate(x: np.ndarray, drive: float) -> np.ndarray:
     return resample_poly(np.tanh(drive * up) / np.tanh(drive), 1, 4, axis=-1)[..., :x.shape[-1]]
 
 
+def _clip(x: np.ndarray, ceiling: float) -> np.ndarray:
+    """A clipper for drum peaks: untouched below 70% of `ceiling`, rounded off above it; oversampled."""
+    knee = 0.7 * ceiling
+    up = resample_poly(x, 4, 1, axis=-1)
+    over = np.maximum(np.abs(up) - knee, 0.0)
+    up = np.sign(up) * (np.minimum(np.abs(up), knee) + (ceiling - knee) * np.tanh(over / (ceiling - knee)))
+    return resample_poly(up, 1, 4, axis=-1)[..., :x.shape[-1]]
+
+
 # --------------------------------------------------------------------------- instruments (mono or (2, n), peak near 1)
 def _kick(rng, *, base: float = 49.0, punch: float = 150.0, decay: float = 0.11, drive: float = 2.2) -> np.ndarray:
     t = _time(3.2 * decay)
@@ -451,6 +463,33 @@ def _clap(rng) -> np.ndarray:
     noise = rng.standard_normal((2, t.size))
     noise = 0.75 * noise[:1] + 0.25 * noise            # mostly centered, a little wide
     return _shape(0.55 * _filter(noise, "bandpass", 900, 4200) * env, 0.0005, 0.02)
+
+
+def _phonk_kick(rng) -> np.ndarray:
+    """A beater click, a knock that falls from 370 Hz, then a long driven body settling at 52 Hz."""
+    t = _time(0.34)
+    pitch = 52 + 110 * np.exp(-t / 0.032) + 210 * np.exp(-t / 0.006)
+    level = np.exp(-np.maximum(t - 0.075, 0) / 0.085) * np.minimum(t / 0.0008, 1.0)
+    body = _saturate(np.sin(2 * np.pi * np.cumsum(pitch) / SR), 2.8) * level
+    click = _filter(rng.standard_normal(t.size), "bandpass", 2000, 7000) * np.exp(-t / 0.004)
+    out = _shape(body + 0.6 * click, 0.0006, 0.04)
+    return out / np.abs(out).max()
+
+
+def _phonk_clap(rng) -> np.ndarray:
+    """A clap stacked on a snare: bright wide noise over a 190 Hz thwack, driven so that it stays thick."""
+    t = _time(0.36)
+    env = sum(np.where(t >= at, np.exp(-np.maximum(t - at, 0) / 0.006), 0.0) * np.clip((t - at) / 0.0004, 0, 1)
+              for at in (0.0, 0.01, 0.02))
+    env = env + np.where(t >= 0.028, np.exp(-np.maximum(t - 0.028, 0) / 0.09), 0.0) * np.clip((t - 0.028) / 0.001, 0, 1)
+    noise = rng.standard_normal((2, t.size))
+    noise = 0.55 * noise[:1] + 0.45 * noise            # wide: the two sides only partly agree
+    crack = _filter(noise, "bandpass", 1100, 9000) * env + 0.35 * _filter(noise, "highpass", 6000) * np.exp(-t / 0.07)
+    thwack = np.sin(2 * np.pi * np.cumsum(190 + 170 * np.exp(-t / 0.008)) / SR) * np.exp(-t / 0.055)
+    out = 0.8 * crack + 0.75 * thwack * np.minimum(t / 0.0006, 1.0)
+    out = _filter(_saturate(out / np.abs(out).max(), 2.6), "lowpass", 12000, order=3)     # thick, not fizzy
+    out = _shape(out, 0.0004, 0.05)
+    return out / np.abs(out).max()
 
 
 def _snare(rng) -> np.ndarray:
@@ -603,14 +642,26 @@ def _bass808(notes: list[_Note], spb: float, n: int, *, drive: float, decay: flo
 
 
 # --------------------------------------------------------------------------- effects and buses
-def _play(s: _Score, part: str, voice, gain: float = 1.0, pan: float = 0.0) -> np.ndarray:
-    """Every note of a part, played by `voice(note)` into a stereo bus the length of the track."""
+def _play(s: _Score, part: str, voice, gain: float = 1.0, pan: float = 0.0, choke: bool = False) -> np.ndarray:
+    """Every note of a part, played by `voice(note)` into a stereo bus the length of the track.
+
+    With `choke` a hit cuts off the one still ringing, so two low drum bodies never fight each other.
+    """
     out = np.zeros((2, s.samples))
     sides = gain * np.array([[1.0 - max(pan, 0.0)], [1.0 + min(pan, 0.0)]])
-    for note in s.parts.get(part, []):
+    notes = s.parts.get(part, [])
+    if choke:
+        notes = sorted(notes, key=lambda note: note.beat)
+    for i, note in enumerate(notes):
         sound = np.atleast_2d(voice(note)) * note.vel
         start = int(round(note.beat * s.spb * SR))
         length = min(sound.shape[1], s.samples - start)
+        if choke and i + 1 < len(notes):
+            room = int(round(notes[i + 1].beat * s.spb * SR)) - start
+            if room < length:
+                length, fade = room, min(int(0.004 * SR), room)
+                sound = np.array(sound[:, :length])
+                sound[:, length - fade:] *= np.linspace(1.0, 0.0, fade)
         if length > 0:
             out[:, start:start + length] += sides * sound[:, :length]
     return out
@@ -645,11 +696,16 @@ def _echo(x: np.ndarray, seconds: float, level: float, repeats: int = 4) -> np.n
     return _filter(out, "bandpass", 300, 6000, order=1)
 
 
-def _duck(s: _Score, part: str, depth: float, hold: float, release: float) -> np.ndarray:
-    """A gain curve that gets out of the way of every hit of `part` (sidechain)."""
-    attack = int(0.004 * SR)
+def _duck(s: _Score, part: str, depth: float, hold: float, release: float, attack: float = 0.004,
+          gap: float = 0.0) -> np.ndarray:
+    """A gain curve that gets out of the way of every hit of `part` (sidechain).
+
+    It starts `attack` seconds early and, with `gap`, is already all the way down that long before the hit.
+    """
+    attack, gap = int(attack * SR), int(gap * SR)
     fall = np.linspace(1.0, 0.0, int(release * SR)) ** 2
-    shape = np.concatenate([np.linspace(0.0, 1.0, attack, endpoint=False), np.ones(int(hold * SR)), fall])
+    into = np.linspace(0.0, 1.0, attack - gap, endpoint=False)
+    shape = np.concatenate([into, np.ones(gap + int(hold * SR)), fall])
     amount = np.zeros(s.samples + attack)
     for note in s.parts.get(part, []):
         start = int(round(note.beat * s.spb * SR))      # `amount` begins `attack` samples early
@@ -700,12 +756,14 @@ def _one_shot(sound: np.ndarray):
     return lambda note: sound
 
 
-def _drum_bus(s: _Score, rng, levels: dict[str, float], kick: np.ndarray | None = None) -> dict[str, np.ndarray]:
-    """Kick, clap or snare, and hats, which most styles share."""
+def _drum_bus(s: _Score, rng, levels: dict[str, float], kick: np.ndarray | None = None,
+              claps: list[np.ndarray] | None = None) -> dict[str, np.ndarray]:
+    """Kick, clap or snare, and hats, which most styles share. A kick or claps of its own replace the plain ones."""
     hats = [_hat(rng) for _ in range(5)]
-    claps = [_clap(rng) for _ in range(3)]
+    own = claps is not None
+    claps = claps if own else [_clap(rng) for _ in range(3)]
     buses = {
-        "kick": _play(s, "kick", _one_shot(_kick(rng) if kick is None else kick), levels["kick"]),
+        "kick": _play(s, "kick", _one_shot(_kick(rng) if kick is None else kick), levels["kick"], choke=own),
         "clap": _play(s, "clap", lambda note: _pick(rng, claps), levels.get("clap", 0.0)),
         "hats": _play(s, "hat", lambda note: _pick(rng, hats), levels["hat"], pan=0.15)
         + _play(s, "openhat", lambda note: _hat(rng, 0.11, note.beats * s.spb), levels["hat"], pan=-0.2),
@@ -719,13 +777,18 @@ def _drum_bus(s: _Score, rng, levels: dict[str, float], kick: np.ndarray | None 
 
 
 def _mix_phonk(s: _Score, rng) -> dict[str, np.ndarray]:
-    buses = _drum_bus(s, rng, {"kick": 0.9, "clap": 0.8, "hat": 0.32, "impact": 0.4},
-                      _kick(rng, base=52.0, punch=160.0, decay=0.075, drive=2.4))
+    # The drums lead: the 808 lets go just before each kick and stays down while it hits, and the riff ducks under
+    # both the kick and the clap.
+    claps = [_phonk_clap(rng) for _ in range(3)]
+    buses = _drum_bus(s, rng, {"kick": 1.0, "clap": 0.95, "hat": 0.45, "impact": 0.5, "crash": 0.18},
+                      _phonk_kick(rng), claps)
+    buses["clap"] = buses["clap"] + _reverb(buses["clap"], 0.35, 0.16, damping=9000)
     bass = _bass808(s.parts.get("808", []), s.spb, s.samples, drive=3.2, decay=0.9)
-    buses["bass"] = 0.38 * np.stack([bass, bass]) * _duck(s, "kick", 0.94, 0.07, 0.1)
-    bell = _play(s, "cowbell", lambda note: _cowbell(_hz(note.midi), note.beats * s.spb), 0.38)
-    bell = bell + _echo(bell, 0.75 * s.spb, 0.38, 3) + _reverb(bell, 1.1, 0.22)
-    buses["lead"] = _open_up(s, bell, 900, 8000) * _duck(s, "kick", 0.3, 0.03, 0.1)
+    buses["bass"] = 0.34 * np.stack([bass, bass]) * _duck(s, "kick", 0.98, 0.09, 0.11, attack=0.065, gap=0.03)
+    bell = _play(s, "cowbell", lambda note: _cowbell(_hz(note.midi), note.beats * s.spb), 0.25)
+    bell = bell + _echo(bell, 0.75 * s.spb, 0.3, 3) + _reverb(bell, 1.1, 0.16)
+    buses["lead"] = (_open_up(s, bell, 900, 8000, level=0.7) * _duck(s, "kick", 0.55, 0.05, 0.12, attack=0.03, gap=0.012)
+                     * _duck(s, "clap", 0.72, 0.07, 0.12, attack=0.03, gap=0.012))
     return buses
 
 
@@ -799,9 +862,12 @@ def _mix_cinematic(s: _Score, rng) -> dict[str, np.ndarray]:
 _MIXES = {"phonk": _mix_phonk, "trap": _mix_trap, "synthwave": _mix_synthwave, "cinematic": _mix_cinematic}
 
 
-def _finish(mix: np.ndarray) -> np.ndarray:
+def _finish(mix: np.ndarray, clip_db: float = 0.0) -> np.ndarray:
     """No DC or rumble, a little glue on the peaks, faded ends, and a fixed peak well under full scale."""
     out = _filter(mix, "highpass", 27)
+    out = out / max(float(np.abs(out).max()), 1e-9)
+    if clip_db:
+        out = _clip(out, 10 ** (-clip_db / 20))
     out = _saturate(out / max(float(np.abs(out).max()), 1e-9), 1.2)
     out = _shape(out, 0.002, 0.03)
     return (out * (_PEAK / max(float(np.abs(out).max()), 1e-9))).astype(np.float32)

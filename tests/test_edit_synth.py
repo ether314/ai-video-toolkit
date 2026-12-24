@@ -43,6 +43,10 @@ def low(y: np.ndarray) -> np.ndarray:
     return sosfiltfilt(butter(4, 150, "lowpass", fs=SR, output="sos"), y.mean(axis=0))
 
 
+def band(y: np.ndarray, lo: float, hi: float) -> np.ndarray:
+    return sosfiltfilt(butter(4, [lo, hi], "bandpass", fs=SR, output="sos"), y.mean(axis=0))
+
+
 def strongest_hz(y: np.ndarray) -> float:
     y = np.atleast_2d(y).mean(axis=0)
     size = 1 << 18
@@ -161,6 +165,8 @@ class ComposeTest(unittest.TestCase):
                 out = audio.master(track(kind)[0])
                 self.assertAlmostEqual(audio._loudness(out), -14.0, delta=0.5)
                 self.assertLessEqual(float(np.abs(out).max()), 10 ** (audio.TRUE_PEAK_DB / 20))
+                flat = np.abs(out) >= 0.999 * np.abs(out).max()
+                self.assertLess(int(flat.sum()), 20, "no flat tops from hard clipping")
 
 
 @unittest.skipUnless(HAVE, "librosa/pedalboard not installed")
@@ -208,7 +214,7 @@ class SoundTest(unittest.TestCase):
         hits = (synth._kick(rng), synth._clap(rng), synth._snare(rng), synth._hat(rng), synth._tom(rng, 45),
                 synth._taiko(rng, 40), synth._boom(rng, 50.0), synth._crash(rng, 1.0), synth._riser(rng, 1.0),
                 synth._swell(rng, 1.0), synth._cowbell(600.0, 0.2), synth._bell(600.0, 0.2), synth._lead(300.0, 0.2),
-                synth._braam(rng, 80.0, 1.0))
+                synth._braam(rng, 80.0, 1.0), synth._phonk_kick(rng), synth._phonk_clap(rng))
         for number, sound in enumerate(hits):
             with self.subTest(number=number):
                 self.assertEqual(float(np.abs(np.atleast_2d(sound)[:, [0, -1]]).max()), 0.0)
@@ -241,6 +247,33 @@ class SoundTest(unittest.TestCase):
                 for start, end in ((0.0, 0.08), (0.08, 0.16), (0.16, 0.25)):     # and they never cancel
                     together = energy(kick + bass, start, end)
                     self.assertGreater(together, 0.8 * (energy(kick, start, end) + energy(bass, start, end)))
+
+    def test_phonk_drums_hit_out_of_the_mix(self):
+        for seed in (0, 4, 11):
+            with self.subTest(seed=seed):
+                score = synth._arrange("phonk", None, 30.0, seed)
+                drop = 4 * score.drop_bar
+                for part in ("kick", "clap"):
+                    self.assertIn(drop, [n.beat for n in score.parts[part]], f"the drop opens with a {part}")
+
+                def hits(part):
+                    return [round(n.beat * score.spb * SR) for n in score.parts[part] if drop < n.beat < score.total_beats - 1]
+
+                def rise(y, a, after, before):
+                    return db(y[a + int(after[0] * SR):a + int(after[1] * SR)]) \
+                        - db(y[a + int(before[0] * SR):a + int(before[1] * SR)])
+
+                # The 808 gets out of the way first, so each kick jumps up out of the low end.
+                low_end = band(track("phonk", seed)[0], 35, 150)
+                jumps = [rise(low_end, a, (0.01, 0.06), (-0.025, -0.005)) for a in hits("kick")]
+                self.assertGreater(float(np.median(jumps)), 18.0)          # about 5 dB when the drums were weak
+
+                # And the backbeat stands well over everything else in its own range, the riff included.
+                stems = synth._stems(score)
+                clap = band(stems["clap"], 1500, 6000)
+                rest = band(sum(bus for name, bus in stems.items() if name != "clap"), 1500, 6000)
+                over = [db(clap[a:a + int(0.08 * SR)]) - db(rest[a:a + int(0.08 * SR)]) for a in hits("clap")]
+                self.assertGreater(float(np.median(over)), 12.0)           # about 5 dB when the drums were weak
 
 
 if __name__ == "__main__":
