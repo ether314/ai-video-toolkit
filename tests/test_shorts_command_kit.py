@@ -176,6 +176,15 @@ class KitTest(unittest.TestCase):
         (top, left), (bottom, right) = changed.min(axis=0), changed.max(axis=0)
         self.assertTrue(left >= 112 and right <= 948 and top >= 412 and bottom <= 1256, (left, top, right, bottom))
 
+    def test_a_time_at_the_very_end_takes_a_late_frame_and_says_which(self):
+        black = make_video(self.folder / "start.mp4", picture="color=c=black", size="540x960", seconds=2)
+        grey = make_video(self.folder / "end.mp4", picture="color=c=gray", size="540x960", seconds=2)
+        media = postkit.Media(join(self.folder / "late.mp4", [black, grey]))
+        picture = self.out / "late.jpg"
+        moment, _ = postkit.thumbnail(media, picture, at=media.duration - 0.001)
+        self.assertGreater(moment, 3.0)                       # not the first frame under a late time
+        self.assertGreater(float(cv2.imread(str(picture)).mean()), 60)
+
     def test_without_the_drawing_package_the_title_is_skipped_and_said_so(self):
         with mock.patch.dict(sys.modules, {"PIL": None}):
             code, out = self.kit()
