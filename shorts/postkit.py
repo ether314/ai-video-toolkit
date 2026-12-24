@@ -273,18 +273,20 @@ def pick_time(media: Media) -> float:
 
 
 def _still(media: Media, at: float, width: int, height: int):
-    """The frame at `at`, whole, on a blurred copy of itself where its shape is not the target's."""
+    """The frame at `at`, whole, on a blurred copy of itself where its shape is not the target's. Returns
+    (image, the second it was taken from): no frame starts in the last moments of a video, so a time there
+    steps back."""
     import numpy as np
 
     graph = (f"[0:v:0]scale='trunc(iw*sar/2)*2':ih,setsar=1,split[a][b];"
              f"[a]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},boxblur=24[bg];"
              f"[b]scale={width}:{height}:force_original_aspect_ratio=decrease[fg];"
              f"[bg][fg]overlay=(W-w)/2:(H-h)/2[v]")
-    for moment in (at, 0.0):
+    for moment in (at, max(0.0, at - 0.5), 0.0):
         raw = media._decode(["-ss", f"{moment:.3f}", "-i", str(media.path), "-filter_complex", graph, "-map", "[v]",
                              "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"])
         if len(raw) == width * height * 3:
-            return np.frombuffer(raw, np.uint8).reshape(height, width, 3).copy()
+            return np.frombuffer(raw, np.uint8).reshape(height, width, 3).copy(), moment
     raise ValueError(f"no picture could be read from {media.path.name}")
 
 
@@ -368,7 +370,7 @@ def thumbnail(media: Media, path: Path, title: str = "", at: float | None = None
         at = pick_time(media)
     elif not 0 <= at < media.duration:
         raise ValueError(f"the thumbnail time must be between 0 and {media.duration:.1f} s")
-    image = _still(media, at, width, height)
+    image, at = _still(media, at, width, height)
     why = "no title was given"
     if title:
         left, top, right, bottom = media.spec.get("safe_zone", "strict", [120, 270, 940, 1248])
