@@ -129,6 +129,16 @@ class RightsTest(Case):
                 "timeline": plan("stock/7.mp4")}
         self.assertEqual(self.status("rights", meta), "pass")
 
+    def test_with_no_file_named_every_credit_needs_a_license(self):
+        for credit in ({"filename": "7.mp4", "provider": "pexels", "license": ""}, {"filename": "7.mp4"}):
+            for meta in ({"credits": [credit]}, {"credits": [credit], "timeline": plan()}):
+                result = self.result("rights", meta)
+                self.assertEqual((result.status, result.measured), ("fail", 1), meta)
+
+    def test_a_download_the_timeline_does_not_use_is_ignored(self):
+        meta = {"assets": [record("/m/a.mp4")], "credits": [{"filename": "unused.mp4"}], "timeline": plan("/m/a.mp4")}
+        self.assertEqual(self.status("rights", meta), "pass")
+
     def test_a_namesake_in_another_folder_is_not_covered(self):
         meta = {"assets": [record("/mine/a.mp4")], "timeline": plan("/theirs/a.mp4")}
         self.assertEqual(self.status("rights", meta), "fail")
@@ -209,6 +219,10 @@ class ExpertAdviceTest(Case):
                      "The history of the stock exchange.", "Buy this lamp."):
             self.assertEqual(self.status("expert_advice", {"ai_persona": True, "caption": text}), "pass", text)
 
+    def test_advice_is_still_found_beside_text_that_cannot_be_read(self):
+        meta = {"ai_persona": True, "caption": "今すぐ全財産を投資すべきだと思います。 You should buy bitcoin."}
+        self.assertEqual(self.status("expert_advice", meta), "fail")
+
     def test_captions_on_screen_and_the_script_are_read(self):
         meta = {"ai_persona": True, "timeline": plan("a.mp4", texts=("you should", "buy bitcoin now"))}
         self.assertEqual(self.status("expert_advice", meta), "fail")
@@ -218,6 +232,13 @@ class ExpertAdviceTest(Case):
     def test_what_cannot_be_read_is_skipped(self):
         self.assertEqual(self.status("expert_advice", {"ai_persona": True}), "skip")
         self.assertEqual(self.status("expert_advice", {"ai_persona": True, "caption": "今すぐ投資"}), "skip")
+        for more in ({"hashtags": ["fyp"]}, {"title": "#fyp"}):
+            meta = {"ai_persona": True, "caption": "今すぐ全財産を投資すべき #AI", **more}
+            self.assertEqual(self.status("expert_advice", meta), "skip", more)
+        meta = {"ai_generated": True, "caption": "速報：月が消えた #AI", "hashtags": ["fyp"]}
+        self.assertEqual(self.status("deceptive_wording", meta), "skip")
+        meta["hashtags"] = ["breakingnews"]
+        self.assertEqual(self.status("deceptive_wording", meta), "fail")
 
 
 class DeceptiveWordingTest(Case):
@@ -228,12 +249,18 @@ class DeceptiveWordingTest(Case):
         meta = {"ai_generated": True, "hashtags": ["breakingnews"]}
         self.assertEqual(self.status("deceptive_wording", meta), "fail")
 
+    def test_a_breaking_banner_opens_a_line_sentence_or_caption(self):
+        for meta in ({"caption": "\U0001F6A8 BREAKING: the moon is gone"}, {"caption": "Wait. Breaking! It is gone"},
+                     {"timeline": plan("a.mp4", texts=("watch this", "BREAKING: it is gone"))}):
+            self.assertEqual(self.status("deceptive_wording", {"ai_generated": True, **meta}), "fail", meta)
+
     def test_elsewhere_it_warns(self):
         self.assertEqual(self.status("deceptive_wording", {"title": "Breaking news from our street"}), "warn")
 
     def test_ordinary_text_passes(self):
-        for text in ("A record-breaking! jump", "Our record-breaking news", "Breaking bread with friends", "This is the president's desk",
-                     "What if the moon vanished?"):
+        for text in ("A record-breaking! jump", "Our record-breaking news", "Breaking bread with friends",
+                     "This is the president\u2019s desk", "What if the moon vanished?", "My heart is breaking!",
+                     "Record breaking! Watch this"):
             self.assertEqual(self.status("deceptive_wording", {"ai_generated": True, "caption": text}), "pass", text)
 
 

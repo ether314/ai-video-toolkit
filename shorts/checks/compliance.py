@@ -146,7 +146,9 @@ def rights(media):
             covered += about
         else:
             lacking.append(src)
-    for record in _dicts(media.meta.get("assets"), "assets"):          # listed, though no clip or track names it
+    # Listed assets count though no clip or track names them. Credits count only when no file is named at all:
+    # credits.json also lists downloads the video did not use.
+    for record in _dicts(media.meta.get("assets"), "assets") if used else records:
         if not _licensed(record) and record not in covered:
             name = _named(record) or "an unnamed asset"
             if not any(os.path.basename(name) == os.path.basename(src) for src in lacking):
@@ -219,22 +221,34 @@ def post_limits(media):
 
 
 # ------------------------------------------------------------------ risky claims
+def _on_screen(meta: dict) -> list:
+    """The timeline's texts, in the order they are shown."""
+    return sorted(_dicts(_timeline(meta).get("texts"), "timeline texts"), key=lambda t: t.get("start") or 0)
+
+
+def _plain(text: str) -> str:
+    return text.replace("\u2019", "'")
+
+
 def _written(meta: dict) -> list[str]:
     """Every piece of text that will be read or heard. Captions on screen are read on as one passage."""
     fields = [_text(meta, key) for key in ("title", "caption", "script", "say", "narration")]
     fields.append(" ".join(_declared_tags(meta)))
     captions = []
-    for item in sorted(_dicts(_timeline(meta).get("texts"), "timeline texts"), key=lambda t: t.get("start") or 0):
+    for item in _on_screen(meta):
         (captions if item.get("role", "caption") == "caption" else fields).append(_text(item, "text"))
     fields.append(" ".join(captions))
-    return [field.replace("\u2019", "'") for field in fields if field.strip()]
+    return [_plain(field) for field in fields if field.strip()]
 
 
-def _readable(fields: list) -> str:
-    """Why the wording cannot be judged, or "" when it can."""
-    if not fields:
+def _readable(meta: dict) -> str:
+    """Why finding nothing proves nothing, or "" when it does. Judged on the prose: hashtags and mentions are often
+    English on a post that is not."""
+    prose = " ".join(_written({**meta, "hashtags": None}))
+    letters = [c for c in re.sub(r"[#@]\w+", " ", prose) if c.isalpha()]
+    if not letters:
         return "no written text to read"
-    if not any(re.search("[A-Za-z]", field) for field in fields):
+    if 2 * sum(c.isascii() for c in letters) <= len(letters):
         return "only English wording can be checked"
     return ""
 
@@ -291,12 +305,11 @@ def expert_advice(media):
     made, persona = _ai_made(media), _flag(media.meta, "ai_persona")
     if persona is False or (persona is None and made is False):
         return passed("no AI persona")
-    fields = _written(media.meta)
-    why_not = _readable(fields)
-    if why_not:
-        return skipped(why_not)
-    topics, excerpts = _advice(fields)
+    topics, excerpts = _advice(_written(media.meta))
     if not topics:
+        why_not = _readable(media.meta)
+        if why_not:
+            return skipped(why_not)
         return passed("no advice wording in the written text (English patterns; speech is not read)")
     message = f"reads as {', '.join(topics)} advice: \"{excerpts[0]}\""
     expected = "no expert advice from an AI persona"
@@ -308,7 +321,9 @@ def expert_advice(media):
 
 _DECEPTIVE = {
     "invented news": re.compile(
-        r"(?<![\w-])breaking\s*[:!|]|(?<![\w-])breaking[\s_-]*news\b|\bthis just in\b|\bjust in\s*:|\bnews ?(?:flash|alert)\b|"
+        # a "BREAKING:" banner opens a line or sentence, maybe after an emoji: "my heart is breaking!" is no banner
+        _START + r"[^\w.!?\n]*breaking\s*[:!|]|"
+        r"(?<![\w-])breaking[\s_-]*news\b|\bthis just in\b|\bjust in\s*:|\bnews ?(?:flash|alert)\b|"
         r"\bofficials? (?:have |has )?(?:confirm|announce)(?:s|ed)?\b|\b(?:has|have) officially "
         r"(?:announced|confirmed)\b|\bleaked (?:footage|video|audio|clip)\b", re.IGNORECASE),
     "impersonation": re.compile(
@@ -324,12 +339,14 @@ _DECEPTIVE = {
 def deceptive_wording(media):
     made = _ai_made(media)
     fields = _written(media.meta)
-    why_not = _readable(fields)
-    if why_not:
-        return skipped(why_not)
-    found = [(kind, match.group(0)) for field in fields for kind, pattern in _DECEPTIVE.items()
+    # each on-screen text also by itself: a banner may open a caption in the middle of the joined passage
+    fields += [_plain(_text(item, "text")) for item in _on_screen(media.meta)]
+    found = [(kind, match.group(0).strip()) for field in fields for kind, pattern in _DECEPTIVE.items()
              for match in pattern.finditer(field)]
     if not found:
+        why_not = _readable(media.meta)
+        if why_not:
+            return skipped(why_not)
         return passed("no news or impersonation wording in the written text (English patterns; speech is not read)")
     kinds = " and ".join(sorted({kind for kind, _ in found}))
     words = list(dict.fromkeys(word for _, word in found))[:3]
