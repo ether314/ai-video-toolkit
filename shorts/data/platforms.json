@@ -1,0 +1,26 @@
+{
+  "comment": "Per-platform thresholds read by checks as spec.get(group, key). A platform lists only what differs from default. Sources and confidence: docs/research/platforms.md (many are convention or heuristic: tune them on real results).",
+  "platforms": {
+    "default": {
+      "delivery.frame": {"width": 1080, "height": 1920},
+      "delivery.duration": {"hard_min_s": 3, "min_s": 6, "ideal_max_s": 60, "max_s": 180},
+      "delivery.frame_rate": {"min_fps": 23.0, "max_fps": 60.1},
+      "delivery.file": {"max_mb": 300, "min_video_mbps": 3, "max_video_mbps": 25},
+      "audio.loudness": {"target_lufs": -14.0, "pass_within": 2.0, "fail_beyond": 6.0},
+      "audio.true_peak": {"max_dbtp": -1.0},
+      "safe_zone": {
+        "comment": "pixel boxes on 1080x1920 as [left, top, right, bottom]; strict warns, hard fails",
+        "strict": [120, 270, 940, 1248],
+        "hard": [65, 192, 940, 1436]
+      },
+      "post": {"max_caption_chars": 2200, "max_title_chars": 100, "max_hashtags": 5, "good_hashtags": [3, 5]}
+    },
+    "tiktok": {},
+    "reels": {
+      "post": {"max_hashtags": 5, "max_mentions": 20}
+    },
+    "shorts": {
+      "post": {"max_caption_chars": 5000, "max_hashtags": 60, "good_hashtags": [1, 5]}
+    }
+  }
+}

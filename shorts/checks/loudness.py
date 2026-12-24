@@ -1,0 +1,53 @@
+"""Is the sound at the level the platforms play, without clipping?"""
+from __future__ import annotations
+
+import re
+import subprocess
+
+from shorts.checks import check, failed, passed, warned
+
+
+def measure(media) -> dict:
+    """Integrated loudness (LUFS) and true peak (dBTP) by ffmpeg's EBU R128 meter; None for silence."""
+    def make():
+        out = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-i", str(media.path), "-map", "0:a:0",
+             "-af", "ebur128=peak=true:framelog=verbose", "-f", "null", "-"],
+            capture_output=True, encoding="utf-8", errors="replace",
+        )
+        if out.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed: {out.stderr.strip()[-300:]}")
+        summary = out.stderr.split("Summary:")[-1]
+        loud = re.search(r"I:\s+(-?[\d.]+) LUFS", summary)
+        peak = re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", summary)
+        lufs = float(loud.group(1)) if loud and float(loud.group(1)) > -69.0 else None
+        dbtp = float(peak.group(1)) if peak and peak.group(1) != "-inf" else None
+        return {"lufs": lufs, "true_peak": dbtp}
+    return media.cached("loudness", make)
+
+
+@check("audio.loudness", category="audio", summary="Loudness near -14 LUFS", needs=("audio",), weight=1.5)
+def loudness(media):
+    target = media.spec.get("audio.loudness", "target_lufs", -14.0)
+    close = media.spec.get("audio.loudness", "pass_within", 2.0)
+    far = media.spec.get("audio.loudness", "fail_beyond", 6.0)
+    lufs = measure(media)["lufs"]
+    expected = f"{target:g} LUFS +/- {close:g}"
+    if lufs is None:
+        return failed("the audio track is silent", expected=expected)
+    if abs(lufs - target) <= close:
+        return passed(measured=lufs, expected=expected)
+    result = failed if abs(lufs - target) > far else warned
+    return result("too quiet" if lufs < target else "too loud", measured=lufs, expected=expected,
+                  fixes=("audio.normalize",))
+
+
+@check("audio.true_peak", category="audio", summary="Peaks leave headroom for re-encoding", needs=("audio",))
+def true_peak(media):
+    ceiling = media.spec.get("audio.true_peak", "max_dbtp", -1.0)
+    peak = measure(media)["true_peak"]
+    if peak is None or peak <= ceiling:
+        return passed(measured=peak, expected=f"<= {ceiling:g} dBTP")
+    result = failed if peak > 0 else warned
+    return result("peaks may distort after upload", measured=peak, expected=f"<= {ceiling:g} dBTP",
+                  fixes=("audio.normalize",))

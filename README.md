@@ -2,8 +2,18 @@
 
 Tools for making short vertical videos with Meta's Muse Video 2, and for checking them before you post.
 
+The toolkit is growing into a general short-form pipeline, `shorts.py`: AI clips and stock photos in; checked,
+repaired 9:16 videos out. See [docs/PIPELINE.md](docs/PIPELINE.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+
+```
+python shorts.py list                              # the checks, fixes, formats and sources there are
+python shorts.py check clip.mp4 --platform tiktok
+python shorts.py fix clip.mp4 -o better.mp4
+```
+
 | Part | What it does | Language |
 |---|---|---|
+| `shorts/` + `shorts.py` | The short-form pipeline: quality checks, automatic fixes, formats, sources | Python |
 | `fightflow/` | Checks an action scene's plan before you pay for a render, then measures whether the cuts in the finished clip flow | Node |
 | `vlogkit/` + `vlog.py` | Turns one photo and a cloned voice into a 30-second vlog: script, voice, render, captions, repair | Python |
 | `editkit/` + `edit.py` | Cuts beat-synced TikTok edits from a song and a folder of clips | Python |
