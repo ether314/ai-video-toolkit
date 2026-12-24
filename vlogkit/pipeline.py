@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import shutil
@@ -35,6 +36,14 @@ def say(message: str = "") -> None:
     print(message, flush=True)
 
 
+def _shown(path: Path) -> str:
+    """A path for a message: from where the command was run, when the file is under there."""
+    try:
+        return str(path.relative_to(Path.cwd()))
+    except ValueError:
+        return str(path)
+
+
 def _keep(run: "Run") -> None:
     """Copy what this run holds into the asset library. A failure here never stops a step: the run folder is
     untouched, and `python assets.py index` picks it up later."""
@@ -45,6 +54,31 @@ def _keep(run: "Run") -> None:
             library.record_run(run.dir)
     except Exception as err:                          # noqa: BLE001
         say(f"  note: not added to the asset library yet ({type(err).__name__}: {str(err)[:200]})")
+
+
+def _keep_before_overwriting(run: "Run", *names: str) -> None:
+    """Keep the videos that a step is about to write over. Each one the library does not hold afterward (it
+    failed, it does not keep a file of that name, or the run is not in its folder) is copied to replaced/."""
+    from assetlib import library
+    from videotests import cases
+
+    _keep(run)
+    for name in names:
+        old = run.p(name)
+        if not old.is_file() or not old.stat().st_size:
+            continue
+        sha = cases.file_hash(old)
+        try:
+            if library.file_of(library.get(sha)).is_file():
+                continue
+        except Exception:                             # noqa: BLE001 - not there, or the library cannot say
+            pass
+        copy = run.p("replaced") / f"{sha[:8]}-{name}"
+        if not copy.is_file():
+            copy.parent.mkdir(exist_ok=True)
+            with media.whole_file(copy) as part:
+                shutil.copy2(old, part)
+            say(f"  the {name} that was there is copied to replaced/")
 
 
 def _set_aside(run: "Run", name: str, replacement: str) -> None:
@@ -64,8 +98,17 @@ class Run:
     @staticmethod
     def create(slug: str, root: Path | None = None) -> "Run":
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        path = (root or RUNS_DIR) / f"{stamp}-{re.sub(r'[^a-z0-9]+', '-', slug.lower()).strip('-')[:30] or 'vlog'}"
-        (path / "lines").mkdir(parents=True)
+        name = f"{stamp}-{re.sub(r'[^a-z0-9]+', '-', slug.lower()).strip('-')[:30] or 'vlog'}"
+        for number in range(1, 100):                  # two of a kind can be made within one second
+            path = (root or RUNS_DIR) / (name if number == 1 else f"{name}-{number}")
+            try:
+                path.mkdir(parents=True)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise ConfigError(f"could not make a new run folder called {name}")
+        (path / "lines").mkdir()
         return Run(path)
 
     @staticmethod
@@ -84,7 +127,24 @@ class Run:
         return self.dir / name
 
     def read_json(self, name: str):
-        return json.loads(self.p(name).read_text(encoding="utf-8"))
+        try:
+            return json.loads(self.p(name).read_text(encoding="utf-8"))
+        except ValueError as err:
+            raise ConfigError(f"{name} in {self.dir.name} is not valid JSON: {err}") from None
+
+    def plan(self, *, scene: bool = False) -> dict:
+        """plan.json, which can be edited by hand: a missing or oddly shaped one gets a plain message.
+        `scene` also asks for what the video prompt is written from."""
+        if not self.p("plan.json").is_file():
+            raise ConfigError(f"plan.json is missing in {self.dir.name}, so this run has no script. Put the file back "
+                              "(an earlier version may be in previous/), or start a new video.")
+        try:      # utf-8-sig: Windows Notepad may put a byte order mark in front
+            plan = pb.readable_plan(json.loads(self.p("plan.json").read_text(encoding="utf-8-sig")))
+            if scene:
+                pb.check_scene(plan)
+        except ValueError as err:
+            raise ConfigError(f"plan.json in {self.dir.name} cannot be used: {err}") from None
+        return plan
 
     def write_json(self, name: str, obj) -> None:
         self.p(name).write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -103,9 +163,10 @@ class Run:
 def confirm(yes: bool, message: str) -> None:
     """Gate before anything that costs real money."""
     if yes:
-        say(f"{message}  [--yes]")
+        say(f"{message}  Going ahead.")
         return
-    refusal = f"{message}\nRefusing to spend without confirmation; re-run with --yes."
+    refusal = (f"{message}\nRefusing to spend without confirmation, so nothing was submitted. Start the step again "
+               "(the page shows the price first; in a terminal, add --yes).")
     # On Windows a NUL stdin still reports isatty() == True, so EOF must be handled as well.
     if not sys.stdin or not sys.stdin.isatty():
         raise SystemExit(refusal)
@@ -115,6 +176,21 @@ def confirm(yes: bool, message: str) -> None:
         raise SystemExit(refusal) from None
     if answer.strip().lower() not in ("y", "yes"):
         raise SystemExit("Cancelled. Nothing was spent.")
+
+
+def _agree_price(st: Settings, what: str, seconds: int, *, yes: bool, max_usd: float | None) -> None:
+    """Show what a render costs now and get it agreed. `max_usd` is the price someone was shown earlier:
+    a render that costs more than that is refused, even with `yes`."""
+    live = muse.live_price(st)
+    price = live or muse.PUBLISHED_PRICE
+    cost = seconds * price
+    message = f"{what} at ${price:.2f}/s = about ${cost:.2f}."
+    if not live:
+        message += " (The live price could not be read; this is the published rate.)"
+    if max_usd is not None and round(cost, 2) > max_usd + 1e-9:
+        raise SystemExit(f"{message}\nThat is more than the ${max_usd:.2f} that was agreed to (--max-usd), so nothing "
+                         "was submitted. Check the price again.")
+    confirm(yes, message)
 
 
 # --------------------------------------------------------------------------- 1. plan
@@ -144,7 +220,7 @@ def step_plan(
     if plan_file:
         say(f"Using your plan file {plan_file.name} (no Claude call).")
         try:
-            plan = json.loads(plan_file.read_text(encoding="utf-8"))
+            plan = json.loads(plan_file.read_text(encoding="utf-8-sig"))     # Notepad may add a BOM
         except ValueError as err:
             raise ConfigError(f"{plan_file.name} is not valid JSON: {err}") from None
     elif sample:
@@ -157,6 +233,7 @@ def step_plan(
         )
     try:
         plan, notes = pb.validate_plan(plan)
+        pb.check_scene(plan)
     except (ValueError, KeyError, TypeError) as err:
         raise ConfigError(f"The plan is not usable: {err}") from None
     run.write_json("plan.json", plan)
@@ -170,13 +247,13 @@ def step_plan(
         },
     )
     show_plan(plan, duration, notes)
-    say(f"\nRun folder: {run.dir}")
+    say(f"\nRun folder: {_shown(run.dir)}")
     return run
 
 
 def show_plan(plan: dict, duration: int, notes: list[str]) -> None:
     words, budget = pb.word_count(plan), pb.word_budget(duration)
-    say(f"\n  {plan['title']}  [{plan['reveal']} reveal]\n  {plan['logline']}\n")
+    say(f"\n  {plan.get('title') or 'Untitled'}  [{plan['reveal']} reveal]\n  {plan.get('logline') or ''}\n")
     for line in plan["lines"]:
         say(f"  {line['id']}. ({line['beat']}/{line['emotion']}) {line['text']}")
     say(f"\n  {words} words (budget {budget}).")
@@ -200,8 +277,19 @@ def step_clip(st: Settings, *, theme: dict, prompt: str, duration: int, aspect: 
         "kind": "clip", "name": theme["name"], "duration": duration, "aspect": aspect, "theme": theme,
         "idea": theme.get("description") or theme["name"], "models": {"muse": st.muse_model},
     })
-    say(f"Clip run: {run.dir}\nEdit video_prompt.txt, then run `python vlog.py video`.")
+    say(f"Clip run: {_shown(run.dir)}\nEdit video_prompt.txt, then make the render "
+        "(Render on the page; in a terminal, `python vlog.py video`).")
     return run
+
+
+def _spans(run: Run, plan: dict) -> list[dict]:
+    """When each line is spoken on the voice track. A prompt written from other lines than the script has now
+    would leave a new line out of the render, so those must be the same."""
+    spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
+    if [span["id"] for span in spans] != [line["id"] for line in plan["lines"]]:
+        raise ConfigError("plan.json no longer has the same lines as the voice track (lines were added, removed, "
+                          "moved or renumbered since it was recorded). Run the `voice` step again.")
+    return spans
 
 
 def _need_script(run: Run) -> None:
@@ -230,7 +318,7 @@ def step_voice(st: Settings, run: Run, *, use_claude: bool = True) -> dict:
     """Render each line in Joe's voice, measure real timings, trim the script if it overruns."""
     _need_script(run)
     media.need_ffmpeg()
-    meta, plan = run.read_json("run.json"), run.read_json("plan.json")
+    meta, plan = run.read_json("run.json"), run.plan()
     duration = meta["duration"]
     budget = duration - TAIL
     voice_id = cartesia.resolve_voice_id(st)
@@ -246,7 +334,8 @@ def step_voice(st: Settings, run: Run, *, use_claude: bool = True) -> dict:
         say(f"  speech would end at {speech_end:.1f}s; the budget is {budget:.1f}s.")
         if attempt == 2 or not use_claude:
             raise SystemExit(
-                "Script is too long for the clip. Shorten plan.json by hand, or use a longer --duration."
+                "Script is too long for the clip. Shorten plan.json by hand, or start a new video with a longer "
+                "length (--duration in a terminal)."
             )
         say("  Claude is tightening the script...")
         measured = [
@@ -277,8 +366,8 @@ def step_voice(st: Settings, run: Run, *, use_claude: bool = True) -> dict:
 # --------------------------------------------------------------------------- 3. direct
 def step_direct(st: Settings, run: Run, *, use_claude: bool = True, audio_ref: bool = True) -> str:
     _need_script(run)
-    meta, plan = run.read_json("run.json"), run.read_json("plan.json")
-    spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
+    meta, plan = run.read_json("run.json"), run.plan(scene=True)
+    spans = _spans(run, plan)
     baseline = pb.fallback_video_prompt(
         plan, spans, duration=meta["duration"], aspect=meta["aspect"], audio_ref=audio_ref
     )
@@ -323,23 +412,53 @@ def _redacted(payload: dict) -> dict:
     return clean
 
 
+# What a render is made from. One of these that changes after its job was submitted did not go into it.
+RENDER_INPUTS = {
+    "video": ("video_prompt.txt", "plan.json", "timings.json", "voice.wav", "voice.mp3", "face.jpg"),
+    "probe": ("plan.json", "timings.json", "voice.wav", "voice.mp3", "face.jpg"),
+}
+
+
+def _date_from_submission(run: Run, video: Path, label: str) -> None:
+    """A render collected later is as new as its download, so an edit made while it waited would look older
+    than the video and pass for part of it, on the page and in the asset library. After such an edit the
+    video is dated just before it."""
+    request = run.p(f"{label}.request.json")          # written just before the job was submitted
+    if not request.is_file():
+        return
+    submitted = request.stat().st_mtime_ns
+    edited = {n: run.p(n).stat().st_mtime_ns for n in RENDER_INPUTS[label] if run.p(n).is_file()}
+    edited = {n: at for n, at in edited.items() if at > submitted}
+    if edited:
+        # Not all the way back: a cut made while waiting, from the render before, has to stay the older one.
+        made = max(submitted, min(edited.values()) - 500_000_000)
+        os.utime(video, ns=(made, made))
+        say(f"  note: {', '.join(edited)} changed after this render was submitted, so the video does not have "
+            "that change.")
+
+
 def _generate(
     st: Settings, run: Run, *, prompt: str, duration: int, aspect: str, audio_source: Path | None,
-    audio_url: str | None, out_name: str, label: str,
+    audio_url: str | None, out_name: str, label: str, collecting: bool = False,
 ) -> dict:
+    """Submit a render and collect it, or collect one submitted earlier. `collecting` says that the caller
+    found one to collect and so asked nobody to pay: if it is gone by now, nothing is submitted."""
     pending = run.p(f"{label}.job.json")
     if pending.is_file():
         # Submitted earlier and never collected (a dropped connection, a closed window): collect it.
         job = run.read_json(pending.name)
         mode = job.get("voice_reference", "unknown")
         say(f"Picking up job {job['id']}, which was already submitted. Nothing new is bought.")
+    elif collecting:
+        raise SystemExit(f"{pending.name} is gone: the job was probably collected from another window. Nothing new "
+                         "was bought. Run the step again if you do want another render.")
     else:
         clip = run.p("run.json").is_file() and run.read_json("run.json").get("kind") == "clip"
         face_url = None if clip and not run.p("face.jpg").is_file() else claude.data_url(run.need("face.jpg", "plan"))
         audio_ref, mode = (None, "none")
         if audio_source or audio_url:
             audio_ref, mode = _audio_ref(run, audio_url, audio_source)
-        _keep(run)                                    # an earlier render is about to be written over
+        _keep(run)                                    # the earlier render, while its request is still on disk
         payload = muse.build_payload(
             st, prompt=prompt, duration=duration, aspect=aspect, face_data_url=face_url, audio_ref_url=audio_ref
         )
@@ -362,7 +481,9 @@ def _generate(
     if done["status"] != "completed":
         pending.unlink(missing_ok=True)
         raise SystemExit(f"Muse job ended as {done['status']}: {done.get('error', 'no detail')}")
+    _keep_before_overwriting(run, out_name)           # an earlier render is about to be written over
     muse.download(st, done, run.p(out_name))
+    _date_from_submission(run, run.p(out_name), label)
     pending.unlink(missing_ok=True)
     cost = (done.get("usage") or {}).get("cost")
     run.log({"step": label, "job_id": job["id"], "voice_reference": mode, "cost_usd": cost, "file": out_name})
@@ -382,28 +503,32 @@ Add credits at openrouter.ai/settings/credits, or make the video shorter, then r
 GUIDE_AUDIO = """
 Muse (or its provider) rejected the audio reference. Two ways forward:
   1. Host voice.mp3 at a public https URL (an unguessable name, deleted afterwards, since it is
-     your voice) and re-run with --audio-url <URL>. The docs say public URLs are the safe form for audio.
+     your voice) and render again with that URL: the box beside Render on the page, or
+     --audio-url <URL> in a terminal. The docs say public URLs are the safe form for audio.
   2. If the error names a different field type, set MUSE_AUDIO_REF_TYPE in .env.
-Nothing was spent on a video. (--allow-native-voice generates with Muse's own voice instead.)"""
+Nothing was spent on a video. (Muse can also use its own voice instead: tick that box on the page,
+or add --allow-native-voice in a terminal.)"""
 
 
-def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> None:
+def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool, max_usd: float | None = None) -> None:
     """A 4-second, ~$0.32 test: does Muse accept the face + voice references, and does it lip-sync?"""
     _need_script(run)
-    meta, plan = run.read_json("run.json"), run.read_json("plan.json")
-    spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
-    probe_audio = media.trim_pad_audio(run.need("voice.wav", "voice"), run.p("probe_audio.wav"), 4)
-    media.to_mp3(probe_audio, run.p("probe_audio.mp3"))
-    prompt = pb.fallback_video_prompt(
-        plan, spans, duration=4, aspect=meta["aspect"], audio_ref=True, only_first_line=True
-    )
-    price = muse.price_per_second(st)
-    if not run.p("probe.job.json").is_file():       # a job already submitted costs nothing more to collect
-        confirm(yes, f"Probe: 4s of Muse Video 2 at ${price:.2f}/s = about ${4 * price:.2f}.")
+    meta = run.read_json("run.json")
+    collecting = run.p("probe.job.json").is_file()      # a job already submitted costs nothing more to collect
+    prompt, audio = "", None
+    if not collecting:
+        plan = run.plan(scene=True)
+        spans = _spans(run, plan)
+        probe_audio = media.trim_pad_audio(run.need("voice.wav", "voice"), run.p("probe_audio.wav"), 4)
+        audio = media.to_mp3(probe_audio, run.p("probe_audio.mp3"))
+        prompt = pb.fallback_video_prompt(
+            plan, spans, duration=4, aspect=meta["aspect"], audio_ref=True, only_first_line=True
+        )
+        _agree_price(st, "Probe: 4s of Muse Video 2", 4, yes=yes, max_usd=max_usd)
     try:
         _generate(
-            st, run, prompt=prompt, duration=4, aspect=meta["aspect"], audio_source=run.p("probe_audio.mp3"),
-            audio_url=audio_url, out_name="probe.mp4", label="probe",
+            st, run, prompt=prompt, duration=4, aspect=meta["aspect"], audio_source=audio,
+            audio_url=audio_url, out_name="probe.mp4", label="probe", collecting=collecting,
         )
     except muse.AudioRefRejected as err:
         say(f"\n{err}{GUIDE_AUDIO}")
@@ -412,30 +537,39 @@ def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> N
     say(
         f"\nProbe done: {info['duration']:.1f}s, {info['width']}x{info['height']}, "
         f"audio={'yes' if info['has_audio'] else 'NO'}.\n"
-        f"Watch {run.p('probe.mp4')} and check three things: the face matches the photo, the voice sounds "
-        f"like yours, and the lips follow the words. If yes, run the full `video` step."
+        f"Watch {_shown(run.p('probe.mp4'))} and check three things: the face matches the photo, the voice sounds "
+        f"like yours, and the lips follow the words. If yes, make the full render (Render on the page; in a "
+        f"terminal, `python vlog.py video`)."
     )
 
 
 def step_video(
-    st: Settings, run: Run, *, audio_url: str | None, allow_native_voice: bool, yes: bool
+    st: Settings, run: Run, *, audio_url: str | None, allow_native_voice: bool, yes: bool,
+    max_usd: float | None = None,
 ) -> None:
     meta = run.read_json("run.json")
     duration, aspect = meta["duration"], meta["aspect"]
-    prompt = run.need("video_prompt.txt", "direct").read_text(encoding="utf-8")
-    price = muse.price_per_second(st)
-    if not run.p("video.job.json").is_file():       # a job already submitted costs nothing more to collect
-        confirm(yes, f"Full render: {duration}s at ${price:.2f}/s = about ${duration * price:.2f}.")
-    if meta.get("kind") == "clip":
+    clip = meta.get("kind") == "clip"
+    collecting = run.p("video.job.json").is_file()      # a job already submitted costs nothing more to collect
+    if not collecting:
+        run.need("video_prompt.txt", "direct")
+        if not clip:
+            run.plan()      # `finish` reads it: say that it cannot before the render is bought, not after
+            run.need("voice.mp3", "voice")
+        _agree_price(st, f"Full render: {duration}s", duration, yes=yes, max_usd=max_usd)
+    # read after the price was agreed, so that an edit made while the question was open is sent
+    prompt = "" if collecting else run.p("video_prompt.txt").read_text(encoding="utf-8")
+    if clip:
         _generate(
             st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=None, audio_url=None,
-            out_name="clip.mp4", label="video",
+            out_name="clip.mp4", label="video", collecting=collecting,
         )
         return
     try:
         _generate(
-            st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=run.need("voice.mp3", "voice"),
-            audio_url=audio_url, out_name="muse_raw.mp4", label="video",
+            st, run, prompt=prompt, duration=duration, aspect=aspect,
+            audio_source=None if collecting else run.need("voice.mp3", "voice"),
+            audio_url=audio_url, out_name="muse_raw.mp4", label="video", collecting=collecting,
         )
     except muse.AudioRefRejected as err:
         if not allow_native_voice:
@@ -589,10 +723,11 @@ def step_finish(
     """
     _need_script(run)
     media.need_ffmpeg()
-    meta, plan = run.read_json("run.json"), run.read_json("plan.json")
+    meta, plan = run.read_json("run.json"), run.plan()
     spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
     run.need(source, "video" if source == "muse_raw.mp4" else "retouch")
     suffix = f"_{tag}" if tag else ""
+    _keep_before_overwriting(run, f"final_native{suffix}.mp4", f"final_joe{suffix}.mp4")
     info = media.probe(run.p(source))
     duration = info["duration"]
     width, height = media.output_size(info["width"] or 720, info["height"] or 1280, upscale)
@@ -609,7 +744,8 @@ def step_finish(
         say(f"  {label} audio: text follows the planned timeline.")
         return planned, False
 
-    say("Listening for word timing...")
+    if stt:
+        say("Listening for word timing...")
     track_words, track_heard = timed("track", media.extract_audio(run.need("voice.wav", "voice"), run.p("stt_track.wav")))
     native_words, native_heard = planned, False
     if info["has_audio"]:
@@ -668,9 +804,9 @@ def step_finish(
              "worst_lip_offset_s": worst})
     _keep(run)
     say(f"\nFinished cuts for phones ({width}x{height}, captions inside the app-safe area):")
-    say(f"  {outputs[0]}   <- the video's own voice; lips are in sync by construction")
+    say(f"  {_shown(outputs[0])}   <- the video's own voice; lips are in sync by construction")
     if joe:
-        say(f"  {outputs[1]}   <- your Cartesia voice, moved onto the video's lips"
+        say(f"  {_shown(outputs[1])}   <- your Cartesia voice, moved onto the video's lips"
             + (", over the video's own sound" if joe["bed"] else ""))
         moved = max((abs(row["offset"]) for row in before), default=0.0)
         tempos = [piece["tempo"] for piece in joe["pieces"]]
@@ -693,7 +829,7 @@ def step_finish(
             if piece["lead_dropped"]:
                 say(f'  note: the sound before "{piece["text"]}" was left out; the video left no room for it.')
     else:
-        say(f"  {outputs[1]}   <- your exact Cartesia track laid over the picture, not moved")
+        say(f"  {_shown(outputs[1])}   <- your exact Cartesia track laid over the picture, not moved")
         if worst is None:
             say("Lip sync of the Cartesia track could not be measured; compare the two cuts by eye.")
         elif worst > SYNC_LIMIT:
@@ -720,6 +856,7 @@ def step_retouch(st: Settings, run: Run, *, config: str = "retouch.json", source
                           "and an optional cut (see README, 'Repairing a render').")
     source_path = run.need(source, "video")
     cfg = run.read_json(config)
+    _keep_before_overwriting(run, out)
     say(f"Retouching {source} -> {out} (no new Muse call)...")
     try:
         report = retouch.retouch_video(source_path, run.p(out), cfg, say=say)
@@ -727,11 +864,11 @@ def step_retouch(st: Settings, run: Run, *, config: str = "retouch.json", source
         raise ConfigError(str(err)) from err
     run.log({"step": "retouch", "source": source, "out": out, **report})
     cut = report["cut"]
-    say(f"Wrote {run.p(out)}: {report['frames_out']} frames ({report['frames_out'] / report['fps']:.2f}s)"
+    say(f"Wrote {_shown(run.p(out))}: {report['frames_out']} frames ({report['frames_out'] / report['fps']:.2f}s)"
         + (f", frames {cut[0]}-{cut[1] - 1} cut out" if cut else "")
         + f", {report['zones']} tooth zone(s)" + (", snow layer" if report["snow"] else "") + ".")
     _keep(run)
-    say(f"Next: python vlog.py finish --source {out}")
+    say(f"Next: the phone cuts from {out} (Finish on the page; in a terminal, `python vlog.py finish --source {out}`).")
     return run.p(out)
 
 
@@ -740,10 +877,11 @@ def step_critique(st: Settings, run: Run) -> dict:
     _need_script(run)
     video = run.need("muse_raw.mp4", "video")
     checks = run.read_json(run.need("frame_checks.json", "direct").name)
+    plan = run.plan()
     frames = media.extract_frames(video, [c["t"] for c in checks], run.p("frames"))
     say("Claude is reviewing keyframes...")
     result = claude.critique_video(
-        st, plan=run.read_json("plan.json"),
+        st, plan=plan,
         video_prompt=run.p("video_prompt.txt").read_text(encoding="utf-8"),
         frames=frames, frame_checks=checks,
     )

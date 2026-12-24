@@ -540,6 +540,360 @@ class PipelineTest(unittest.TestCase):
             out = self.cli(cmd, "--help")
             self.assertEqual(out.returncode, 0, f"{cmd}: {out.stderr}")
 
+    # ------------------------------------------------------------------ files and money that must not be lost
+    def made(self, *extra: list[str]) -> Path:
+        """A sample run voiced and directed for free, plus any further steps. Returns its folder."""
+        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"],
+                     *extra):
+            out = self.cli(*step)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return self.latest_run()
+
+    def in_process(self):
+        """For calling pipeline steps directly: the same environment the command line gets."""
+        from unittest import mock as umock
+
+        return umock.patch.dict(os.environ, self.env, clear=True)
+
+    def kept_in_library(self, sha: str) -> bool:
+        from assetlib import library
+
+        with self.in_process():
+            try:
+                library.get(sha)
+            except KeyError:
+                return False
+        return True
+
+    def test_finish_keeps_the_old_cuts_before_writing_over_them(self):
+        import shutil
+        from videotests import cases
+
+        run = self.made(["video", "--yes"], ["finish", "--no-stt", "--no-upscale"])
+        old = cases.file_hash(run / "final_native.mp4")
+        shutil.rmtree(self.env["ASSETS_DIR"])                  # cuts made before there was a library
+        out = self.cli("finish", "--captions", "punch", "--no-stt", "--no-upscale")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertNotEqual(cases.file_hash(run / "final_native.mp4"), old)
+        self.assertTrue(self.kept_in_library(old), "the first final_native.mp4 is gone for good")
+
+    def test_old_videos_are_copied_aside_when_the_library_cannot_take_them(self):
+        import shutil
+        from unittest import mock as umock
+        from assetlib import library
+        from vlogkit import pipeline as pl
+        from vlogkit.config import Settings
+
+        run = self.made(["video", "--yes"], ["finish", "--no-stt", "--no-upscale"])
+        old = {name: (run / name).read_bytes() for name in ("final_native.mp4", "final_joe.mp4")}
+        shutil.rmtree(self.env["ASSETS_DIR"])                  # cuts the library does not have
+        with self.in_process(), umock.patch.object(library, "record_run", side_effect=OSError("disk trouble")), \
+                umock.patch.object(pl, "say"):
+            pl.step_finish(Settings.from_env(), pl.Run(run), captions="punch", stt=False, upscale=False)
+        for name, data in old.items():
+            (copy,) = (run / "replaced").glob(f"*-{name}")
+            self.assertEqual(copy.read_bytes(), data, name)
+
+    def test_videos_the_library_does_not_hold_are_copied_aside_even_when_it_reports_no_trouble(self):
+        import shutil
+        import sqlite3
+        from videotests import cases
+
+        def copies(folder: Path) -> set[str]:
+            return {cases.file_hash(p) for p in (folder / "replaced").glob("*.mp4")}
+
+        def held() -> set[str]:
+            db = sqlite3.connect(Path(self.env["ASSETS_DIR"]) / "assets.db")
+            try:
+                return {sha for (sha,) in db.execute("SELECT sha256 FROM assets")}
+            finally:
+                db.close()
+
+        run = self.made(["video", "--yes"], ["finish", "--no-stt", "--no-upscale"])
+        # a repair under a name of its own is one the library keeps, so it needs no second copy
+        (run / "retouch.json").write_text('{"snow": {"start": 0.5, "end": 29.0, "count": 30}}', encoding="utf-8")
+        again = ("retouch", "--out", "muse_edit_b.mp4")
+        self.assertEqual(self.cli(*again).returncode, 0)
+        first = cases.file_hash(run / "muse_edit_b.mp4")
+        (run / "retouch.json").write_text('{"snow": {"start": 0.5, "end": 29.0, "count": 90}}', encoding="utf-8")
+        out = self.cli(*again)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn(first, held() | copies(run))
+        # a video of the person's own, where a repair is about to be written, is one the library does not know
+        (run / "mine.mp4").write_bytes((run / "muse_raw.mp4").read_bytes() + b"edited by hand")
+        mine = cases.file_hash(run / "mine.mp4")
+        out = self.cli("retouch", "--out", "mine.mp4")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn(mine, copies(run))
+        # nor is a run that is not in the runs folder
+        other = Path(self.tmp.name) / f"elsewhere-{id(self)}"
+        shutil.copytree(run, other)
+        shutil.rmtree(other / "replaced")
+        shutil.rmtree(self.env["ASSETS_DIR"])
+        old = cases.file_hash(other / "final_native.mp4")
+        out = self.cli("finish", "--run", str(other), "--captions", "punch", "--no-stt", "--no-upscale")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn(old, copies(other))
+
+    def test_an_interrupted_finish_leaves_no_half_video_and_keeps_the_one_that_was_there(self):
+        from unittest import mock as umock
+        from vlogkit import media
+
+        folder = Path(self.tmp.name) / f"cut-{id(self)}"
+        folder.mkdir()
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=96x160:rate=12", "-t", "1", "-pix_fmt", "yuv420p", str(folder / "in.mp4"))
+        (folder / "final_native.mp4").write_bytes(b"the cut that was there")
+
+        def stopped(args, cwd=None):                           # Ctrl+C while ffmpeg is writing
+            (Path(cwd) / args[-1]).write_bytes(b"half a video")
+            raise KeyboardInterrupt
+
+        with umock.patch.object(media, "run", stopped), self.assertRaises(KeyboardInterrupt):
+            media.finalize(workdir=folder, video="in.mp4", out="final_native.mp4", upscale=False)
+        self.assertEqual((folder / "final_native.mp4").read_bytes(), b"the cut that was there")
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["final_native.mp4", "in.mp4"])
+
+        media.finalize(workdir=folder, video="in.mp4", out="final_native.mp4", upscale=False)     # and a whole one does
+        self.assertGreater(media.probe(folder / "final_native.mp4")["duration"], 0.5)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["final_native.mp4", "in.mp4"])
+
+    def test_an_interrupted_download_leaves_no_half_render(self):
+        from unittest import mock as umock
+        from vlogkit import muse
+        from vlogkit.config import Settings
+
+        folder = Path(self.tmp.name) / f"download-{id(self)}"
+        folder.mkdir()
+        whole = Path.write_bytes
+
+        def stopped(path, data):
+            whole(path, data[:len(data) // 2])
+            raise KeyboardInterrupt
+
+        with self.in_process():
+            done = {"unsigned_urls": [f"{self.base}/api/v1/videos/job0/content?index=0"]}
+            with umock.patch.object(Path, "write_bytes", stopped), self.assertRaises(KeyboardInterrupt):
+                muse.download(Settings.from_env(), done, folder / "muse_raw.mp4")
+            self.assertEqual(list(folder.iterdir()), [])
+            muse.download(Settings.from_env(), done, folder / "muse_raw.mp4")
+        self.assertEqual((folder / "muse_raw.mp4").read_bytes(), self.video_bytes)
+        self.assertEqual([p.name for p in folder.iterdir()], ["muse_raw.mp4"])
+
+    def test_a_video_that_a_player_has_open_is_still_replaced(self):
+        from unittest import mock as umock
+        from vlogkit import media
+
+        folder = Path(self.tmp.name) / f"locked-{id(self)}"
+        folder.mkdir()
+        dest = folder / "muse_edit.mp4"
+        dest.write_bytes(b"old")
+        # Windows refuses a rename over an open file, but usually lets it be written.
+        with umock.patch.object(media.os, "replace", side_effect=PermissionError(13, "Access is denied")):
+            with media.whole_file(dest) as part:
+                part.write_bytes(b"new")
+            self.assertEqual(dest.read_bytes(), b"new")
+            self.assertEqual([p.name for p in folder.iterdir()], ["muse_edit.mp4"])
+            # Nothing can be written either: say so, and keep the finished file.
+            with umock.patch.object(media.shutil, "copy2", side_effect=PermissionError(13, "Access is denied")), \
+                    self.assertRaises(SystemExit) as refused:
+                with media.whole_file(dest) as part:
+                    part.write_bytes(b"newer")
+        self.assertIn(part.name, str(refused.exception))
+        self.assertEqual((dest.read_bytes(), part.read_bytes()), (b"new", b"newer"))
+
+    def submitted_but_not_collected(self) -> Path:
+        from unittest import mock as umock
+        from vlogkit import muse, pipeline as pl
+        from vlogkit.config import Settings
+        from vlogkit.http import ApiError
+
+        run = self.made()
+        with self.in_process(), umock.patch.object(muse, "wait", side_effect=ApiError("OpenRouter (Muse)", 0, "network error")), \
+                umock.patch.object(pl, "say"), self.assertRaises(ApiError):
+            pl.step_video(Settings.from_env(), pl.Run(run), audio_url=None, allow_native_voice=False, yes=True)
+        return run
+
+    def test_an_edit_made_before_a_render_is_collected_stays_newer_than_the_video(self):
+        import time
+
+        run = self.submitted_but_not_collected()
+        time.sleep(0.05)
+        (run / "video_prompt.txt").write_text("A prompt that was never sent.", encoding="utf-8")
+        out = self.cli("video")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("video_prompt.txt changed after this render was submitted", out.stdout)
+        self.assertLess((run / "muse_raw.mp4").stat().st_mtime, (run / "video_prompt.txt").stat().st_mtime)
+
+    def test_a_render_collected_without_edits_is_as_new_as_its_download(self):
+        import time
+
+        run = self.submitted_but_not_collected()
+        time.sleep(0.05)
+        (run / "final_native.mp4").write_bytes(b"cut from the render before this one")
+        time.sleep(0.05)
+        out = self.cli("video")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertNotIn("changed after", out.stdout)
+        self.assertGreater((run / "muse_raw.mp4").stat().st_mtime, (run / "final_native.mp4").stat().st_mtime)
+
+    def test_a_cut_made_while_a_render_waited_does_not_pass_for_a_cut_of_it(self):
+        import time
+
+        run = self.submitted_but_not_collected()
+        time.sleep(0.05)
+        (run / "final_native.mp4").write_bytes(b"cut from the render before this one")
+        time.sleep(1.2)
+        (run / "video_prompt.txt").write_text("A prompt that was never sent.", encoding="utf-8")
+        out = self.cli("video")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        made = (run / "muse_raw.mp4").stat().st_mtime
+        self.assertLess((run / "final_native.mp4").stat().st_mtime, made)
+        self.assertLess(made, (run / "video_prompt.txt").stat().st_mtime)
+
+    def test_collecting_a_render_keeps_the_one_it_replaces(self):
+        run = self.submitted_but_not_collected()
+        (run / "muse_raw.mp4").write_bytes(b"the render before, never kept by any library")
+        out = self.cli("video")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual((run / "muse_raw.mp4").read_bytes(), self.video_bytes)
+        kept = [p.read_bytes() for p in (run / "replaced").glob("*-muse_raw.mp4")]
+        self.assertEqual(kept, [b"the render before, never kept by any library"])
+
+    def test_a_script_with_other_lines_than_the_voice_track_is_not_directed_or_probed(self):
+        import json
+
+        run = self.made()
+        plan = json.loads((run / "plan.json").read_text(encoding="utf-8"))
+        prompt = (run / "video_prompt.txt").read_bytes()
+        for what, lines in (("one removed", plan["lines"][1:]),
+                            ("one added", plan["lines"] + [{"id": 99, "text": "One more thing."}]),
+                            ("two swapped", [plan["lines"][1], plan["lines"][0], *plan["lines"][2:]])):
+            (run / "plan.json").write_text(json.dumps({**plan, "lines": lines}), encoding="utf-8")
+            for step in (["direct", "--no-claude"], ["probe", "--yes"]):
+                out = self.cli(*step)
+                self.assertNotEqual(out.returncode, 0, f"{what}: {step} {out.stdout}")
+                self.assertIn("Run the `voice` step again", out.stderr, f"{what}: {step}")
+                self.assertNotIn("Traceback", out.stderr, f"{what}: {step}\n{out.stderr}")
+        self.assertEqual(self.state.video_payloads, [])
+        self.assertEqual((run / "video_prompt.txt").read_bytes(), prompt)
+        for step in (["voice", "--no-claude"], ["direct", "--no-claude"]):
+            self.assertEqual(self.cli(*step).returncode, 0)
+
+    def test_two_runs_made_within_one_second_get_folders_of_their_own(self):
+        from datetime import datetime
+        from unittest import mock as umock
+        from vlogkit import pipeline as pl
+
+        root = Path(self.tmp.name) / f"same-second-{id(self)}"
+        with umock.patch.object(pl, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 1, 2, 3, 4, 5)
+            made = [pl.Run.create("custom", root).dir for _ in range(3)]
+        self.assertEqual([p.name for p in made],
+                         ["20260102-030405-custom", "20260102-030405-custom-2", "20260102-030405-custom-3"])
+        self.assertTrue(all((p / "lines").is_dir() for p in made))
+
+    def test_a_render_that_was_to_be_collected_is_never_bought_again_unasked(self):
+        from unittest import mock as umock
+        from vlogkit import pipeline as pl
+        from vlogkit.config import Settings
+
+        run = self.submitted_but_not_collected()
+        generate = pl._generate
+
+        def collected_elsewhere(*args, **kwargs):              # between the look and the step
+            (run / "video.job.json").unlink()
+            return generate(*args, **kwargs)
+
+        with self.in_process(), umock.patch.object(pl, "_generate", collected_elsewhere), \
+                umock.patch.object(pl, "say"), self.assertRaises(SystemExit) as stopped:
+            pl.step_video(Settings.from_env(), pl.Run(run), audio_url=None, allow_native_voice=False, yes=True)
+        self.assertIn("Nothing new was bought", str(stopped.exception))
+        self.assertEqual(len(self.state.video_payloads), 1)
+
+    def test_a_price_above_the_one_agreed_to_is_refused_before_submitting(self):
+        run = self.made()
+        self.state.price = "0.20"                              # it was $0.08 when the price was shown
+        for step, agreed, now in (("probe", "0.32", "$0.80"), ("video", "2.40", "$6.00")):
+            out = self.cli(step, "--yes", "--max-usd", agreed)
+            self.assertNotEqual(out.returncode, 0, out.stdout)
+            self.assertIn(now, out.stdout + out.stderr)
+            self.assertIn("nothing was submitted", out.stderr)
+        self.assertEqual(self.state.video_payloads, [])
+        self.assertFalse((run / "video.job.json").exists())
+        for text in ("nan", "-1", "lots"):
+            self.assertEqual(self.cli("video", "--yes", "--max-usd", text).returncode, 2, text)
+        out = self.cli("video", "--yes", "--max-usd", "6.00")          # exactly the price is allowed
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("billed $6.0", out.stdout)                        # the stand-in bills what it quotes
+        self.assertEqual(len(self.state.video_payloads), 1)
+
+    def test_a_missing_or_odd_plan_gets_a_plain_message_and_buys_nothing(self):
+        import json
+
+        run = self.made(["video", "--yes"])
+        plan = json.loads((run / "plan.json").read_text(encoding="utf-8"))
+        odd = {
+            "missing": None,
+            "not JSON": "{ lines:",
+            "a list": "[]",
+            "lines as strings": json.dumps({**plan, "lines": ["Look at the snow."]}),
+            "a line without text": json.dumps({**plan, "lines": [{"id": 1}]}),
+            "a pause that is a word": json.dumps({**plan, "lines": [{**plan["lines"][0], "pause_after": "long"}]}),
+            "a caption that is a string": json.dumps({**plan, "captions": ["CUT."]}),
+            "a pause that is not a number": json.dumps(
+                {**plan, "lines": [{**plan["lines"][0], "pause_after": float("nan")}]}),
+        }
+        steps = (["voice", "--no-claude"], ["direct", "--no-claude"], ["probe", "--yes"], ["video", "--yes"],
+                 ["finish", "--no-stt"], ["critique"])
+        chats = len(self.state.chat)
+        for what, text in odd.items():
+            if text is None:
+                (run / "plan.json").unlink()
+            else:
+                (run / "plan.json").write_text(text, encoding="utf-8")
+            for step in (steps if what == "missing" else steps[:1] + steps[3:4]):
+                out = self.cli(*step)
+                self.assertNotEqual(out.returncode, 0, f"{what}: {step} {out.stdout}")
+                self.assertIn("plan.json", out.stderr, f"{what}: {step}")
+                self.assertNotIn("Traceback", out.stderr, f"{what}: {step}\n{out.stderr}")
+        self.assertEqual(len(self.state.video_payloads), 1)
+        self.assertEqual(len(self.state.chat), chats)
+
+        # A plan the steps can read is used as written, with what is optional filled in.
+        bare = {key: plan[key] for key in ("title", "cast_lock", "setting", "sfx")}
+        bare["lines"] = [{"id": line["id"], "text": line["text"]} for line in plan["lines"]]
+        (run / "plan.json").write_bytes(b"\xef\xbb\xbf" + json.dumps(bare).encode())      # as Notepad saves it
+        for step in (["voice", "--no-claude"], ["direct", "--no-claude"], ["finish", "--no-stt", "--no-upscale"]):
+            out = self.cli(*step)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def test_a_plan_file_of_the_wrong_shape_is_refused_at_the_start(self):
+        import json
+        from vlogkit import playbook as pb
+
+        path = Path(self.tmp.name) / f"odd-{id(self)}.json"
+        no_setting = pb.sample_plan()
+        del no_setting["setting"]
+        for plan, said in (({"lines": ["one"]}, "line 1"), (no_setting, "setting")):
+            path.write_text(json.dumps(plan), encoding="utf-8")
+            out = self.cli("plan", "--face", str(self.face), "--plan-file", str(path))
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn(said, out.stderr)
+            self.assertNotIn("Traceback", out.stderr)
+
+    def test_step_messages_read_well_on_the_page_too(self):
+        self.made()
+        probe = self.cli("probe", "--yes")
+        video = self.cli("video", "--yes")
+        finish = self.cli("finish", "--no-stt", "--no-upscale")
+        for out in (probe, video, finish):
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        said = probe.stdout + video.stdout + finish.stdout
+        for noise in ("[--yes]", "`video` step", "Listening for word timing"):
+            self.assertNotIn(noise, said)
+        self.assertIn("billed $0.32", probe.stdout)
+        self.assertIn("billed $2.4", video.stdout)
+
     def test_keys_are_only_sent_to_allowed_origins(self):
         env = {**self.env, "OPENROUTER_API_ORIGIN": "https://openrouter.evil.example.com"}
         out = self.cli("estimate", env=env)

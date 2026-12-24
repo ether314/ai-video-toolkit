@@ -26,12 +26,22 @@ CENTS = "a few cents"
 _PRICE: dict[str, tuple[float, float]] = {}
 
 
-def price_per_second(st: Settings) -> float:
+def price_per_second(st: Settings) -> tuple[float, bool]:
+    """(price, whether it is the live one). Only a live price is remembered."""
     key = f"{st.openrouter_origin}|{st.muse_model}"
     cached = _PRICE.get(key)
-    if not cached or time.time() - cached[1] > 600:
-        _PRICE[key] = (muse.price_per_second(st), time.time())
-    return _PRICE[key][0]
+    if cached and time.time() - cached[1] <= 600:
+        return cached[0], True
+    live = muse.live_price(st)
+    if not live:
+        return muse.PUBLISHED_PRICE, False
+    _PRICE[key] = (live, time.time())
+    return live, True
+
+
+def forget_prices() -> None:
+    """So that the next price shown is looked up now. The start that follows goes by what was shown."""
+    _PRICE.clear()
 
 
 def _flag(options: dict, name: str, default: bool) -> bool:
@@ -201,12 +211,15 @@ def build(step: str, run_id: str | None, video: str | None, options: dict) -> di
             job.update(needs=["openrouter"], price="free: collects the render already paid for")
         else:
             seconds = 4 if step == "probe" else int(meta.get("duration") or 0)
-            usd = round(seconds * price_per_second(st), 2)
+            price, live = price_per_second(st)
+            usd = round(seconds * price, 2)
+            published = "" if live else " at the published rate (the live price could not be read)"
             sends = ", sending the face photo" if meta.get("kind") == "clip" and (folder / "face.jpg").is_file() else ""
-            paid(f"{seconds}s of Muse Video 2: about ${usd:.2f}{sends}{fallback}", "openrouter", usd=usd)
+            paid(f"{seconds}s of Muse Video 2: about ${usd:.2f}{published}{sends}{fallback}", "openrouter", usd=usd)
             # Only for a price the person has seen. A collect goes without: if the job file is gone by the
             # time the command looks, it then refuses to buy a new render.
-            args.append("--yes")
+            # The price shown is also the most the command may spend: if it has risen since, nothing is bought.
+            args += ["--yes", f"--max-usd={usd:.2f}"]
     elif step == "critique":
         paid(f"Claude reviews keyframes: {CENTS}", "openrouter")
     elif step == "finish":

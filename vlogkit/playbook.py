@@ -11,6 +11,7 @@ every cue becomes a stage direction for the video model, which performs the line
 from __future__ import annotations
 
 import copy
+import math
 import re
 
 DEFAULT_BRIEF = (
@@ -510,12 +511,64 @@ def _clean_cues(text: str, notes: list[str], index: int) -> str:
     return re.sub(r"\s+", " ", _CUE.sub(keep, text)).strip()
 
 
-def validate_plan(plan: dict) -> tuple[dict, list[str]]:
-    """Clean a plan in place and return (plan, warnings). Raises ValueError if unusable."""
-    notes: list[str] = []
+def _lines_of(plan: dict) -> list[dict]:
+    """The plan's lines, after checking that the plan, its lines and its captions are the right kind of thing."""
+    if not isinstance(plan, dict):
+        raise ValueError("it must be a JSON object")
     lines = plan.get("lines")
     if not isinstance(lines, list) or not lines:
         raise ValueError("plan has no lines")
+    for index, line in enumerate(lines, 1):
+        if not isinstance(line, dict):
+            raise ValueError(f'line {index} must be an object with a "text"')
+    captions = plan.get("captions", [])
+    if not isinstance(captions, list) or not all(isinstance(c, dict) for c in captions):
+        raise ValueError('"captions" must be a list of objects')
+    return lines
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and math.isfinite(value)      # json reads NaN and Infinity too
+
+
+def readable_plan(plan: dict) -> dict:
+    """A plan.json as the later steps read it: as written, with what is optional filled in. It may have been
+    edited by hand, so ValueError names anything the steps could not work with."""
+    lines = _lines_of(plan)
+    ids: set[int] = set()
+    for index, line in enumerate(lines, 1):
+        if not isinstance(line.get("text"), str) or not spoken_text(line["text"]):
+            raise ValueError(f'line {index} has no spoken words in "text"')
+        number = line.setdefault("id", index)
+        if not isinstance(number, int) or number in ids:
+            raise ValueError(f'line {index} needs a whole-number "id" of its own')
+        ids.add(number)
+        for key, default in (("speed", 1.0), ("pause_after", 0.5)):
+            if not _is_number(line.setdefault(key, default)):
+                raise ValueError(f'line {index}: "{key}" must be a number')
+        for key, default in (("emotion", "neutral"), ("beat", "realism"), ("visual", "")):
+            if not isinstance(line.setdefault(key, default), str):
+                raise ValueError(f'line {index}: "{key}" must be text')
+    for caption in plan.setdefault("captions", []):
+        if not (isinstance(caption.get("text"), str) and isinstance(caption.get("line_id"), int)
+                and _is_number(caption.setdefault("hold_s", 2.5))):
+            raise ValueError('each caption needs "text", a "line_id" number and, if given, a "hold_s" number')
+    if plan.get("reveal") not in list(REVEALS):
+        plan["reveal"] = DEFAULT_REVEAL
+    return plan
+
+
+def check_scene(plan: dict) -> None:
+    """The video prompt is written from these as well as from the lines."""
+    for key in ("cast_lock", "setting", "sfx"):
+        if not isinstance(plan.get(key), str):
+            raise ValueError(f'it has no "{key}" text (examples/sample_plan.json shows the shape)')
+
+
+def validate_plan(plan: dict) -> tuple[dict, list[str]]:
+    """Clean a plan in place and return (plan, warnings). Raises ValueError if unusable."""
+    notes: list[str] = []
+    lines = _lines_of(plan)
     old_ids = {}
     for index, line in enumerate(lines, 1):
         old_ids[line.get("id")] = index

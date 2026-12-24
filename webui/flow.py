@@ -60,7 +60,7 @@ def run_path(run_id: str) -> Path:
 
 def read_json(path: Path):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))      # Notepad may add a byte-order mark
     except (OSError, ValueError):
         return None
 
@@ -108,7 +108,7 @@ def _note(folder: Path, name: str, value: dict) -> None:
 def _parts(path: Path) -> dict | None:
     """The parts of the script in plan.json that the voice, and the prompt, are made from."""
     try:
-        plan = pb.validate_plan(json.loads(path.read_text(encoding="utf-8")))[0]
+        plan = pb.validate_plan(json.loads(path.read_text(encoding="utf-8-sig")))[0]
         return {
             "voice": [(pb.tts_text(l["text"]), l["emotion"], l["speed"], l["pause_after"]) for l in plan["lines"]],
             "direct": [plan.get(k) for k in ("cast_lock", "setting", "sfx", "reveal")]
@@ -211,6 +211,12 @@ def _says_other_words(folder: Path, plan: dict | None) -> bool:
 
 
 # --------------------------------------------------------------------------- stages
+def _made_since(folder: Path, item: dict, when: float) -> bool:
+    """Whether a stage has been made again since `when`, say from a terminal. Files left from before, or
+    the first of two cuts made by a job that then failed, do not count."""
+    return item["state"] == "done" and any(_mtime(folder / f["name"]) > when for f in item["files"])
+
+
 def _state(output: list[Path], inputs: list, needs: list[Path], optional: bool = False) -> str:
     """done / stale / ready / blocked / optional, from which files exist and which are newer. An input
     is a file, or the time it last changed in a way that matters."""
@@ -408,7 +414,7 @@ def describe(run_id: str, jobs: list[dict] | None = None) -> dict:
         if job["state"] == "running":
             item["state"] = "running"
             item.pop("why", None)
-        elif job["state"] == "failed" and item["state"] != "done" and job["step"] not in STAGE_OF_JOB:
+        elif job["state"] == "failed" and job["step"] not in STAGE_OF_JOB and not _made_since(folder, item, job["ended"]):
             item["state"] = "failed"          # a review that failed says nothing about the render
 
     return {

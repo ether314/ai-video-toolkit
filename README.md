@@ -73,8 +73,9 @@ python studio.py
 Free steps start at once. A paid step shows its price and waits for a second click, and says so first if it would buy
 something made from an older script or voice. Changes you typed but have not saved are kept while you move around, and
 a step that would use the old file waits until you save or discard them. Before a render is bought again, the old one
-is copied to the run's `previous/` folder, and so is a script or prompt before a step rewrites it. The page listens on
-your computer only.
+is copied to the run's `previous/` folder, and so is a script or prompt before a step rewrites it. A video is written
+under a temporary name and takes its place only when it is complete, and one that the asset library does not hold is
+copied to the run's `replaced/` folder before a step writes over it. The page listens on your computer only.
 
 | Step | Cost |
 |---|---|
@@ -274,7 +275,9 @@ python vlog.py voices
 python vlog.py run --face your_photo.png --sample --no-claude
 ```
 
-This makes a paid render, and it asks before spending. Run `python vlog.py --help` for the individual steps.
+This makes a paid render, and it asks before spending. Run `python vlog.py --help` for the individual steps. `probe`
+and `video` also take `--max-usd`: a render that costs more than that is refused before anything is submitted, even
+with `--yes`. If the live price cannot be read, the published rate of $0.08 a second is what is compared.
 
 ## Using faces and voices
 

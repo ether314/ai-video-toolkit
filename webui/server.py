@@ -193,6 +193,7 @@ class App:
 
     # ----------------------------------------------------------------- jobs
     def quote(self, body) -> dict:
+        actions.forget_prices()
         job = actions.build(body.get("step", ""), body.get("run"), body.get("video"), body.get("options") or {})
         answer = {"paid": job["paid"], "price": job["price"], "usd": job["usd"], "warning": job["warning"],
                   "missing_keys": actions.missing_keys(job), "demo": self.demo}

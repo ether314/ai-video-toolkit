@@ -5,10 +5,12 @@ import array
 import json
 import math
 import os
+import secrets
 import shutil
 import subprocess
 import sys
 import wave
+from contextlib import contextmanager
 from pathlib import Path
 
 # Loudness that TikTok, Reels and Shorts all normalize toward, so the upload is not turned down.
@@ -31,6 +33,38 @@ def run(args: list[str], cwd: Path | None = None) -> None:
     )
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {result.stderr.strip()[-800:]}")
+
+
+@contextmanager
+def whole_file(dest: Path):
+    """A temporary name to write a video under. It becomes `dest` only once it is all written, so a step that
+    is stopped or fails leaves no half video there, and a video that was there stays as it was."""
+    dest = Path(dest)
+    # The leading dot and ".partial" keep it out of every list of a run's videos.
+    part = dest.with_name(f".{dest.stem}.{secrets.token_hex(3)}.partial{dest.suffix}")
+    try:
+        yield part
+    except BaseException:
+        _discard(part)
+        raise
+    try:
+        os.replace(part, dest)
+    except PermissionError:
+        # Windows will not rename over a file that something has open, such as a player or the studio page.
+        # Writing into it is usually still allowed and, with the new video complete, takes only a moment.
+        try:
+            shutil.copy2(part, dest)
+        except OSError as err:
+            raise SystemExit(f"\nCould not write {dest.name} ({err.strerror}). Close whatever has it open and run the "
+                             f"step again. The new video is complete and kept beside it as {part.name}.\n") from None
+        _discard(part)
+
+
+def _discard(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:              # still held open: a leftover hidden file must not hide what went wrong
+        pass
 
 
 def probe(path: Path) -> dict:
@@ -391,7 +425,8 @@ def finalize(
     if comment:
         args += ["-metadata", f"comment={comment}", "-metadata", f"description={comment}"]
     args += ["-t", f"{info['duration']:.3f}", "-movflags", "+faststart"]
-    run([*args, out], cwd=workdir)
+    with whole_file(workdir / out) as part:
+        run([*args, part.name], cwd=workdir)
     return workdir / out
 
 

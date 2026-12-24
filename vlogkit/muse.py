@@ -6,10 +6,11 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from . import http
+from . import http, media
 from .config import Settings
 
 TERMINAL = {"completed", "failed", "cancelled", "expired"}
+PUBLISHED_PRICE = 0.08      # $ per second at 720p, for when the live list cannot be read
 
 
 def audio_ref_type() -> str:
@@ -29,19 +30,24 @@ def _headers(st: Settings) -> dict:
     return {"Authorization": f"Bearer {st.openrouter()}", "Content-Type": "application/json"}
 
 
-def price_per_second(st: Settings) -> float:
-    """Live price from the public video-models list; falls back to the published $0.08/s."""
+def live_price(st: Settings) -> float | None:
+    """Price per second from the public video-models list, or None when it cannot be read."""
     try:
         reply = http.call(
             "OpenRouter", "GET", f"{st.openrouter_origin}/api/v1/videos/models", headers={}, tries=2, timeout=30
         )
         for model in reply.json().get("data", []):
             if model.get("id") == st.muse_model:
-                skus = model.get("pricing_skus") or {}
-                return float(skus.get("video_output_seconds_720p") or 0.08)
+                price = float((model.get("pricing_skus") or {}).get("video_output_seconds_720p") or 0)
+                return price or None
     except (http.ApiError, ValueError, KeyError):
         pass
-    return 0.08
+    return None
+
+
+def price_per_second(st: Settings) -> float:
+    """Live price; falls back to the published $0.08/s."""
+    return live_price(st) or PUBLISHED_PRICE
 
 
 def build_payload(
@@ -123,5 +129,6 @@ def download(st: Settings, job: dict, dest: Path) -> Path:
         raise http.ApiError("OpenRouter (Muse)", 0, "completed job has no unsigned_urls")
     url = _same_origin_video_url(st, urls[0])
     reply = http.call("OpenRouter (Muse)", "GET", url, headers=_headers(st), timeout=600)
-    dest.write_bytes(reply.content)
+    with media.whole_file(dest) as part:
+        part.write_bytes(reply.content)
     return dest

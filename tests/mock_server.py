@@ -45,6 +45,7 @@ class State:
         self.bloat = True
         self.reject_audio = False
         self.refuse_credits = False   # True: video jobs are refused with 402 before anything is bought
+        self.price = "0.08"       # $ per second: what the model list quotes and what a finished job is billed
         self.video_pace = 1.0     # above 1: the video speaks the lines faster than the voice track
         self.bad_auth: list[str] = []
 
@@ -74,6 +75,13 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _seconds(self, job: str) -> int:
+        """The length that was asked for when this job was submitted (0 for a job this server never took)."""
+        number = job.removeprefix("job")
+        if not (number.isdigit() and 0 < int(number) <= len(self.st.video_payloads)):
+            return 0
+        return self.st.video_payloads[int(number) - 1].get("duration") or 0
+
     def _body(self) -> dict:
         return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
 
@@ -85,7 +93,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/api/v1/videos/models":
-            return self._json(200, {"data": [{"id": "meta/muse-video-2", "pricing_skus": {"video_output_seconds_720p": "0.08"}}]})
+            return self._json(200, {"data": [{"id": "meta/muse-video-2", "pricing_skus": {"video_output_seconds_720p": self.st.price}}]})
         if path == "/voices":
             if not self._check_auth(CARTESIA_KEY):
                 return
@@ -93,8 +101,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/v1/videos/") and path.endswith("/content"):
             if not self._check_auth(OR_KEY):
                 return
-            number = path.split("/")[-2].removeprefix("job")
-            asked = self.st.video_payloads[int(number) - 1].get("duration") if number.isdigit() else None
+            asked = self._seconds(path.split("/")[-2])
             clip = self.st.video_for(asked) if self.st.video_for and asked else self.st.video_bytes
             return self._send(200, clip, "video/mp4")
         if path.startswith("/api/v1/videos/"):
@@ -105,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.st.polls[job] < 3:
                 return self._json(200, {"id": job, "status": "in_progress"})
             return self._json(200, {
-                "id": job, "status": "completed", "usage": {"cost": 0.64},
+                "id": job, "status": "completed", "usage": {"cost": round(self._seconds(job) * float(self.st.price), 2)},
                 "unsigned_urls": [f"{self.base}/api/v1/videos/{job}/content?index=0"],
             })
         self._json(404, {"error": {"message": f"no route {path}"}})

@@ -445,6 +445,32 @@ class StudioTest(unittest.TestCase):
         self.step("direct", run, claude=False)
         self.assertEqual(self.quoted("video", run)["warning"], "")
 
+    def test_a_price_that_rose_after_it_was_shown_buys_nothing(self):
+        run = self.written_run()
+        shown = self.quoted("video", run)
+        self.assertEqual(shown["usd"], 2.4)
+        self.state.price = "0.20"
+        job = self.finish_job(self.post("/api/start", {"step": "video", "run": run, "options": {},
+                                                 "quote_id": shown["quote_id"]}))
+        self.assertEqual((job["state"], self.state.video_payloads), ("failed", []), job["lines"])
+        self.assertTrue(any("--max-usd" in line for line in job["lines"]), job["lines"])
+        self.assertEqual(self.stages(run)["video"]["state"], "failed")
+        again = self.quoted("video", run)                        # the next price shown is the new one
+        self.assertEqual(again["usd"], 6.0)
+        self.finish_job(self.post("/api/start", {"step": "video", "run": run, "options": {}, "quote_id": again["quote_id"]}))
+        self.assertEqual(len(self.state.video_payloads), 1)
+
+    def test_a_failed_job_shows_until_its_stage_is_made_again(self):
+        run = self.written_run()
+        self.pretend(run, "muse_raw.mp4")
+        ended = lambda: [{"id": "x", "step": "video", "state": "failed", "ended": time.time(), "exit": 1}]  # noqa: E731
+        time.sleep(0.02)
+        failed = ended()
+        shown = lambda: {s["id"]: s["state"] for s in flow.describe(run, failed)["stages"]}["video"]  # noqa: E731
+        self.assertEqual(shown(), "failed")                      # the old render is still there
+        self.pretend(run, "muse_raw.mp4", b"y")                  # made again, say from a terminal
+        self.assertEqual(shown(), "done")
+
     def test_a_collect_that_finds_nothing_to_collect_buys_nothing(self):
         run = self.written_run()
         self.pretend(run, "video.job.json", b"{}")

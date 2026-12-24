@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -190,6 +191,25 @@ class VideoEditTest(unittest.TestCase):
         self.assertTrue(report["snow"])
         self.assertAlmostEqual(self.seconds(dst, "v:0"), 2.0, delta=0.05)
         self.assertAlmostEqual(self.seconds(dst, "a:0"), 2.0, delta=0.08)       # sound is cut with the picture
+
+    def test_an_interrupted_edit_leaves_no_half_video_and_keeps_the_one_that_was_there(self):
+        folder = Path(self.tmp.name) / "stopped"
+        folder.mkdir()
+        dst = folder / "muse_edit.mp4"
+        dst.write_bytes(b"the edit that was there")
+        snow = {"start": 0.1, "end": 2.9, "count": 30}
+        calls = []
+
+        def stopped(snow_layer, frame, k):           # Ctrl+C after half of the frames have gone to ffmpeg
+            calls.append(k)
+            if len(calls) > 18:
+                raise KeyboardInterrupt
+            return frame
+
+        with mock.patch.object(retouch.Snow, "apply", stopped), self.assertRaises(KeyboardInterrupt):
+            retouch.retouch_video(self.src, dst, {"snow": snow}, crf=18)
+        self.assertEqual(dst.read_bytes(), b"the edit that was there")
+        self.assertEqual([p.name for p in folder.iterdir()], ["muse_edit.mp4"])
 
     def test_without_a_cut_nothing_is_dropped_and_a_bad_cut_is_refused(self):
         dst = Path(self.tmp.name) / "same.mp4"

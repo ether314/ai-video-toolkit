@@ -468,37 +468,37 @@ def retouch_video(src, dst, config: dict, *, ffmpeg: str = "ffmpeg", crf: int = 
     cmd += _color_flags(src)         # the frames were read and written with the same matrix, so keep the source's tags
     if has_audio:
         cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
-    log = tempfile.TemporaryFile()
-    proc = subprocess.Popen(cmd + [str(dst)], stdin=subprocess.PIPE, stderr=log)
     frames_in = frames_out = 0
-    try:
-        k = 0
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            frames_in += 1
-            if not (cut and a <= k < b):
-                g = repaired.get(k, frame)
-                if snow is not None:
-                    g = snow.apply(g, k)
-                proc.stdin.write(np.ascontiguousarray(g).tobytes())
-                frames_out += 1
-            k += 1
-            if k % 120 == 0:
-                say(f"  {k} frames...")
-    except BrokenPipeError:
-        pass
-    finally:
+    # A temporary name: closing the pipe after an interruption makes ffmpeg finish a playable but short file.
+    with tempfile.TemporaryFile() as log, media.whole_file(Path(dst)) as part:
+        proc = subprocess.Popen(cmd + [str(part)], stdin=subprocess.PIPE, stderr=log)
         try:
-            proc.stdin.close()
-        except OSError:
+            k = 0
+            while True:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                frames_in += 1
+                if not (cut and a <= k < b):
+                    g = repaired.get(k, frame)
+                    if snow is not None:
+                        g = snow.apply(g, k)
+                    proc.stdin.write(np.ascontiguousarray(g).tobytes())
+                    frames_out += 1
+                k += 1
+                if k % 120 == 0:
+                    say(f"  {k} frames...")
+        except BrokenPipeError:
             pass
-        code = proc.wait()
-        cap.release()
-    if code != 0:
-        log.seek(0)
-        raise RuntimeError("ffmpeg failed while writing the edit:\n" + log.read().decode("utf-8", "replace")[-1500:])
-    log.close()
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+            code = proc.wait()
+            cap.release()
+        if code != 0:
+            log.seek(0)
+            raise RuntimeError("ffmpeg failed while writing the edit:\n" + log.read().decode("utf-8", "replace")[-1500:])
     return {"frames_in": frames_in, "frames_out": frames_out, "fps": fps, "cut": [a, b] if cut else None,
             "zones": len(zones), "snow": snow is not None, "width": w, "height": h}

@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -27,6 +28,13 @@ from trends.store import Store
 from vlogkit import cartesia, muse, pipeline as pl, playbook as pb
 from vlogkit.config import ConfigError, Settings
 from vlogkit.http import ApiError
+
+
+def dollars(text: str) -> float:
+    value = float(text)
+    if not 0 <= value < math.inf:          # also turns away "nan", which no price would exceed
+        raise ValueError(text)
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -85,6 +93,7 @@ def build_parser() -> argparse.ArgumentParser:
         add_run(p)
         p.add_argument("--audio-url", help="public https URL of the voice track (the documented form for audio)")
         p.add_argument("--yes", action="store_true", help="skip the spend confirmation")
+        p.add_argument("--max-usd", type=dollars, help="refuse, before submitting, a render that costs more than this")
         if name == "video":
             p.add_argument("--allow-native-voice", action="store_true", help="if the voice reference is rejected, render with Muse's own voice")
 
@@ -177,10 +186,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "direct":
             pl.step_direct(st, pl.Run.open(args.run), use_claude=not args.no_claude)
         elif args.cmd == "probe":
-            pl.step_probe(st, pl.Run.open(args.run), audio_url=args.audio_url, yes=args.yes)
+            pl.step_probe(st, pl.Run.open(args.run), audio_url=args.audio_url, yes=args.yes, max_usd=args.max_usd)
         elif args.cmd == "video":
             pl.step_video(st, pl.Run.open(args.run), audio_url=args.audio_url,
-                          allow_native_voice=args.allow_native_voice, yes=args.yes)
+                          allow_native_voice=args.allow_native_voice, yes=args.yes, max_usd=args.max_usd)
         elif args.cmd == "retouch":
             pl.step_retouch(st, pl.Run.open(args.run), config=args.config, source=args.source, out=args.out)
         elif args.cmd == "finish":
