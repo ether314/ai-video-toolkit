@@ -37,7 +37,7 @@ jobs:
         run: python -c "import cv2, librosa, numpy, onnxruntime, pedalboard, PIL, requests, scenedetect, scipy.signal, soundfile, soxr, tokenizers"
 
       - name: Python tests
-        run: python -m unittest discover -s tests -v
+        run: python tests/parallel.py -v
 
       - name: Fightflow tests
         run: node fightflow/test/run.cjs
