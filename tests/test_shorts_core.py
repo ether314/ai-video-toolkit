@@ -34,6 +34,12 @@ if HAVE:
     from tests.shorts_media import join, make_video
 
 
+def setUpModule():
+    offline = mock.patch.dict(os.environ, {"SHORTS_OFFLINE": "1"})      # checks that use a model skip, not download
+    offline.start()
+    unittest.addModuleCleanup(offline.stop)
+
+
 class PluginTest(unittest.TestCase):
     def test_every_plugin_loads(self):
         for registry in (checks, fixes, formats, sources):
