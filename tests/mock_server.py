@@ -45,6 +45,7 @@ class State:
         self.reject_audio = False
         self.refuse_credits = False   # True: video jobs are refused with 402 before anything is bought
         self.video_pace = 1.0     # above 1: the video speaks the lines faster than the voice track
+        self.fail_download = False    # True: a finished render cannot be downloaded
         self.bad_auth: list[str] = []
 
 
@@ -92,6 +93,8 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/v1/videos/") and path.endswith("/content"):
             if not self._check_auth(OR_KEY):
                 return
+            if self.st.fail_download:
+                return self._json(404, {"error": {"message": "content not ready"}})
             return self._send(200, self.st.video_bytes, "video/mp4")
         if path.startswith("/api/v1/videos/"):
             if not self._check_auth(OR_KEY):

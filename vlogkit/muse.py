@@ -113,11 +113,17 @@ def wait(
         time.sleep(st.poll_interval)
 
 
-def download(st: Settings, job: dict, dest: Path) -> Path:
+def download(st: Settings, job: dict, dest: Path, *, before_replace: Callable[[], None] | None = None) -> Path:
+    """Save a finished render. It is written beside `dest` first, so a failed or cut-off download never
+    damages a file already there; `before_replace` runs once the new one is safely on disk."""
     urls = job.get("unsigned_urls") or []
     if not urls:
         raise http.ApiError("OpenRouter (Muse)", 0, "completed job has no unsigned_urls")
     url = _same_origin_video_url(st, urls[0])
     reply = http.call("OpenRouter (Muse)", "GET", url, headers=_headers(st), timeout=600)
-    dest.write_bytes(reply.content)
+    part = dest.with_name(dest.name + ".part")
+    part.write_bytes(reply.content)
+    if before_replace:
+        before_replace()
+    os.replace(part, dest)
     return dest

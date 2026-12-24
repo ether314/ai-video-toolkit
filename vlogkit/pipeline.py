@@ -77,6 +77,22 @@ class Run:
         self.write_json("manifest.json", manifest)
 
 
+def _set_aside(path: Path) -> Path | None:
+    """Rename an existing file to the first free numbered name (muse_raw_1.mp4) and return that name."""
+    if not path.is_file():
+        return None
+    n = 1
+    while (backup := path.with_name(f"{path.stem}_{n}{path.suffix}")).exists():
+        n += 1
+    path.rename(backup)
+    return backup
+
+
+def _keeps(run: Run, name: str) -> str:
+    """For the spend question: say that the render already there survives the new one."""
+    return f" The current {name} is kept under a numbered name." if run.p(name).is_file() else ""
+
+
 def confirm(yes: bool, message: str) -> None:
     """Gate before anything that costs real money."""
     if yes:
@@ -305,7 +321,12 @@ def _generate(
     if done["status"] != "completed":
         pending.unlink(missing_ok=True)
         raise SystemExit(f"Muse job ended as {done['status']}: {done.get('error', 'no detail')}")
-    muse.download(st, done, run.p(out_name))
+    def keep_earlier() -> None:
+        backup = _set_aside(run.p(out_name))
+        if backup:
+            say(f"  the earlier {out_name} is kept as {backup.name}.")
+
+    muse.download(st, done, run.p(out_name), before_replace=keep_earlier)
     pending.unlink(missing_ok=True)
     cost = (done.get("usage") or {}).get("cost")
     run.log({"step": label, "job_id": job["id"], "voice_reference": mode, "cost_usd": cost, "file": out_name})
@@ -340,7 +361,7 @@ def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> N
     )
     price = muse.price_per_second(st)
     if not run.p("probe.job.json").is_file():       # a job already submitted costs nothing more to collect
-        confirm(yes, f"Probe: 4s of Muse Video 2 at ${price:.2f}/s = about ${4 * price:.2f}.")
+        confirm(yes, f"Probe: 4s of Muse Video 2 at ${price:.2f}/s = about ${4 * price:.2f}." + _keeps(run, "probe.mp4"))
     try:
         _generate(
             st, run, prompt=prompt, duration=4, aspect=meta["aspect"], audio_source=run.p("probe_audio.mp3"),
@@ -366,7 +387,8 @@ def step_video(
     prompt = run.need("video_prompt.txt", "direct").read_text(encoding="utf-8")
     price = muse.price_per_second(st)
     if not run.p("video.job.json").is_file():       # a job already submitted costs nothing more to collect
-        confirm(yes, f"Full render: {duration}s at ${price:.2f}/s = about ${duration * price:.2f}.")
+        confirm(yes, f"Full render: {duration}s at ${price:.2f}/s = about ${duration * price:.2f}."
+                + _keeps(run, "muse_raw.mp4"))
     try:
         _generate(
             st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=run.need("voice.mp3", "voice"),

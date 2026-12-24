@@ -230,6 +230,45 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(self.cli("video", "--yes").returncode, 0)
         self.assertTrue((run / "muse_raw.mp4").is_file())
 
+    def test_an_earlier_paid_render_is_kept_when_the_step_runs_again(self):
+        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"],
+                     ["probe", "--yes"], ["video", "--yes"]):
+            self.assertEqual(self.cli(*step).returncode, 0)
+        run = self.latest_run()
+        self.assertEqual(list(run.glob("*_1.mp4")), [])     # a first render has nothing to keep
+        (run / "probe.mp4").write_bytes(b"first probe")
+        (run / "muse_raw.mp4").write_bytes(b"first render")
+
+        out = self.cli("probe", "--yes")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("The current probe.mp4 is kept", out.stdout)
+        self.assertEqual((run / "probe_1.mp4").read_bytes(), b"first probe")
+        self.assertEqual((run / "probe.mp4").read_bytes(), self.video_bytes)
+
+        out = self.cli("video", "--yes")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("kept as muse_raw_1.mp4", out.stdout)
+        self.assertEqual((run / "muse_raw_1.mp4").read_bytes(), b"first render")
+        self.assertEqual((run / "muse_raw.mp4").read_bytes(), self.video_bytes)
+
+        # A third render never reuses a taken name.
+        (run / "muse_raw.mp4").write_bytes(b"second render")
+        self.assertEqual(self.cli("video", "--yes").returncode, 0)
+        self.assertEqual((run / "muse_raw_1.mp4").read_bytes(), b"first render")
+        self.assertEqual((run / "muse_raw_2.mp4").read_bytes(), b"second render")
+        self.assertEqual(list(run.glob("*.part")), [])
+
+        # A download that fails leaves the render where it is, and the job is collected on the next try.
+        (run / "muse_raw.mp4").write_bytes(b"third render")
+        self.state.fail_download = True
+        self.assertEqual(self.cli("video", "--yes").returncode, 1)
+        self.assertEqual((run / "muse_raw.mp4").read_bytes(), b"third render")
+        self.assertFalse((run / "muse_raw_3.mp4").exists())
+        self.assertTrue((run / "video.job.json").is_file())
+        self.state.fail_download = False
+        self.assertEqual(self.cli("video").returncode, 0)
+        self.assertEqual((run / "muse_raw_3.mp4").read_bytes(), b"third render")
+
     def test_public_audio_url_is_passed_through(self):
         for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"]):
             self.assertEqual(self.cli(*step).returncode, 0)
