@@ -186,20 +186,44 @@ class CommitHookTest(Base):
         self.assertLess(len(second), len(first))                                     # no parts of the old version are left
         self.assertEqual(frames(fv.join(self.repo / "v.mp4.parts", self.dir / "v.mp4")), frames(video))
 
-    def test_a_tracked_video_that_grows_over_the_limit_is_swapped_with_commit_all_and_by_path(self):
-        for args in (("-a",), ("--", "grow.mp4")):
-            with self.subTest(args=args):
-                video = self.repo / "grow.mp4"
-                video.write_bytes(self.clip_bytes[:1000] + args[0].encode())
-                self.git("add", "-f", "grow.mp4")
-                self.git("commit", "-q", "-m", "small")
-                self.assertIn("grow.mp4", self.committed())
-                video.write_bytes(self.clip_bytes)
-                self.git("commit", "-q", "-m", "big", *args)
-                got = self.committed()
-                self.assertNotIn("grow.mp4", got)
-                self.assertIn("grow.mp4.parts/manifest.json", got)
-                self.assertLessEqual(max(got.values()), LIMIT)
+    def test_a_tracked_video_that_grows_over_the_limit_is_swapped_with_commit_all(self):
+        video = self.repo / "grow.mp4"
+        video.write_bytes(self.clip_bytes[:1000])
+        self.git("add", "-f", "grow.mp4")
+        self.git("commit", "-q", "-m", "small")
+        self.assertIn("grow.mp4", self.committed())
+        video.write_bytes(self.clip_bytes)
+        self.git("commit", "-q", "-m", "big", "-a")
+        got = self.committed()
+        self.assertNotIn("grow.mp4", got)
+        self.assertIn("grow.mp4.parts/manifest.json", got)
+        self.assertLessEqual(max(got.values()), LIMIT)
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")                 # the index agrees with HEAD
+
+    def test_a_commit_that_names_a_video_over_the_limit_is_refused_and_leaves_git_consistent(self):
+        video = self.repo / "clip.mp4"
+        video.write_bytes(self.clip_bytes)
+        self.git("add", "-f", "clip.mp4")
+        refused = self.git("commit", "-q", "-m", "c", "--", "clip.mp4", ok=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("commit without naming paths", refused.stdout + refused.stderr)
+        self.assertEqual(self.git("rev-list", "--count", "HEAD", ok=False).returncode, 128)  # no commit was made
+        self.assertEqual(self.git("diff", "--cached", "--name-only", ok=True).stdout, "clip.mp4\n")  # still staged as it was
+        self.assertEqual(self.git("ls-files", "--others", "--exclude-standard").stdout, "")
+        self.git("commit", "-q", "-m", "c")                                          # the way the message says
+        self.assertNotIn("clip.mp4", self.committed())
+        self.assertIn("clip.mp4.parts/manifest.json", self.committed())
+        self.assertEqual(self.git("status", "--porcelain").stdout, "")                 # no 'A clip.mp4', no 'D' parts
+        self.assertEqual(frames(fv.join(self.repo / "clip.mp4.parts", self.dir / "clip.mp4")), frames(self.clip))
+
+    def test_a_commit_of_other_paths_is_not_refused_because_of_a_video_it_does_not_name(self):
+        (self.repo / "clip.mp4").write_bytes(self.clip_bytes)
+        self.git("add", "-f", "clip.mp4")
+        (self.repo / "notes.txt").write_text("hello")
+        self.git("add", "notes.txt")
+        self.git("commit", "-q", "-m", "notes", "--", "notes.txt")
+        self.assertIn("notes.txt", self.committed())
+        self.assertNotIn("clip.mp4", self.committed())
 
     def test_the_staged_version_is_the_one_committed(self):
         video = self.repo / "v.mp4"
