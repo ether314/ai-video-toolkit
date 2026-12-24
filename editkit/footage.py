@@ -23,13 +23,14 @@ VIDEO_EXT = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi", ".mts", ".m2ts", "
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 
 CACHE_NAME = ".analysis.json"
-CACHE_VERSION = 3          # raise when the measurements change, so old caches are redone
+CACHE_VERSION = 4          # raise when the measurements change, so old caches are redone
 SIDE = 384                 # longer side of the frames that are measured
 MAX_FPS = 30               # cuts are looked for on every frame up to this rate
 SAMPLE_FPS = 8             # motion and crop position are measured this often
 MIN_SHOT = 0.2             # seconds; anything shorter between two cuts is a flash, not a shot
 WINDOW = 0.5               # seconds per motion value
 NOISE = 8                  # change in (shadow-lifted) gray levels that is just sensor noise
+EDGE = 60                  # gradient of a shadow-lifted gray picture that reads as a visible edge
 CENTER_PRIOR = 0.45        # how much a crop at the very edge is marked down against a centered one
 
 
@@ -45,6 +46,7 @@ class Shot:
     hdr: bool              # PQ or HLG transfer, needs tonemapping
     bt601: bool            # tagged BT.601; otherwise treat as BT.709
     blown: list[float] = field(default_factory=list)   # per window like `motion`: share of the picture burnt out to white
+    detail: list[float] = field(default_factory=list)  # per window: share with visible edges; near 0 is dull or black
 
 
 # --------------------------------------------------------------------------- ffmpeg
@@ -147,7 +149,9 @@ def _measure(frame, previous) -> tuple[dict, object]:
     # Square-root gray lifts the shadows, so a dark subject counts as much as a bright doorway.
     gray = np.sqrt(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32) * 255)
     gray = cv2.GaussianBlur(gray, (3, 3), 0)
-    sample: dict = {"blown": (cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) > 200).mean(axis=0)}    # per column
+    edge = cv2.magnitude(cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1))
+    sample: dict = {"blown": (cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) > 200).mean(axis=0),     # per column
+                    "edges": (edge > EDGE).mean(axis=0)}
     if previous is not None:
         change = cv2.absdiff(gray, previous)
         sample["change"] = float(change.mean())
@@ -156,8 +160,7 @@ def _measure(frame, previous) -> tuple[dict, object]:
     if frame.shape[1] >= frame.shape[0]:           # portrait frames are not cropped sideways
         lab = cv2.cvtColor(cv2.GaussianBlur(frame, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
         chroma = cv2.magnitude(lab[..., 1] - 128, lab[..., 2] - 128)
-        detail = cv2.magnitude(cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1))
-        detail = np.minimum(detail, np.percentile(detail, 98))
+        detail = np.minimum(edge, np.percentile(edge, 98))
         sample["saturation"] = float(chroma.mean())
         sample["color"] = _columns(chroma, 1.5)
         sample["detail"] = _columns(detail, 1.0)
@@ -239,13 +242,17 @@ def _video_shots(path: Path) -> list[Shot]:
         for (before, _), (index, sample) in zip(inside, inside[1:]):
             at = (before + index) / 2 / fps - start
             windows[min(len(windows) - 1, int(at / WINDOW))].append(sample["change"])
-        white: list[list[float]] = [[] for _ in windows]
-        for index, sample in inside:
-            white[min(len(white) - 1, int((index / fps - start) / WINDOW))].append(float(sample["blown"][left:left + crop].mean()))
-        blown, share = [], 0.0
-        for values in white:
-            share = sum(values) / len(values) if values else share
-            blown.append(round(share, 3))
+        def per_window(key: str) -> list[float]:
+            found: list[list[float]] = [[] for _ in windows]
+            for index, sample in inside:
+                at = min(len(found) - 1, int((index / fps - start) / WINDOW))
+                found[at].append(float(sample[key][left:left + crop].mean()))
+            out, share = [], 0.0
+            for values in found:                    # a window with no sample keeps the one before it
+                share = sum(values) / len(values) if values else share
+                out.append(round(share, 3))
+            return out
+
         motion, level = [], 0.0
         for changes in windows:
             if changes:                             # a sliver at the end keeps the level before it
@@ -254,7 +261,8 @@ def _video_shots(path: Path) -> list[Shot]:
         shots.append(Shot(
             path=str(path), start=start, end=end, motion=motion,
             focus=focus,
-            is_image=False, fps=round(float(info["fps"]), 3), hdr=info["hdr"], bt601=info["bt601"], blown=blown,
+            is_image=False, fps=round(float(info["fps"]), 3), hdr=info["hdr"], bt601=info["bt601"],
+            blown=per_window("blown"), detail=per_window("edges"),
         ))
     return shots
 
@@ -275,9 +283,14 @@ def _image_shot(path: Path) -> list[Shot]:
         lines = result.stderr.decode("utf-8", "replace").strip().splitlines()
         raise RuntimeError(lines[-1] if lines else "not a readable picture")
     sample, _ = _measure(frame, None)
+    height, width = frame.shape[:2]
+    focus = _focus([sample], width, height)
+    crop = min(width, round(height * 9 / 16))
+    left = round((width - crop) * focus)
     return [Shot(
-        path=str(path), start=0.0, end=3600.0, motion=[0.0], focus=_focus([sample], frame.shape[1], frame.shape[0]),
+        path=str(path), start=0.0, end=3600.0, motion=[0.0], focus=focus,
         is_image=True, fps=30.0, hdr=info["hdr"], bt601=info["bt601"],
+        detail=[round(float(sample["edges"][left:left + crop].mean()), 3)],
     )]
 
 

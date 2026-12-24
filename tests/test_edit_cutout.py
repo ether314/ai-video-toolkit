@@ -31,7 +31,7 @@ NO_NETWORK = {"side_effect": AssertionError("the tests must not download anythin
 
 
 def scene():
-    """A red box on grey, and the same box as the mask a network would give for it."""
+    """A red box on gray, and the same box as the mask a network would give for it."""
     frame = np.full((HEIGHT, WIDTH, 3), 90, np.uint8)
     frame[200:360, 60:200] = (20, 20, 200)
     truth = np.zeros((HEIGHT, WIDTH), np.float32)

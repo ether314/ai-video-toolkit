@@ -144,7 +144,7 @@ class Title:
     def __init__(self, spec: dict, profile: Profile, fps: int, work: Path, font: str | None, say):
         self.spec = spec
         self.fps = fps
-        self.centre = (profile.width / 2, profile.height * 0.30)
+        self.center = (profile.width / 2, profile.height * 0.30)
         if spec.get("look") == "3d":
             from editkit import assets
             tag = hashlib.sha1(json.dumps([spec["text"], spec.get("color"), font]).encode()).hexdigest()[:10]
@@ -156,7 +156,7 @@ class Title:
             if not len(ys):
                 raise RuntimeError("the 3D title rendered empty")
             middle = ((xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2)
-            self.centre = (self.centre[0] + profile.width / 2 - middle[0], self.centre[1] + profile.height / 2 - middle[1])
+            self.center = (self.center[0] + profile.width / 2 - middle[0], self.center[1] + profile.height / 2 - middle[1])
             self.frames, self.animated = frames, True
         else:
             self.frames = [effects.title_art(spec["text"], profile.width, spec.get("color", "#ff2d95"), font)]
@@ -166,20 +166,20 @@ class Title:
         since = number - self.spec["from"]
         left = self.spec["to"] - number
         opacity = min(1.0, left / 4)
-        centre = (self.centre[0], self.centre[1] - lift)
+        center = (self.center[0], self.center[1] - lift)
         if self.animated:
-            effects.overlay(frame, self.frames[min(since, len(self.frames) - 1)], centre, opacity=opacity)
+            effects.overlay(frame, self.frames[min(since, len(self.frames) - 1)], center, opacity=opacity)
         else:
             scale = 1.0 + 0.7 * math.exp(-since / (self.fps * 0.055))
-            effects.overlay(frame, self.frames[0], centre, scale=scale, opacity=min(opacity, (since + 1) / 3))
+            effects.overlay(frame, self.frames[0], center, scale=scale, opacity=min(opacity, (since + 1) / 3))
 
     def covered(self, mask: np.ndarray, lift: float) -> float:
         """The share of the solid lettering the subject would hide, in the worse of the top and bottom
         halves, so that one whole line of a two-line title cannot vanish behind a good average."""
         art = self.frames[-1].copy()
-        art[:, :, :3] = 255                              # draw the art's opacity instead of its colour
+        art[:, :, :3] = 255                              # draw the art's opacity instead of its color
         canvas = np.zeros((*mask.shape, 3), np.uint8)
-        effects.overlay(canvas, art, (self.centre[0], self.centre[1] - lift))
+        effects.overlay(canvas, art, (self.center[0], self.center[1] - lift))
         solid = canvas[:, :, 0] > 235                    # letters and outline; the glow is fainter
         rows = np.nonzero(solid.any(axis=1))[0]
         if not len(rows):
@@ -307,8 +307,8 @@ def _contact_sheet(clips: list[Path], dest: Path) -> None:
         ok, frame = video.read()
         video.release()
         tile = cv2.resize(frame, (216, 384)) if ok else np.zeros((384, 216, 3), np.uint8)
-        for colour, thickness in (((0, 0, 0), 6), ((0, 255, 255), 2)):
-            cv2.putText(tile, str(number), (8, 34), cv2.FONT_HERSHEY_SIMPLEX, 1.0, colour, thickness, cv2.LINE_AA)
+        for color, thickness in (((0, 0, 0), 6), ((0, 255, 255), 2)):
+            cv2.putText(tile, str(number), (8, 34), cv2.FONT_HERSHEY_SIMPLEX, 1.0, color, thickness, cv2.LINE_AA)
         tiles.append(tile)
     across = min(6, len(tiles))
     tiles += [np.zeros_like(tiles[0])] * (-len(tiles) % across)

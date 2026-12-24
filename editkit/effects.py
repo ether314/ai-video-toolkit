@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from editkit.assets import EMOJI
 
 
-# --------------------------------------------------------------------------- colour
+# --------------------------------------------------------------------------- color
 def _curve(points: list[tuple[int, int]]) -> np.ndarray:
     x, y = zip(*points)
     return np.clip(np.interp(np.arange(256), x, y), 0, 255)
@@ -90,7 +90,7 @@ def bloom(frame: np.ndarray, amount: float) -> np.ndarray:
 
 # --------------------------------------------------------------------------- motion and hits
 def transform(frame: np.ndarray, width: int, height: int, zoom: float, dx: float = 0.0, dy: float = 0.0) -> np.ndarray:
-    """Resample `frame` to width x height, zoomed about the centre and shifted by (dx, dy) pixels."""
+    """Resample `frame` to width x height, zoomed about the center and shifted by (dx, dy) pixels."""
     source_h, source_w = frame.shape[:2]
     scale = zoom * width / source_w
     matrix = np.float32([[scale, 0, width / 2 - scale * source_w / 2 + dx],
@@ -124,15 +124,15 @@ def letterbox(frame: np.ndarray, fraction: float) -> np.ndarray:
     return frame
 
 
-def overlay(frame: np.ndarray, art: np.ndarray, centre: tuple[float, float], scale: float = 1.0,
+def overlay(frame: np.ndarray, art: np.ndarray, center: tuple[float, float], scale: float = 1.0,
             opacity: float = 1.0) -> np.ndarray:
-    """Lay BGRA `art` over the frame, centred on a point, in place. Parts off screen are cut off."""
+    """Lay BGRA `art` over the frame, centered on a point, in place. Parts off screen are cut off."""
     if opacity <= 0:
         return frame
     if abs(scale - 1.0) > 1e-3:
         art = cv2.resize(art, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
     h, w = art.shape[:2]
-    left, top = int(round(centre[0] - w / 2)), int(round(centre[1] - h / 2))
+    left, top = int(round(center[0] - w / 2)), int(round(center[1] - h / 2))
     x0, y0 = max(left, 0), max(top, 0)
     x1, y1 = min(left + w, frame.shape[1]), min(top + h, frame.shape[0])
     if x0 >= x1 or y0 >= y1:
@@ -163,7 +163,7 @@ def find_font(path: str | None = None) -> str | None:
 
 
 def title_art(text: str, width: int, color: str = "#ff2d95", font: str | None = None) -> np.ndarray:
-    """Heavy white lettering with a coloured glow, as BGRA, no wider than 76% of the frame."""
+    """Heavy white lettering with a colored glow, as BGRA, no wider than 76% of the frame."""
     face = find_font(font)
     words = EMOJI.sub("", text).upper().split()      # a text font draws emoji as boxes
     lines = [" ".join(words)]

@@ -23,7 +23,7 @@ from mathutils import Vector
 FRAME_WIDTH = 10.0                 # the title is laid out so the picture is this many units wide at its depth
 
 
-# --------------------------------------------------------------------------- colour
+# --------------------------------------------------------------------------- color
 def _linear(c: float) -> float:
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
@@ -39,7 +39,7 @@ def lin(rgb, gain: float = 1.0) -> tuple[float, float, float]:
 
 
 def shifted(rgb, turn: float, sat: float | None = None, val: float | None = None):
-    """The same colour with its hue turned (1.0 is a full circle)."""
+    """The same color with its hue turned (1.0 is a full circle)."""
     h, s, v = colorsys.rgb_to_hsv(*rgb)
     return colorsys.hsv_to_rgb((h + turn) % 1.0, s if sat is None else sat, v if val is None else val)
 
@@ -103,7 +103,7 @@ class Shader:
         return node.outputs["Value"] if op in ("DOT_PRODUCT", "LENGTH") else node.outputs["Vector"]
 
     def blend(self, a, b, f):
-        """Colour a where f is 0, b where f is 1."""
+        """Color a where f is 0, b where f is 1."""
         return self.vec("ADD", self.vec("SCALE", a, self.sub(1.0, f)), self.vec("SCALE", b, f))
 
     def split(self, vector):
@@ -112,7 +112,7 @@ class Shader:
         return node.outputs["X"], node.outputs["Y"], node.outputs["Z"]
 
     def ramp(self, value, stops):
-        """A colour gradient over 0..1; `stops` are (position, linear rgb)."""
+        """A color gradient over 0..1; `stops` are (position, linear rgb)."""
         node = self.node("ShaderNodeValToRGB")
         self.feed(value, node.inputs[0])
         elements = node.color_ramp.elements
@@ -295,7 +295,7 @@ def _wrap(scene, text: str, font) -> list[tuple[str, float, float]]:
 
 
 def _front_material(name: str, half: float, color, second):
-    """Retro chrome: a bright sky over a hard horizon over the neon colour, with a glint sweeping across."""
+    """Retro chrome: a bright sky over a hard horizon over the neon color, with a glint sweeping across."""
     mat, sh = material(name)
     x, y, _ = sh.split(sh.node("ShaderNodeTexCoord").outputs["Object"])
     height = sh.clamp(sh.add(sh.div(y, 2 * half), 0.5))
@@ -341,9 +341,9 @@ def _build_line(scene, text: str, font, fallback: bool, size: float, rig, index:
     curve.offset = 0.008 * size if fallback else -bevel * 0.6
     mesh = _to_mesh(scene, curve)
     x0, x1, y0, y1 = _bounds(mesh)
-    centre = Vector(((x0 + x1) / 2, (y0 + y1) / 2, 0.0))
+    center = Vector(((x0 + x1) / 2, (y0 + y1) / 2, 0.0))
     for vertex in mesh.vertices:
-        vertex.co -= centre
+        vertex.co -= center
     half = max((y1 - y0) / 2, 1e-3)
     front, glint, flash = _front_material(f"front{index}", half, color, second)
     mesh.materials.clear()
@@ -362,7 +362,7 @@ def _build_line(scene, text: str, font, fallback: bool, size: float, rig, index:
     tube.fill_mode = "NONE"
     tube.offset = 0.038 * size
     tube.bevel_depth, tube.bevel_resolution = 0.0105 * size, 2
-    add_object(scene, f"neon{index}", tube, location=(-centre.x, -centre.y, -depth / 2), parent=holder,
+    add_object(scene, f"neon{index}", tube, location=(-center.x, -center.y, -depth / 2), parent=holder,
                mat=flat(f"neonmat{index}", lin(second)))
     return {"holder": holder, "glint": glint, "flash": flash, "width": x1 - x0, "height": y1 - y0,
             "parts": [o for o in scene.collection.objects if o.parent == holder]}
@@ -487,14 +487,14 @@ def _sun_material(radius: float, color):
     mat, sh = material("sun")
     _, up, _ = sh.split(sh.node("ShaderNodeTexCoord").outputs["Object"])       # the disc lies in its own XY plane
     height = sh.clamp(sh.add(sh.div(up, 2 * radius), 0.5))
-    colour = sh.ramp(height, [(0.10, lin(shifted(color, -0.06, val=1.0))), (0.36, lin(color)),
+    color = sh.ramp(height, [(0.10, lin(shifted(color, -0.06, val=1.0))), (0.36, lin(color)),
                               (0.66, lin(shifted(color, 0.14, sat=0.82, val=1.0))),
                               (0.95, lin(shifted(color, 0.23, sat=0.72, val=1.0)))])
     phase = sh.value(0.0)
     stripe = sh.math("FRACT", sh.add(sh.mul(height, 13.0), phase))
     gap = sh.clamp(sh.mul(sh.sub(0.62, height), 1.45), 0.0, 0.66)      # wider toward the bottom
     solid = sh.math("GREATER_THAN", stripe, gap)
-    sh.surface(sh.cut_out(sh.emission(colour, 1.05), solid))
+    sh.surface(sh.cut_out(sh.emission(color, 1.05), solid))
     return mat, phase
 
 
@@ -674,14 +674,14 @@ def build_tunnel(spec: dict):
     sky.feed(back, node.inputs["Color"])
     sky.tree.links.new(node.outputs[0], sky.out.inputs["Surface"])
 
-    spacing, period = 3.2, 4                           # ring colours repeat every `period` rings
+    spacing, period = 3.2, 4                           # ring colors repeat every `period` rings
     number = 32
     stretch = spacing * period
     loops = max(1, round(spec["seconds"] * 13.0 / stretch))
     travel = loops * stretch                            # distance flown in one loop
-    colours = [color, second, color, third]
-    ring_mats = [_depth_glow(f"ring{k}", lin(mix(colours[k], WHITE, 0.08)), 27.0, 1.2) for k in range(period)]
-    soft_mats = [_depth_glow(f"soft{k}", lin(colours[k]), 18.0, 0.55) for k in range(period)]
+    colors = [color, second, color, third]
+    ring_mats = [_depth_glow(f"ring{k}", lin(mix(colors[k], WHITE, 0.08)), 27.0, 1.2) for k in range(period)]
+    soft_mats = [_depth_glow(f"soft{k}", lin(colors[k]), 18.0, 0.55) for k in range(period)]
     rings = []
     for k in range(number):
         kind = k % period

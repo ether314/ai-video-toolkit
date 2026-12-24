@@ -155,7 +155,7 @@ def _fresh(sidecar: Path, key: dict, outputs: list[Path]) -> bool:
 # --------------------------------------------------------------------------- checks
 def parse_color(value: str) -> str:
     if not re.fullmatch(r"#?[0-9a-fA-F]{6}", str(value)):
-        raise ValueError(f"colour must look like #ff2d95, not {value!r}")
+        raise ValueError(f"color must look like #ff2d95, not {value!r}")
     return "#" + str(value).lstrip("#").lower()
 
 
@@ -190,7 +190,7 @@ def _blur(cv2, image, sigma: float):
 
 
 def _glow(cv2, np, image, accent: str, *, impact: float = 0.0, zoom: float = 0.0):
-    """Finish one BGRA frame: speed trail and colour split on the slam, bloom, neon halo, soft shadow."""
+    """Finish one BGRA frame: speed trail and color split on the slam, bloom, neon halo, soft shadow."""
     h, w = image.shape[:2]
     alpha = image[:, :, 3].astype(np.float32) / 255
     paint = image[:, :, :3].astype(np.float32) / 255 * alpha[:, :, None]      # premultiplied by alpha
@@ -199,11 +199,11 @@ def _glow(cv2, np, image, accent: str, *, impact: float = 0.0, zoom: float = 0.0
         return image
 
     if zoom > 0.01:             # ghost copies rushing in from outside, behind the letters
-        centre = (float(xs.min() + xs.max()) / 2, float(ys.min() + ys.max()) / 2)
+        center = (float(xs.min() + xs.max()) / 2, float(ys.min() + ys.max()) / 2)
         trail, cover = np.zeros_like(paint), np.zeros_like(alpha)
         steps = 6
         for k in range(1, steps + 1):
-            matrix = cv2.getRotationMatrix2D(centre, 0, 1 + zoom * 1.6 * k / steps)
+            matrix = cv2.getRotationMatrix2D(center, 0, 1 + zoom * 1.6 * k / steps)
             fade = 0.55 * (1 - (k - 1) / steps) / 2.2
             trail += cv2.warpAffine(paint, matrix, (w, h)) * fade
             cover += cv2.warpAffine(alpha, matrix, (w, h)) * fade

@@ -4,6 +4,7 @@
   python edit.py make --music song.mp3 --footage library/cars --style phonk --title "NIGHT DRIVE"
   python edit.py make ... --draft --variants 3      three quick, different takes to choose from
   python edit.py reroll edits/NAME/plan.json 3 7    new footage for shots 3 and 7 (numbers are on sheet.jpg)
+  python edit.py reroll edits/NAME/plan.json 3 --never    and never use what shot 3 showed again
   python edit.py render edits/NAME/plan.json        draw it again after editing plan.json by hand
   python edit.py fetch "red sports car night"       stock clips from Pexels or Pixabay into library/
   python edit.py background grid                    make your own footage in Blender (grid or tunnel)
@@ -49,11 +50,15 @@ def build_parser() -> argparse.ArgumentParser:
     make.add_argument("--title", default="", help="hook text shown until the drop")
     make.add_argument("--drop-title", default="", help="text that hits on the drop")
     make.add_argument("--title-look", choices=["flat", "3d"], default="flat", help="3d renders in Blender")
-    make.add_argument("--color", default="#ff2d95", help="title glow colour")
+    make.add_argument("--color", default="#ff2d95", help="title glow color")
     make.add_argument("--behind", action="store_true",
                       help="tuck titles behind the car or person (downloads a 44 MB model the first time)")
     make.add_argument("--fx", default="", help="song effects, comma separated: slowed-reverb, sped-up, bass-boost")
     make.add_argument("--start", type=float, help="start at this second of the song instead of around the drop")
+    make.add_argument("--drop", type=float, help="second of your song where the drop hits, if the guess is wrong")
+    make.add_argument("--hook", type=Path, help="the clip or photo to open on")
+    make.add_argument("--loop", action="store_true", help="end on the lead-in to the first shot, so it loops unseen")
+    make.add_argument("--fresh", action="store_true", help="prefer footage your earlier edits have not used")
     make.add_argument("--seed", type=int, help="same seed, same edit")
     make.add_argument("--variants", type=int, default=1, help="make this many different takes")
     make.add_argument("--name", help="folder name under edits/")
@@ -66,6 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
     roll = sub.add_parser("reroll", help="pick new footage for some shots and draw again")
     roll.add_argument("plan", type=Path)
     roll.add_argument("shots", type=int, nargs="+")
+    roll.add_argument("--never", action="store_true", help="never use what these shots show now, here or later")
     add_render(roll)
 
     fetch = sub.add_parser("fetch", help="download stock clips (needs a free Pexels or Pixabay key in .env)")
@@ -80,7 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     back.add_argument("--color", default="#ff2d95")
     back.add_argument("--out", type=Path)
 
-    beats = sub.add_parser("beats", help="analyse a song")
+    beats = sub.add_parser("beats", help="analyze a song")
     beats.add_argument("song", type=Path)
 
     sound = sub.add_parser("audio", help="apply effects to a song")
@@ -125,6 +131,40 @@ def plain_title(text: str) -> str:
     return plain
 
 
+def moments(plan: dict, numbers: list[int] | None = None) -> list[tuple[str, float, float]]:
+    """(file, from, to) of the footage each shot shows: all shots, or the numbered ones."""
+    from editkit.plan import source_times
+
+    return [(s["clip"], s["in"], round(s["in"] + source_times(s["frames"], plan["fps"], s["speed"])[1], 3))
+            for number, s in enumerate(plan["segments"], 1) if numbers is None or number in numbers]
+
+
+def by_file(found) -> dict:
+    out: dict[str, list] = {}
+    for clip, begin, end in found:
+        out.setdefault(clip, []).append((begin, end))
+    return out
+
+
+def rejected() -> list:
+    """Moments turned down with `reroll --never`, kept in edits/rejected.json."""
+    try:
+        return [tuple(entry) for entry in json.loads((EDITS / "rejected.json").read_text(encoding="utf-8"))]
+    except FileNotFoundError:
+        return []
+
+
+def used_before() -> list:
+    """What the saved edits show. Deleting an edit's folder forgets it."""
+    found = []
+    for path in EDITS.glob("*/plan.json"):
+        try:
+            found += moments(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue                                    # a half-edited plan is no reason to stop
+    return found
+
+
 def cmd_make(args) -> None:
     from editkit import assets, audio, beats, footage, plan as planner
 
@@ -133,24 +173,38 @@ def cmd_make(args) -> None:
     fx = names(args.fx)
     print(f"Listening to {args.music.name} ...")
     track = beats.analyze(audio.apply_fx(audio.load(args.music), fx))
-    print(f"  {track.bpm:.0f} BPM, drop at {stamp(track.times[track.drop])}")
+    if args.drop is not None:                       # given in the song's own time, before any speed effect
+        at = args.drop / audio.speed_of(fx)
+        if not 0 <= at < track.duration:
+            raise ValueError(f"--drop {args.drop:g} is outside the song")
+        track.drop = min(range(len(track.times)), key=lambda i: abs(track.times[i] - at))
+    print(f"  {track.bpm:.0f} BPM, drop at {stamp(track.times[track.drop])}"
+          + ("" if args.drop is not None else " (if that is wrong, pass --drop SECONDS)"))
     print("Looking through the footage ...")
-    shots = footage.scan(args.footage)
+    hook = os.path.abspath(os.path.expanduser(args.hook)) if args.hook else None
+    if hook and not os.path.isfile(hook):
+        raise FileNotFoundError(f"no such file: {args.hook}")
+    sources = [*args.footage, Path(hook)] if hook else args.footage      # the opening clip may live elsewhere
+    shots = footage.scan(sources)
     print(f"  {len(shots)} shots from {len({s.path for s in shots})} files")
     seed = random.randrange(10000) if args.seed is None else args.seed
     name = args.name or f"{args.style}-{time.strftime('%m%d-%H%M%S')}"
+    avoid, seen = by_file(rejected()), by_file(used_before()) if args.fresh else {}
     for take in range(max(args.variants, 1)):
         plan = planner.build(beats=track, shots=shots, style_name=args.style, seconds=args.seconds,
                              seed=seed + take, start=args.start, title=args.title, drop_title=args.drop_title,
-                             title_look=args.title_look, color=args.color, behind=args.behind)
+                             title_look=args.title_look, color=args.color, behind=args.behind,
+                             hook=hook, loop=args.loop, avoid=avoid, seen=seen)
         plan["music"].update(path=str(args.music.resolve()), fx=fx)
-        plan["footage"] = [os.path.abspath(os.path.expanduser(p)) for p in args.footage]    # as scan() names them
+        plan["footage"] = [os.path.abspath(os.path.expanduser(p)) for p in sources]         # as scan() names them
         folder = EDITS / (name if args.variants <= 1 else f"{name}-{take + 1}")
         save(plan, folder)
         length = plan["frames"] / plan["fps"]
         print(f"\n{args.style}, seed {plan['seed']}: {len(plan['segments'])} shots, {length:.1f}s")
         if length < max(8, round(args.seconds * track.bpm / 240) * 4) * 60 / track.bpm - 0.5:
             print("note: shorter than --seconds, because the song has no more room from where this starts")
+        if args.loop and not plan["loop"]:
+            print("note: the opening clip has no lead-in to spare, so this one does not loop seamlessly")
         shown = {t["text"] for t in plan["titles"]}
         if args.title and args.title not in shown:
             print("note: the drop is right at the start, so --title was left out")
@@ -163,7 +217,14 @@ def cmd_reroll(args) -> None:
     from editkit import footage, plan as planner
 
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
-    planner.reroll(plan, footage.scan([Path(p) for p in plan["footage"]]), args.shots, random.randrange(10 ** 6))
+    shots = footage.scan([Path(p) for p in plan["footage"]])
+    turned_down = rejected()
+    if args.never:
+        turned_down += moments(plan, args.shots)
+    planner.reroll(plan, shots, args.shots, random.randrange(10 ** 6), avoid=by_file(turned_down))
+    if args.never:                                  # written once the shot numbers have proved good
+        EDITS.mkdir(parents=True, exist_ok=True)
+        (EDITS / "rejected.json").write_text(json.dumps(turned_down, indent=1) + "\n", encoding="utf-8")
     save(plan, args.plan.parent)
     finish(plan, args.plan.parent, args)
 

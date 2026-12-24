@@ -71,17 +71,27 @@ def change_speed(y: np.ndarray, factor: float) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- effects
+_SPEED = {"slowed-reverb": 0.85, "sped-up": 1.25}
+
+
+def speed_of(names: list[str]) -> float:
+    """How much faster these effects make a song play: a moment at t seconds moves to t / speed_of(names)."""
+    speed = 1.0
+    for name in names:
+        speed *= _SPEED.get(name, 1.0)
+    return speed
+
 def _board(y: np.ndarray, *plugins) -> np.ndarray:
     return Pedalboard(list(plugins))(y.astype(np.float32), SR)
 
 
 def _slowed_reverb(y: np.ndarray) -> np.ndarray:
     # JUCE's reverb doubles dry_level and triples wet_level internally: 0.42 is about -1.5 dB dry.
-    return _board(change_speed(y, 0.85), Reverb(room_size=0.7, damping=0.6, wet_level=0.12, dry_level=0.42, width=1.0))
+    return _board(change_speed(y, _SPEED["slowed-reverb"]), Reverb(room_size=0.7, damping=0.6, wet_level=0.12, dry_level=0.42, width=1.0))
 
 
 def _sped_up(y: np.ndarray) -> np.ndarray:
-    return change_speed(y, 1.25)
+    return change_speed(y, _SPEED["sped-up"])
 
 
 def _bass_boost(y: np.ndarray) -> np.ndarray:

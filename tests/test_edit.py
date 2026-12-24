@@ -130,6 +130,52 @@ class PlanTest(unittest.TestCase):
         plan = self.plan("cinematic", shots=[shot])
         self.assertTrue(all(s["in"] >= 14.0 for s in plan["segments"]), [s["in"] for s in plan["segments"]])
 
+    def test_the_opening_shot_is_the_one_with_something_to_look_at(self):
+        shots = [fake_shot(f"/clips/{name}.mp4") for name in ("plain", "busy", "flat")]
+        for shot, detail in zip(shots, (0.05, 0.4, 0.12)):
+            shot.detail = [detail] * 40
+        for seed in range(8):
+            self.assertEqual(self.plan(shots=shots, seed=seed)["segments"][0]["clip"], "/clips/busy.mp4")
+        forced = self.plan(shots=shots, hook="/clips/flat.mp4")
+        self.assertEqual(forced["segments"][0]["clip"], "/clips/flat.mp4")
+        with self.assertRaisesRegex(ValueError, "opening clip"):
+            self.plan(shots=shots, hook="/clips/nothing.mp4")
+
+    def test_black_moments_are_avoided(self):
+        shot = fake_shot("/clips/dark.mp4", seconds=30)
+        shot.detail = [0.0] * 30 + [0.3] * 30
+        plan = self.plan("cinematic", shots=[shot])
+        self.assertTrue(all(s["in"] >= 14.0 for s in plan["segments"]), [s["in"] for s in plan["segments"]])
+
+    def test_rejected_and_already_used_moments(self):
+        shots = [fake_shot("/clips/a.mp4"), fake_shot("/clips/b.mp4"), fake_shot("/clips/c.mp4")]
+        plan = self.plan(shots=shots, avoid={"/clips/a.mp4": [(0.0, 20.0)]})
+        self.assertNotIn("/clips/a.mp4", {s["clip"] for s in plan["segments"]})
+        only = [fake_shot("/clips/long.mp4", seconds=60)]
+        plan = self.plan("cinematic", shots=only, seen={"/clips/long.mp4": [(0.0, 30.0)]})
+        self.assertGreaterEqual(plan["segments"][0]["in"], 29.0)
+
+    def assert_loops(self, plan):
+        first, last = plan["segments"][0], plan["segments"][-1]
+        _, used = planner.source_times(last["frames"], 30, last["speed"])
+        self.assertTrue(plan["loop"])
+        self.assertEqual(last["clip"], first["clip"])
+        self.assertAlmostEqual(last["in"] + used, first["in"], delta=0.002)          # it arrives where it began
+        self.assertEqual(last["speed"], [first["speed"][0]])
+        self.assertEqual(last["zoom"][1], first["zoom"][0])
+
+    def test_a_looping_edit_ends_where_it_starts_even_after_a_reroll(self):
+        shots = [fake_shot(f"/clips/{i}.mp4") for i in range(5)]
+        for name in styles.STYLES:
+            with self.subTest(name):
+                self.assert_loops(self.plan(name, shots=shots, loop=True))
+        plan = self.plan(shots=shots, loop=True)
+        opening = plan["segments"][0]["clip"]
+        planner.reroll(plan, shots, [len(plan["segments"])], seed=2)                 # the end belongs to the start
+        self.assertNotEqual(plan["segments"][0]["clip"], opening)
+        self.assert_loops(plan)
+        self.assertFalse(self.plan(shots=[fake_shot("/clips/tiny.mp4", seconds=0.6)], loop=True)["loop"])
+
     def test_reroll_changes_only_the_chosen_shot(self):
         shots = [fake_shot(f"/clips/{i}.mp4") for i in range(5)]
         plan = self.plan(shots=shots)
@@ -212,7 +258,7 @@ class UnusualInputTest(unittest.TestCase):
         plan = self.build([fake_shot("drive.mp4", seconds=720)])
         self.assertGreater(len({s["in"] for s in plan["segments"]}), len(plan["segments"]) // 2)
 
-    def test_reroll_forgets_an_old_slow_down_and_avoids_both_neighbours(self):
+    def test_reroll_forgets_an_old_slow_down_and_avoids_both_neighbors(self):
         plan = self.build([fake_shot("tiny.mp4", seconds=0.5)], style="clean", seconds=8)
         self.assertLess(plan["segments"][0]["speed"][0], 0.5)
         planner.reroll(plan, [fake_shot("long.mp4")], [1], seed=1)
@@ -295,13 +341,16 @@ class RenderTest(unittest.TestCase):
         said = io.StringIO()
         with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
             code = edit.main(["make", "--music", str(self.song), "--footage", str(self.footage), "--style", "phonk",
-                              "--seconds", "6", "--title", "hello", "--seed", "1", "--draft", "--name", "t"])
+                              "--seconds", "6", "--title", "hello", "--seed", "1", "--draft", "--name", "t",
+                              "--drop", "8", "--hook", str(self.footage / "wide.mp4"), "--loop"])
         self.assertEqual(code, 0, said.getvalue())
         folder = self.dir / "edits" / "t"
         plan = json.loads((folder / "plan.json").read_text(encoding="utf-8"))
         streams = probe(folder / "draft.mp4")
         self.assertEqual((streams["video"]["width"], streams["video"]["height"]), (540, 960))
         self.assertEqual(int(streams["video"]["nb_read_frames"]), plan["frames"])
+        self.assertAlmostEqual(plan["music"]["start"] + plan["music"]["drop"], 8.0, delta=0.3)     # --drop
+        self.assertEqual(Path(plan["segments"][0]["clip"]).name, "wide.mp4")                       # --hook
         self.assertAlmostEqual(float(streams["audio"]["duration"]), plan["frames"] / 30, delta=0.1)
         self.assertTrue((folder / "sheet.jpg").is_file() and (folder / "cover.jpg").is_file())
 
@@ -310,6 +359,16 @@ class RenderTest(unittest.TestCase):
             code = edit.main(["reroll", str(folder / "plan.json"), "2", "--draft"])
         self.assertEqual(code, 0, said.getvalue())
         self.assertIn(f"Rendering 1 of {len(plan['segments'])} shots", said.getvalue())   # the rest came from the cache
+
+        shown = edit.moments(json.loads((folder / "plan.json").read_text(encoding="utf-8")), [2])[0]
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            code = edit.main(["reroll", str(folder / "plan.json"), "2", "--never", "--draft"])
+        self.assertEqual(code, 0, said.getvalue())
+        self.assertEqual(edit.rejected(), [shown])
+        self.assertIn(shown, edit.used_before() + edit.rejected())
+        after = edit.moments(json.loads((folder / "plan.json").read_text(encoding="utf-8")), [2])[0]
+        overlap = min(shown[2], after[2]) - max(shown[1], after[1]) if shown[0] == after[0] else 0
+        self.assertLessEqual(overlap, 0.01, (shown, after))
 
     def test_silent_render_has_no_sound_and_missing_footage_is_named(self):
         plan = planner.build(beats=fake_beats(), shots=[fake_shot(str(self.footage / "tall.mp4"), seconds=6)],

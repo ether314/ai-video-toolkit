@@ -146,7 +146,7 @@ def _confidence(rough: np.ndarray) -> float:
 def _refine(frame: np.ndarray, rough: np.ndarray) -> np.ndarray:
     """Scale the network's small mask up to the frame, snapping its edges to the edges in the picture.
 
-    This is a guided filter with a colour guide, solved on a small copy of the frame and applied at full size.
+    This is a guided filter with a color guide, solved on a small copy of the frame and applied at full size.
     Returns float32 in 0..1.
     """
     height, width = frame.shape[:2]
@@ -158,14 +158,14 @@ def _refine(frame: np.ndarray, rough: np.ndarray) -> np.ndarray:
     def mean(x: np.ndarray) -> np.ndarray:
         return cv2.boxFilter(x, cv2.CV_32F, (13, 13))
 
-    colour = [guide[:, :, c] for c in range(3)]
-    means = [mean(c) for c in colour]
+    color = [guide[:, :, c] for c in range(3)]
+    means = [mean(c) for c in color]
     target_mean = mean(target)
-    with_target = [mean(c * target) - m * target_mean for c, m in zip(colour, means)]
+    with_target = [mean(c * target) - m * target_mean for c, m in zip(color, means)]
 
-    # the 3x3 colour covariance at every pixel, inverted by hand
+    # the 3x3 color covariance at every pixel, inverted by hand
     def covariance(i: int, j: int) -> np.ndarray:
-        return mean(colour[i] * colour[j]) - means[i] * means[j] + (1e-3 if i == j else 0.0)
+        return mean(color[i] * color[j]) - means[i] * means[j] + (1e-3 if i == j else 0.0)
 
     bb, bg, br = covariance(0, 0), covariance(0, 1), covariance(0, 2)
     gg, gr, rr = covariance(1, 1), covariance(1, 2), covariance(2, 2)

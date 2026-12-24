@@ -1,4 +1,4 @@
-"""Edit presets: how often to cut, how each shot moves and how it is coloured. Tune these to taste.
+"""Edit presets: how often to cut, how each shot moves and how it is colored. Tune these to taste.
 
 Shot lengths are counted in beats, so a preset works with a song of any tempo.
 """
@@ -19,7 +19,7 @@ class Style:
     punch: float = 0.0                        # extra zoom on a cut that snaps back
     shake: float = 0.0                        # camera shake on bar starts, pixels at 1080 wide
     flash: str = "none"                       # white flash: "none", "drop" or "bar"
-    rgb: float = 0.0                          # colour fringe on a cut, pixels at 1080 wide
+    rgb: float = 0.0                          # color fringe on a cut, pixels at 1080 wide
     grade: str = "none"                       # see effects.GRADES
     grain: float = 0.0
     vignette: float = 0.0
@@ -45,11 +45,11 @@ STYLES: dict[str, Style] = {
         intro_beats=8, drop_beats=(4,), drop_at=0.4, intro_speed=(0.6,), drop_speed=(0.7,),
         zoom=0.10, grade="teal_orange", grain=6, vignette=0.35, letterbox=0.11, dip=0.12),
     "y2016": Style(
-        "The 2016 throwback: warm faded colour, glow and grain, flashes on each bar",
+        "The 2016 throwback: warm faded color, glow and grain, flashes on each bar",
         intro_beats=4, drop_beats=(2,), drop_at=0.25, zoom=0.05, punch=0.05, flash="bar",
         grade="faded", grain=11, vignette=0.35, bloom=0.35),
     "clean": Style(
-        "Plain beat cuts for products and vlogs: a little zoom and colour, nothing else",
+        "Plain beat cuts for products and vlogs: a little zoom and color, nothing else",
         intro_beats=4, drop_beats=(2,), drop_at=0.25, zoom=0.06, grade="punchy"),
 }
 

@@ -75,7 +75,7 @@ drop where the style wants it. It is a whole number of bars long, so it loops cl
 | `phonk` | Dark car and gym edit: slow muffled build, then hard cuts, punch zooms, shake and flashes |
 | `velocity` | Speed ramps: each shot rushes in, hangs in slow motion, rushes out |
 | `cinematic` | Travel film: long slow-motion shots, letterbox, grain, soft fades |
-| `y2016` | The 2016 throwback: warm faded colour, glow and grain |
+| `y2016` | The 2016 throwback: warm faded color, glow and grain |
 | `clean` | Plain beat cuts for products and vlogs |
 
 ### Making many of them quickly
@@ -87,6 +87,8 @@ python edit.py render edits/NAME/plan.json                         # full qualit
 ```
 
 - `sheet.jpg` numbers every shot, so you can say which one to change.
+- `reroll ... --never` also stops those moments from being used again, in this edit or any later one. They are listed
+  in `edits/rejected.json`.
 - `plan.json` holds the whole edit: the clip, start second, speed ramp and effects of each shot.
 - Shots are cached. After a change, only the shots that differ are rendered again.
 - `--fx slowed-reverb`, `--fx sped-up` or `--fx bass-boost` reworks the song first, and the cuts follow the new tempo.
@@ -94,6 +96,17 @@ python edit.py render edits/NAME/plan.json                         # full qualit
   traffic and close-ups the title stays on top.
 - `--title-look 3d` renders the title in Blender, and `python edit.py background grid` (or `tunnel`) makes looping
   footage of your own.
+
+### Steering an edit
+
+| Option | What it does |
+|---|---|
+| `--drop 16.5` | Puts the drop at that second of your song. Use it when the guess is wrong |
+| `--hook clip.mp4` | Opens on that clip or photo. Without it, the busiest-looking moment opens |
+| `--loop` | The last shot runs straight into the first, so a replay has no seam |
+| `--fresh` | Prefers footage your saved edits have not used yet |
+
+Near-black and blank moments, and ones blown out by headlights, are used as little as the footage allows.
 
 Styles are a few lines each in [editkit/styles.py](editkit/styles.py). Add your own there.
 
@@ -105,17 +118,17 @@ With a free [Pexels](https://www.pexels.com/api/) or [Pixabay](https://pixabay.c
 python edit.py fetch "red sports car night" --count 8
 ```
 
-Clips are saved under `library/`, with their authors and licences in `credits.json`. Both licences allow commercial
+Clips are saved under `library/`, with their authors and licenses in `credits.json`. Both licenses allow commercial
 use without credit, but not passing the clips on as they are, so keep `library/` out of public places (git already
 ignores it). Pexels asks you to credit it where you can.
 
 [Mixkit](https://mixkit.co/free-stock-video/) has good free clips and music too. Download those by hand: its
-[terms](https://mixkit.co/terms/) forbid scripted bulk downloads. Check each item's licence, since some videos are
+[terms](https://mixkit.co/terms/) forbid scripted bulk downloads. Check each item's license, since some videos are
 for personal use only.
 
 ### Before you post
 
-- **Music:** a licence for a file does not stop TikTok's copyright check from muting it. To use a trending sound, run
+- **Music:** a license for a file does not stop TikTok's copyright check from muting it. To use a trending sound, run
   with `--silent`, then add the sound inside TikTok; the tool prints where in the song to start it. Business accounts
   can only use TikTok's Commercial Music Library for in-app sounds.
 - **Originality:** TikTok keeps unoriginal or reused material out of For You unless you add something new. Mix in

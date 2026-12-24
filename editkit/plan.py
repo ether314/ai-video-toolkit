@@ -11,7 +11,8 @@ import numpy as np
 from editkit import styles
 
 FPS = 30
-_EDGE = 0.06        # seconds kept clear of each end of a shot, so a neighbouring scene never flashes through
+_EDGE = 0.06        # seconds kept clear of each end of a shot, so a neighboring scene never flashes through
+_DULL = 0.10        # less visible detail than this is a near-black or featureless picture
 
 
 def source_times(frames: int, fps: float, speed: list[float]) -> tuple[np.ndarray, float]:
@@ -70,17 +71,53 @@ def _glare(shot, t_in: float, length: float) -> float:
     return max(0.0, _window(getattr(shot, "blown", []), shot, t_in, length) - 0.12)
 
 
-def _pick(shots: list, need: float, rng: random.Random, used: dict, previous: str | None, hot: bool):
-    """A shot and where to start in it: fresh footage first, never the same file twice running,
-    and after the drop the busiest moments."""
+def _dull(shot, t_in: float, length: float) -> float:
+    """0 for a picture with something in it, up to 1 for a black or blank one."""
+    values = getattr(shot, "detail", [])
+    return max(0.0, _DULL - _window(values, shot, t_in, length)) / _DULL if values else 0.0
+
+
+def _striking(shot, t_in: float, length: float) -> float:
+    """What the opening shot is chosen by: plenty to look at (beyond a point, more is not better)."""
+    return min(_window(getattr(shot, "detail", []), shot, t_in, length), 0.35)
+
+
+def _overlap(spans: list, a: float, b: float) -> float:
+    """The share of a..b that the spans cover, counting each span."""
+    return sum(max(0.0, min(b, end) - max(a, begin)) for begin, end in spans) / max(b - a, 1e-6)
+
+
+def _allowed(shot, need: float, avoid: dict) -> bool:
+    """Whether the shot still has a stretch of `need` seconds that was never turned down."""
+    spans = avoid.get(shot.path)
+    if not spans:
+        return True
+    if shot.is_image:
+        return False
+    first = shot.start + _EDGE
+    starts = np.arange(first, max(shot.end - _EDGE - need, first) + 1e-9, 0.25)
+    return any(_overlap(spans, t, t + need) < 0.05 for t in starts)
+
+
+def _pick(shots: list, need: float, rng: random.Random, used: dict, previous: str | None, hot: bool, *,
+          hook: bool = False, avoid: dict | None = None, seen: dict | None = None):
+    """A shot and where to start in it: fresh footage first, never the same file twice running, and after the
+    drop the busiest moments. `hook` asks for an opening shot. `avoid` holds rejected moments and `seen` those
+    of earlier edits, both as {path: [(from, to), ...]}."""
+    avoid, seen = avoid or {}, seen or {}
+    shots = [s for s in shots if _allowed(s, need, avoid)] or shots      # "never" is not a matter of score
+
     def room(shot) -> float:
         return shot.end - shot.start - 2 * _EDGE
 
     def score(shot) -> float:
         taken = used.get(shot.path, [])
-        busy = _motion(shot, shot.start, shot.end - shot.start)
-        return (rng.random() + (1.6 * busy if hot else -0.3 * busy) - 6 * _glare(shot, shot.start, shot.end - shot.start)
-                - 1.5 * len(taken) - (10 if shot.path == previous else 0) - (3 if room(shot) < need else 0))
+        whole = shot.end - shot.start
+        busy = _motion(shot, shot.start, whole)
+        return (rng.random() + (1.6 * busy if hot else -0.3 * busy) - 6 * _glare(shot, shot.start, whole)
+                - 3 * _dull(shot, shot.start, whole) + (3 * _striking(shot, shot.start, whole) if hook else 0.0)
+                - 1.5 * len(taken) - 0.3 * min(3, len(seen.get(shot.path, [])))
+                - (10 if shot.path == previous else 0) - (3 if room(shot) < need else 0))
 
     shot = max(shots, key=score)
     first, last = shot.start + _EDGE, shot.end - _EDGE - need
@@ -89,19 +126,51 @@ def _pick(shots: list, need: float, rng: random.Random, used: dict, previous: st
     taken = used.get(shot.path, [])
 
     def worth(t: float) -> float:
-        overlap = sum(max(0.0, min(t + need, b) - max(t, a)) for a, b in taken) / max(need, 1e-6)
-        return rng.random() * 0.35 + (_motion(shot, t, need) if hot else 0.0) - 2.0 * overlap - 12 * _glare(shot, t, need)
+        return (rng.random() * 0.35 + (_motion(shot, t, need) if hot else 0.0)
+                + (3 * _striking(shot, t, need) if hook else 0.0)
+                - 2.0 * _overlap(taken, t, t + need) - 12 * _glare(shot, t, need) - 3 * _dull(shot, t, need)
+                - 1.0 * min(1.0, _overlap(seen.get(shot.path, []), t, t + need))
+                - 20 * min(1.0, _overlap(avoid.get(shot.path, []), t, t + need)))
 
     spots = [first + i * 0.25 for i in range(int((last - first) / 0.25) + 1)] or [first]
     return shot, max(spots, key=worth)
 
 
-def reroll(plan: dict, shots: list, numbers: list[int], seed: int) -> dict:
-    """Swap the footage of the given shots (numbered from 1), keeping their timing and effects."""
+def _close_loop(segments: list, shots: list, fps: int, avoid: dict | None = None) -> bool:
+    """Make the last shot run straight into the first, so the video loops with no seam. False if the opening
+    clip cannot provide the lead-in."""
+    first, last = segments[0], segments[-1]
+    if len(segments) < 2:
+        return False
+    shot = next(s for s in shots if s.path == first["clip"] and (s.is_image or s.start <= first["in"] < s.end))
+    speed = [first["speed"][0]]
+    need = source_times(last["frames"], fps, speed)[1]
+    opening = source_times(first["frames"], fps, first["speed"])[1]
+    start = first["in"]
+    if not shot.is_image:
+        start = max(start, shot.start + _EDGE + need)           # the opening moves later to make room before it
+        if start + opening > shot.end - _EDGE or _overlap((avoid or {}).get(shot.path, []), start - need, start) > 0.05:
+            return False
+    first.update({"in": round(start, 3), "dip": 0.0})
+    for key in ("clip", "focus", "image", "fps", "hdr", "bt601"):
+        last[key] = first[key]
+    last.pop("base_speed", None)
+    last.update({"in": 0.0 if shot.is_image else round(start - need, 3), "speed": speed,
+                 "zoom": [last["zoom"][0], first["zoom"][0]], "shake": 0.0, "flash": 0.0, "rgb": 0.0, "dip": 0.0,
+                 "punch": 0.0})
+    return True
+
+
+def reroll(plan: dict, shots: list, numbers: list[int], seed: int, avoid: dict | None = None) -> dict:
+    """Swap the footage of the given shots (numbered from 1), keeping their timing and effects.
+    In a looping edit the last shot belongs to the first, so asking for it changes both."""
     segments = plan["segments"]
     wrong = [n for n in numbers if not 1 <= n <= len(segments)]
     if wrong:
         raise ValueError(f"there is no shot {wrong[0]}; this edit has {len(segments)}")
+    looped = plan.get("loop") and len(segments) > 1
+    if looped and len(segments) in numbers:
+        numbers = sorted({1, *numbers} - {len(segments)})
     rng = random.Random(seed)
     drop = plan["music"].get("drop")
     for number in numbers:
@@ -116,10 +185,11 @@ def reroll(plan: dict, shots: list, numbers: list[int], seed: int) -> dict:
         _, need = source_times(segment["frames"], plan["fps"], speed)
         previous = segments[index - 1]["clip"] if index else None
         beside = {previous, segments[index + 1]["clip"] if index + 1 < len(segments) else None}
-        apart = [s for s in shots if s.path not in beside]                # not the same file twice running
-        choices = [s for s in apart if s.path != segment["clip"]] or apart or shots
+        usable = [s for s in shots if _allowed(s, need, avoid or {})] or shots
+        apart = [s for s in usable if s.path not in beside]               # not the same file twice running
+        choices = [s for s in apart if s.path != segment["clip"]] or apart or usable
         after = drop is not None and offset >= round(drop * plan["fps"])
-        shot, t_in = _pick(choices, need, rng, used, previous, hot=after)
+        shot, t_in = _pick(choices, need, rng, used, previous, hot=after, hook=index == 0, avoid=avoid)
         have = shot.end - shot.start - 2 * _EDGE
         if not shot.is_image and need > have:
             segment["base_speed"] = speed
@@ -127,16 +197,25 @@ def reroll(plan: dict, shots: list, numbers: list[int], seed: int) -> dict:
         segment["speed"] = speed
         segment.update(clip=shot.path, image=shot.is_image, fps=round(shot.fps, 3), hdr=shot.hdr, bt601=shot.bt601,
                        focus=round(shot.focus, 3), **{"in": round(t_in, 3)})
+    if looped and 1 in numbers:
+        plan["loop"] = _close_loop(segments, shots, plan["fps"], avoid)
     return plan
 
 
 def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: int = 0,
           start: float | None = None, title: str = "", drop_title: str = "", title_look: str = "flat",
-          color: str = "#ff2d95", behind: bool = False, fps: int = FPS) -> dict:
-    """The edit as a dictionary: settings, one entry per shot, and the titles."""
+          color: str = "#ff2d95", behind: bool = False, fps: int = FPS, hook: str | None = None, loop: bool = False,
+          avoid: dict | None = None, seen: dict | None = None) -> dict:
+    """The edit as a dictionary: settings, one entry per shot, and the titles.
+
+    `hook` is the file the video must open on. `loop` makes the end run into the start (plan["loop"] says
+    whether it could). `avoid` and `seen` are moments to leave out or to use less, {path: [(from, to), ...]}."""
     style = styles.get(style_name)
     if not shots:
         raise ValueError("no footage to cut from")
+    opening = [s for s in shots if s.path == hook] if hook else shots
+    if not opening:
+        raise ValueError(f"the opening clip is not usable footage: {hook}")
     rng = random.Random(seed)
     period = 60.0 / beats.bpm
     first, count = song_window(beats, style, seconds, start)
@@ -159,7 +238,8 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
         frames = frame_at(beat + length) - frame_at(beat)
         speed = list(style.drop_speed if after else style.intro_speed)
         _, need = source_times(frames, fps, speed)
-        shot, t_in = _pick(shots, need, rng, used, previous, hot=after)
+        shot, t_in = _pick(opening if not segments else shots, need, rng, used, previous, hot=after,
+                           hook=not segments, avoid=avoid, seen=seen)
         have = shot.end - shot.start - 2 * _EDGE
         slowed = {}
         if not shot.is_image and need > have:       # a short clip is slowed to last the whole shot
@@ -188,6 +268,7 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
         })
         beat += length
 
+    looped = _close_loop(segments, shots, fps, avoid) if loop else False
     total = frame_at(count)
     drop_beat = beats.drop - first
     drop_frame = frame_at(drop_beat) if 0 <= drop_beat < count else None
@@ -202,7 +283,7 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
                        "behind": behind})
 
     return {
-        "version": 1, "style": style_name, "seed": seed, "fps": fps, "frames": total,
+        "version": 1, "style": style_name, "seed": seed, "fps": fps, "frames": total, "loop": looped,
         "music": {
             "start": round(origin, 3), "bpm": round(beats.bpm, 2), "muffle": style.muffle, "sfx": style.sfx,
             "drop": None if drop_frame is None else round(_beat_time(beats.times, beats.drop, period) - origin, 3),
