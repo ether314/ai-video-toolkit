@@ -14,6 +14,7 @@ of the frame width: a closer face than that, or one mostly outside the picture, 
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -57,10 +58,19 @@ def _load(name: str, kind: str, *args):
     except (ImportError, AttributeError) as error:
         raise models.ModelUnavailable(f"the {name} model needs OpenCV 4.9 or newer: {error}") from error
     path = models.fetch(name)
-    try:
+    with _runs(name, "load"):
         return create(str(path), "", *args)
+
+
+@contextmanager
+def _runs(name: str, doing: str = "run"):
+    """An OpenCV that cannot take this model file makes the model unavailable: skipped, not a broken video."""
+    import cv2
+
+    try:
+        yield
     except cv2.error as error:
-        raise models.ModelUnavailable(f"OpenCV {cv2.__version__} cannot load the {name} model") from error
+        raise models.ModelUnavailable(f"OpenCV {cv2.__version__} cannot {doing} the {name} model") from error
 
 
 def _detect(media) -> list:
@@ -71,7 +81,8 @@ def _detect(media) -> list:
     detector = _load("yunet", "FaceDetectorYN", (width, height), MIN_SCORE, 0.3, 50)
     samples = []
     for time, image in zip(times, frames):
-        _, rows = detector.detect(image)
+        with _runs("yunet"):
+            _, rows = detector.detect(image)
         found = []
         for row in ([] if rows is None else rows):
             x, y, w, h = (float(value) for value in row[:4])
@@ -102,8 +113,9 @@ class Recognizer:
     def feature(self, image, face: Face):
         import numpy as np
 
-        aligned = self._model.alignCrop(image, np.array(face.row, np.float32))
-        return np.array(self._model.feature(aligned), np.float32).reshape(-1)
+        with _runs("sface"):
+            aligned = self._model.alignCrop(image, np.array(face.row, np.float32))
+            return np.array(self._model.feature(aligned), np.float32).reshape(-1)
 
 
 def similarity(one, other) -> float:

@@ -57,6 +57,11 @@ class SideDetector(Detector):
     turned = True
 
 
+class FailingDetector(Detector):
+    def detect(self, image):
+        raise cv2.error("unsupported input shape")
+
+
 class Recognizer:
     @classmethod
     def create(cls, model, config):
@@ -185,6 +190,12 @@ class FaceCheckTest(unittest.TestCase):
         self.fetch.side_effect = fetch
         results = self.results((MIDDLE, "red", 0, 4))
         self.assertEqual(self.statuses(results), {CUT: "pass", COVERED: "pass", SMALL: "pass", DRIFT: "skip"})
+
+    def test_a_model_opencv_cannot_run_is_skipped(self):
+        self.patch(cv2, "FaceDetectorYN", FailingDetector)
+        results = self.results((MIDDLE, "red", 0, 2), seconds=2)
+        self.assertEqual(self.statuses(results), dict.fromkeys(IDS, "skip"))
+        self.assertIn("cannot run the yunet model", results[CUT].message)
 
     def test_a_model_opencv_cannot_load_is_skipped(self):
         mock.patch.stopall()
