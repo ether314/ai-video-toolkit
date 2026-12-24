@@ -19,7 +19,8 @@ Texts are drawn with Pillow inside the platform's strict safe zone (shorts/data/
 picks the height inside the zone; long text wraps and then shrinks until it fits. Style "box" (always used for
 the "cta" role) puts a dark panel behind the letters. With `words` ([word, start, end], times in the finished
 video) the words are shown together and the one being said is colored. Emoji are left out, as a text font draws
-them as boxes; any other character the font has no glyph for is an error (EDIT_FONT picks another font).
+them as boxes; any other character the font has no glyph for is an error (EDIT_FONT picks another font). Words are
+placed from left to right, so right-to-left text (Hebrew, Arabic) is refused.
 
 The sizes, timings and strengths below are guesses that look reasonable on a phone; none is measured.
 """
@@ -48,6 +49,9 @@ HIGHLIGHT = (255, 220, 40, 255)
 _FULL = (0.0, 0.0, 1.0, 1.0)
 _SLACK = 0.02
 _SHORT_S = 0.5               # a damaged source missing more than this much of a clip is not drawn
+_TS_LEAD_S = 10.0            # how much earlier an MPEG-TS file is entered, to have a keyframe before source_in
+# what ffmpeg says about healthy open-GOP H.264 when reading starts in the middle
+_SEEK_NOISE = ("co located POCs unavailable", "mmco: unref short failure", "Last message repeated")
 
 
 def _even(value: float) -> int:
@@ -180,7 +184,16 @@ class _Source:
 
             chain.append(_HDR_TO_SDR)
         chain += [f"scale={self.size[0]}:{self.size[1]}:flags=bicubic:in_color_matrix={matrix}", "format=bgr24"]
-        source = literal_name(self.path) if still else ["-ss", f"{self.clip.source_in:.3f}"]
+        if still:
+            source = literal_name(self.path)
+        elif "mpegts" in media.probe["format"].get("format_name", ""):
+            # ffmpeg's seek lands past the keyframe it needs here: go in early and cut on the file's own times
+            early = self.clip.source_in - _TS_LEAD_S
+            source = ["-copyts", *(["-ss", f"{early:.3f}"] if early > 0 else [])]
+            start = float(media.probe["format"].get("start_time", 0)) + self.clip.source_in
+            chain.insert(0, f"trim=start={start:.6f}")
+        else:
+            source = ["-ss", f"{self.clip.source_in:.3f}"]
         self.errors = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
             ["ffmpeg", "-v", "error", "-nostdin", *source, "-i", str(self.path), "-map", "0:v:0", "-an",
@@ -211,7 +224,10 @@ class _Source:
 
     def _said(self) -> str:
         self.errors.seek(0)
-        return self.errors.read().decode(errors="replace").strip()[-400:]
+        lines = self.errors.read().decode(errors="replace").splitlines()
+        if self.clip.source_in > 0:
+            lines = [line for line in lines if not any(noise in line for noise in _SEEK_NOISE)]
+        return "\n".join(lines).strip()[-400:]
 
     def _warn(self, message: str) -> None:
         if message not in self.warnings:
@@ -372,6 +388,8 @@ class _Text:
             self.words, self.times = clean(text.text).split(), []
         if not self.words:
             raise ValueError(f"the text {text.text!r} has nothing a font can draw")
+        if any(unicodedata.bidirectional(c) in ("R", "AL") for c in "".join(self.words)):
+            raise ValueError(f"right-to-left text is not supported: {text.text!r}")
         missing = _missing_glyphs(self.words, self.font)
         if missing:
             raise ValueError(f"the font has no glyph for {''.join(missing[:20])!r} in {text.text!r}; "

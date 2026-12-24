@@ -62,7 +62,8 @@ def _encoder(out: Path, mix: Path, width: int, height: int, fps: float, draft: b
 
 def render(timeline: Timeline, out: str | Path, *, draft: bool = False) -> Path:
     """Draw `timeline` into the MP4 `out` and write its .meta.json beside it. Raises ValueError for a plan that
-    cannot be drawn and RuntimeError when ffmpeg fails; either way an earlier `out` is left as it was."""
+    cannot be drawn and RuntimeError when ffmpeg fails or a source is damaged; either way an earlier `out` and its
+    .meta.json are left as they were."""
     need_ffmpeg()
     problems = _problems(timeline)
     if problems:
@@ -72,7 +73,10 @@ def render(timeline: Timeline, out: str | Path, *, draft: bool = False) -> Path:
         raise ValueError(f"{out.name} is one of the sources; write the video somewhere else")
     scale = 0.5 if draft else 1.0
     width, height = (max(2, int(round(side * scale / 2)) * 2) for side in (timeline.width, timeline.height))
-    spec = platforms.load(timeline.meta.get("platform", "default"))
+    try:
+        spec = platforms.load(timeline.meta.get("platform") or "default")
+    except KeyError as error:
+        raise ValueError(f"this timeline cannot be drawn: {error.args[0]}") from error
     warnings: list[str] = []
     picture = draw.Picture(timeline, width, height, spec.get("safe_zone", "strict", [120, 270, 940, 1248]), warnings)
 
@@ -101,14 +105,19 @@ def render(timeline: Timeline, out: str | Path, *, draft: bool = False) -> Path:
                     encoder.stdin.close()
                 except BrokenPipeError:
                     pass
-        part.replace(out)
 
-    meta = {**timeline.meta, "timeline": {k: v for k, v in timeline.to_dict().items() if k != "meta"}}
-    meta.pop("draft", None)
-    meta.pop("render_warnings", None)
-    if draft:
-        meta["draft"] = True
-    if warnings:
-        meta["render_warnings"] = warnings
-    out.with_suffix(".meta.json").write_text(json.dumps(meta, indent=1, default=str), encoding="utf-8")
+        meta = {**timeline.meta, "timeline": {k: v for k, v in timeline.to_dict().items() if k != "meta"}}
+        meta.pop("draft", None)
+        meta.pop("render_warnings", None)
+        if draft:
+            meta["draft"] = True
+        if warnings:
+            meta["render_warnings"] = warnings
+        sidecar = Path(work) / "video.meta.json"
+        try:                                                  # before anything old is replaced
+            sidecar.write_text(json.dumps(meta, indent=1, default=str), encoding="utf-8")
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"the timeline's meta cannot be written as JSON: {error}") from error
+        part.replace(out)
+        sidecar.replace(out.with_suffix(".meta.json"))
     return out

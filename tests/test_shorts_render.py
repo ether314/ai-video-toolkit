@@ -118,6 +118,21 @@ class Delivery(Base):
             render(Timeline(clips=[Clip(good, 0, 1)]), good)
         self.assertEqual(list(self.dir.glob(".render-*")), [])
 
+    def test_meta_that_cannot_be_saved_leaves_both_old_files(self):
+        good = self.flat("m.png", RED)
+        out, sidecar = self.dir / "both.mp4", self.dir / "both.meta.json"
+        out.write_bytes(b"earlier")
+        sidecar.write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "meta cannot be written"):
+            render(Timeline(clips=[Clip(good, 0, 0.2)], width=180, height=320, fps=10, meta={"x": {(1, 2): 3}}), out)
+        self.assertEqual((out.read_bytes(), sidecar.read_text(encoding="utf-8")), (b"earlier", "{}"))
+
+    def test_an_unknown_platform_is_a_value_error_and_none_is_the_default(self):
+        clip = Clip(self.flat("m.png", RED), 0, 0.2)
+        with self.assertRaisesRegex(ValueError, "unknown platform"):
+            self.draw("platform.mp4", [clip], meta={"platform": "nowhere"})
+        self.draw("platform.mp4", [clip], meta={"platform": None})
+
 
 class StillsAndClips(Base):
     def test_cover_keeps_the_focus_contain_letterboxes_and_blur_fills_the_bars(self):
@@ -173,6 +188,27 @@ class StillsAndClips(Base):
         path.write_bytes(bytes(data))
         media = self.draw("hole-out.mp4", [Clip(str(path), 0, 6.0)])
         self.assertTrue(any("hole.mp4" in warning for warning in media.meta["render_warnings"]))
+
+    def test_source_in_is_exact_in_camera_mpeg_ts(self):
+        path = self.dir / "camera.mts"                    # red, then green from 2.5 s; one keyframe in all of it
+        ffmpeg("-f", "lavfi", "-i", "color=c=red:size=180x320:rate=20:duration=2.5",
+               "-f", "lavfi", "-i", "color=c=lime:size=180x320:rate=20:duration=2.5",
+               "-filter_complex", "[0][1]concat=n=2", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+               "-g", "200", "-keyint_min", "200", "-sc_threshold", "0", str(path))
+        media = self.draw("camera-out.mp4", [Clip(str(path), 0, 1.0, source_in=2.0)])
+        frames = self.frames(media)
+        self.assertColor(frames[4][160, 90], RED)
+        self.assertColor(frames[5][160, 90], GREEN)
+        self.assertNotIn("render_warnings", media.meta)
+
+    def test_an_open_gop_source_entered_in_the_middle_is_not_called_damaged(self):
+        path = self.dir / "opengop.mp4"
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=180x320:rate=20:duration=6", "-c:v", "libx264",
+               "-pix_fmt", "yuv420p", "-x264-params", "open-gop=1:keyint=20:min-keyint=20:scenecut=0:bframes=3",
+               str(path))
+        for i, source_in in enumerate((1.0, 2.3, 3.0)):
+            media = self.draw(f"opengop-{i}.mp4", [Clip(str(path), 0, 1.0, source_in=source_in)])
+            self.assertNotIn("render_warnings", media.meta)
 
     def test_clips_that_nearly_meet_leave_no_black_frame(self):
         media = self.draw("gap.mp4", [Clip(self.flat("r.png", RED), 0, 1.01),
@@ -293,6 +329,11 @@ class Overlays(Base):
 
         self.assertLess(yellow_at(frames[2]) + 30, yellow_at(frames[7]))
 
+    def test_right_to_left_text_is_refused_not_drawn_backwards(self):
+        for words in ("\u05e9\u05dc\u05d5\u05dd \u05e2\u05d5\u05dc\u05dd", "\u0645\u0631\u062d\u0628\u0627"):
+            with self.assertRaisesRegex(ValueError, "right-to-left"):
+                self.over("rtl.mp4", Text(words, 0, 0.5))
+
     def test_text_with_nothing_to_draw_is_an_error(self):
         with self.assertRaises(ValueError):
             self.over("emoji.mp4", Text("\U0001F525", 0, 0.5))
@@ -359,6 +400,31 @@ class Sound(Base):
         self.assertGreater(self.level(heard, 1.2, 1.8, 500), -30)
         self.assertLess(self.level(heard, 0.2, 0.8, 500), -60)
         self.assertLess(self.level(heard, 2.3, 3.8, 500), -60)
+
+    def cut(self, name: str, *encode: str) -> str:
+        """A 10 s tone with the last 60% of its bytes gone."""
+        path = self.dir / name
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=10", *encode, str(path))
+        data = path.read_bytes()
+        path.write_bytes(data[:len(data) * 2 // 5])
+        return str(path)
+
+    def test_a_cut_off_sound_file_is_not_silently_half_silent(self):
+        clip = self.picture(8.0)
+        with self.assertRaisesRegex(RuntimeError, "cut.m4a is damaged"):
+            self.draw("cut-m4a.mp4", [clip], tracks=[Track(self.cut("cut.m4a", "-movflags", "+faststart"))])
+        self.assertFalse((self.dir / "cut-m4a.mp4").exists())
+        for name in ("cut.mp3", "cut.wav", "cut.ogg"):
+            media = self.draw(f"{name}.mp4", [clip], tracks=[Track(self.cut(name), role="voice")])
+            self.assertTrue(any(name in w for w in media.meta.get("render_warnings", [])), f"{name}: no warning")
+
+    def test_a_healthy_file_that_ends_early_warns_only_when_more_was_asked_for(self):
+        for name in ("short.mp3", "short.m4a", "short.ogg", "short.wav", "short.flac"):
+            path = self.tone(name, 440, 2)
+            media = self.draw(f"{name}.mp4", [self.picture(4.0)], tracks=[Track(path)])
+            self.assertNotIn("render_warnings", media.meta, name)
+        media = self.draw("asked.mp4", [self.picture(4.0)], tracks=[Track(path, duration=3.5)])
+        self.assertRegex(media.meta["render_warnings"][0], r"only 2\.00s of the 3\.5s asked for")
 
     def test_a_source_track_without_sound_is_reported_not_hidden(self):
         mute = self.dir / "mute.mp4"

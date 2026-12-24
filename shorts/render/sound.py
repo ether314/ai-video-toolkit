@@ -5,6 +5,11 @@ video ends), turned up or down by `gain_db`, with a 10 ms fade at both ends so n
 copied to both sides. A "source" track whose file has no sound is left out and reported; any other track with no
 sound is an error.
 
+A file that ffmpeg reports errors for is reported in the warnings; when it also gives clearly less sound than it
+states, it is damaged and mixing stops with an error. A file that only comes up short, an Ogg file without its
+last page, and a track with a `duration` the file cannot fill are warnings. Damage that leaves no trace (a
+stretch of zeros in a WAV) is not found.
+
 A track with `duck=True` is turned down while a "voice" track is speaking. The whole mix is then brought toward
 a target of -14 LUFS with its peaks held under -1.5 dBTP, which leaves room for the AAC encode. The peaks win: a
 mix of sharp, sparse sounds can end up well under the target, and that is reported in the warnings, as is a mix
@@ -31,9 +36,34 @@ DUCK_DB = -12.0              # how much a ducked track is turned down under spee
 SPEECH_FLOOR_DB = -50.0      # quieter than this is never speech
 SPEECH_RANGE_DB = 30.0       # nor is anything this far under the loudest moment of the voice
 _BLOCK = RATE // 100         # ducking is decided every 10 ms
+_SHORT_S = 0.5               # more sound than this missing is not a rounding of the stated length
 
 
-def _decode(path: Path, start: float, seconds: float, channels: int) -> np.ndarray:
+def _stated_seconds(media: Media) -> float:
+    """How long the file says its sound is (MKV and WebM keep it in a tag), or 0 when it does not."""
+    stream = next(s for s in media.probe["streams"] if s.get("codec_type") == "audio")
+    try:
+        if "duration" in stream:
+            return float(stream["duration"])
+        hours, minutes, seconds = stream["tags"]["DURATION"].split(":")       # where the sound ends
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds) - float(stream.get("start_time", 0))
+    except (KeyError, ValueError):
+        return media.duration if media.video is None else 0.0      # beside a picture it may be the picture's
+
+
+def _cut_ogg(path: Path) -> bool:
+    """An Ogg file marks its last page. A cut one states only what is left, so this is the one sign of it."""
+    with path.open("rb") as handle:
+        if handle.read(4) != b"OggS":
+            return False
+        handle.seek(max(0, path.stat().st_size - 65307))            # the largest page there is
+        tail = handle.read()
+    last = tail.rfind(b"OggS")
+    return last < 0 or len(tail) < last + 6 or not tail[last + 5] & 4
+
+
+def _decode(path: Path, start: float, seconds: float, channels: int) -> tuple[np.ndarray, str]:
+    """The sound, and what ffmpeg complained about: it exits cleanly for a damaged file."""
     out = subprocess.run(
         ["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{start:.6f}", "-i", str(path), "-map", "0:a:0",
          "-t", f"{seconds:.6f}", "-ac", str(channels), "-ar", str(RATE), "-f", "f32le", "-"],
@@ -42,13 +72,15 @@ def _decode(path: Path, start: float, seconds: float, channels: int) -> np.ndarr
     if out.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {out.stderr.decode(errors='replace').strip()[-400:]}")
     y = np.frombuffer(out.stdout[: len(out.stdout) // (4 * channels) * 4 * channels], "<f4").reshape(-1, channels)
-    return np.repeat(y, 2, axis=1) if channels == 1 else y.copy()
+    said = out.stderr.decode(errors="replace").strip()[-400:]
+    return np.repeat(y, 2, axis=1) if channels == 1 else y.copy(), said
 
 
 def _load(track, total: int, warnings: list[str]) -> tuple[int, np.ndarray] | None:
     """(first sample in the video, the track's sound), or None when there is nothing to hear."""
     path = Path(track.src).resolve()
-    info = Media(path).audio
+    media = Media(path)
+    info = media.audio
     if info is None:
         if track.role != "source":
             raise ValueError(f"the {track.role} track {path.name} has no sound")
@@ -60,7 +92,21 @@ def _load(track, total: int, warnings: list[str]) -> tuple[int, np.ndarray] | No
     if wanted <= 0:
         warnings.append(f"{track.role} track {path.name} starts after the video ends")
         return None
-    y = _decode(path, track.source_in, wanted / RATE, 1 if info.channels == 1 else 2)[:wanted]
+    y, said = _decode(path, track.source_in, wanted / RATE, 1 if info.channels == 1 else 2)
+    y = y[:wanted]
+    got = len(y) / RATE
+    missing = min(wanted / RATE, _stated_seconds(media) - track.source_in) - got
+    if missing > _SHORT_S and said:
+        raise RuntimeError(f"{path.name} is damaged: its sound stops {missing:.2f}s short: {said}")
+    if missing > _SHORT_S:
+        warnings.append(f"{track.role} track {path.name} gives {missing:.2f}s less sound than the file states; "
+                        "it may be damaged")
+    elif said:
+        warnings.append(f"ffmpeg reported errors reading {path.name}: its sound may be damaged")
+    if _cut_ogg(path):
+        warnings.append(f"{track.role} track {path.name} ends without its last page: it may be cut short")
+    if track.duration is not None and wanted / RATE - got > _SHORT_S and missing <= _SHORT_S:
+        warnings.append(f"{track.role} track {path.name} has only {got:.2f}s of the {track.duration:g}s asked for")
     if not len(y):
         warnings.append(f"{track.role} track {path.name} has no sound after {track.source_in:g}s")
         return None
