@@ -1,0 +1,261 @@
+"""`shorts.py make`: assets in, a checked and fixed video out. The format, checks and fix are stand-ins, so the
+tests do not move when the real libraries grow; one test runs against whatever checks and fixes exist."""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+READY = all(importlib.util.find_spec(name) for name in ("numpy", "cv2", "PIL")) and shutil.which("ffmpeg") \
+    and shutil.which("ffprobe")
+
+if READY:
+    from shorts import cli
+    from shorts.checks import Check, failed, passed, skipped
+    from shorts.checks import registry as checks
+    from shorts.fixes import Fix
+    from shorts.fixes import registry as fixes
+    from shorts.formats import Format
+    from shorts.formats import registry as formats
+    from shorts.library import locked
+    from shorts.timeline import Clip, Text, Timeline, Track
+    from shorts_media import ffmpeg
+
+FORMAT = "test_make_stills"
+
+
+def _build(assets, options):
+    """The pictures one after another over the song; the seed picks which comes first."""
+    pictures = [a for a in assets if a.kind == "image"]
+    first = options["seed"] % len(pictures) if not options.get("same") else 0
+    ordered = pictures[first:] + pictures[:first]
+    seconds = options.get("seconds", 1.0)
+    each = seconds / len(ordered)
+    width, height = options.get("size", (270, 480))
+    return Timeline(clips=[Clip(a.path, i * each, each, motion="zoom_in") for i, a in enumerate(ordered)],
+                    texts=[Text(options["title"], 0, each, role="hook")] if options.get("title") else [],
+                    tracks=[Track(a.path) for a in assets if a.kind == "audio"],
+                    width=width, height=height, fps=options.get("fps", 10), meta={"format": FORMAT})
+
+
+def _marked(media):
+    if media.probe.get("format", {}).get("tags", {}).get("comment") == "repaired":
+        return passed()
+    return failed("not repaired yet", fixes=("test.repair",))
+
+
+def _repair(media, out):
+    ffmpeg("-i", str(media.path), "-map", "0", "-c", "copy", "-metadata", "comment=repaired", str(out))
+    return True
+
+
+def _useless(media, out):
+    shutil.copyfile(media.path, out)
+    return True
+
+
+@unittest.skipUnless(READY, "needs ffmpeg, numpy, opencv and Pillow")
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name).resolve()
+        cls.media = cls.dir / "media"
+        cls.media.mkdir()
+        for name, color in (("a.png", "red"), ("b.png", "green"), ("c.png", "blue")):
+            ffmpeg("-f", "lavfi", "-i", f"color=c={color}:size=270x480", "-frames:v", "1", str(cls.media / name))
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=8", str(cls.media / "song.wav"))
+        (cls.media / "b.meta.json").write_text(json.dumps(
+            {"ai_generated": True, "credit": "A. Maker", "license": "CC0"}), encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        formats.all()
+        formats.add(FORMAT, Format(FORMAT, "stand-in", _build, ("image",)))
+        self.addCleanup(formats._items.pop, FORMAT)
+        self.out = self.dir / self.id().rsplit(".", 1)[-1]
+        self.library = self.dir / "no-library-here"
+
+    def stand_ins(self, check_list, fix_list=()):
+        for registry, items in ((checks, check_list), (fixes, fix_list)):
+            registry.all()
+            for attribute, value in (("_items", {item.id: item for item in items}), ("broken", {})):
+                patch = mock.patch.object(registry, attribute, value)
+                patch.start()
+                self.addCleanup(patch.stop)
+
+    def make(self, *extra, assets=None, out=None, ident=FORMAT):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            code = cli.main(["make", ident, "--assets", *map(str, assets or [self.media]),
+                             "-o", str(out or self.out), *extra])
+        return code, printed.getvalue()
+
+    def read(self, name):
+        return json.loads((self.out / name).read_text(encoding="utf-8"))
+
+
+def _check(ident, run):
+    return Check(ident, "content", "stand-in", run, ("video",))
+
+
+class Command(Base):
+    def test_video_meta_and_reports_are_written(self):
+        self.stand_ins([_check("test.ok", lambda media: passed()),
+                        _check("test.model", lambda media: skipped("no model"))])
+        code, printed = self.make("--title", "Three Colors!", "--platform", "tiktok")
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()),
+                         [f"three-colors-s0.{end}" for end in ("meta.json", "mp4", "report.json", "report.md")])
+        meta = self.read("three-colors-s0.meta.json")
+        self.assertEqual((meta["format"], meta["title"], meta["platform"], meta["seed"]),
+                         (FORMAT, "Three Colors!", "tiktok", 0))
+        self.assertEqual(len(meta["timeline"]["clips"]), 3)
+        self.assertIs(meta["ai_generated"], True)           # one picture's sidecar says so
+        self.assertEqual(meta["credits"], [{"file": "b.png", "source": "local", "license": "CC0",
+                                            "credit": "A. Maker"}])
+        report = self.read("three-colors-s0.report.json")
+        self.assertEqual((report["verdict"], report["platform"]), ("pass", "tiktok"))
+        self.assertEqual(Path(report["path"]), self.out / "three-colors-s0.mp4")
+        self.assertEqual(report["results"]["test.model"]["status"], "skip")
+        self.assertIn("skipped, not passed: test.model", printed)
+
+    def test_ai_flag_is_unknown_false_or_true_as_the_assets_say(self):
+        self.stand_ins([_check("test.ok", lambda media: passed())])
+        plain = [self.media / "a.png"]
+        for extra, expected in (((), None), (("--not-ai",), False), (("--ai",), True)):
+            self.make(*extra, assets=plain)
+            self.assertIs(self.read(f"{FORMAT.replace('_', '-')}-s0.meta.json")["ai_generated"], expected)
+        self.make("--not-ai", assets=[self.media / "b.png"])          # its sidecar says true
+        self.assertIs(self.read(f"{FORMAT.replace('_', '-')}-s0.meta.json")["ai_generated"], True)
+
+    def test_what_the_library_knows_about_a_file_is_kept(self):
+        self.stand_ins([_check("test.ok", lambda media: passed())])
+        library = self.out / "library"
+        with locked(library) as held:
+            held.ingest([self.media / "c.png"], ai_generated=True, credit="C. Painter")
+            held.save()
+        self.make("--library", str(library), "--title", "kept", assets=[self.media / "c.png"])
+        meta = self.read("kept-s0.meta.json")
+        self.assertIs(meta["ai_generated"], True)
+        self.assertEqual(meta["credits"][0]["credit"], "C. Painter")
+        code, printed = self.make("--library", str(self.library))     # asked for, and not there
+        self.assertEqual(code, 2)
+        self.assertIn("catalog.json", printed)
+
+
+class CheckAndFix(Base):
+    def test_a_fix_that_helps_is_in_the_final_video_and_one_that_does_not_is_listed(self):
+        self.stand_ins([_check("test.marked", _marked)],
+                       [Fix("test.useless", "x", _useless, ("test.marked",), 10),
+                        Fix("test.repair", "x", _repair, ("test.marked",), 20)])
+        code, printed = self.make("--title", "fixed")
+        self.assertEqual(code, 0, printed)
+        probe = json.loads(subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_format", "-of", "json", str(self.out / "fixed-s0.mp4")]))
+        self.assertEqual(probe["format"]["tags"]["comment"], "repaired")
+        report = self.read("fixed-s0.report.json")
+        self.assertEqual((report["before"]["verdict"], report["verdict"]), ("fail", "pass"))
+        self.assertEqual(report["fixes_applied"], ["test.repair"])
+        self.assertEqual([r["id"] for r in report["fixes_rejected"]], ["test.useless"])
+        self.assertEqual(self.read("fixed-s0.meta.json")["fixes_applied"], ["test.repair"])
+        self.assertIn("applied `test.repair`", (self.out / "fixed-s0.report.md").read_text(encoding="utf-8"))
+
+    def test_a_video_that_still_fails_is_written_and_says_so(self):
+        self.stand_ins([_check("test.bad", lambda media: failed("still wrong"))])
+        code, printed = self.make("--title", "bad")
+        self.assertEqual(code, 1, printed)
+        self.assertTrue((self.out / "bad-s0.mp4").is_file())
+        self.assertEqual(self.read("bad-s0.report.json")["verdict"], "fail")
+        self.assertIn("fail: test.bad still wrong", printed)
+
+    def test_nothing_checked_is_not_success(self):
+        self.stand_ins([])
+        code, printed = self.make()
+        self.assertEqual(code, 1, printed)
+        self.assertIn("nothing was checked", printed)
+
+
+class Variants(Base):
+    def setUp(self):
+        super().setUp()
+        self.stand_ins([_check("test.ok", lambda media: passed())])
+
+    def test_each_seed_is_its_own_video(self):
+        code, printed = self.make("--variants", "3", "--seed", "4", "--title", "v")
+        self.assertEqual(code, 0, printed)
+        firsts = [Path(self.read(f"v-s{seed}.meta.json")["timeline"]["clips"][0]["src"]).name for seed in (4, 5, 6)]
+        self.assertEqual(firsts, ["b.png", "c.png", "a.png"])
+        self.assertEqual(len(list(self.out.glob("*.mp4"))), 3)
+
+    def test_a_seed_that_changes_nothing_is_not_rendered_again(self):
+        code, printed = self.make("--variants", "3", "--option", "same=true")
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(len(list(self.out.glob("*.mp4"))), 1)
+        self.assertIn("seed 2: the same plan as seed 0, not made again", printed)
+
+
+class Refusals(Base):
+    def setUp(self):
+        super().setUp()
+        self.stand_ins([_check("test.ok", lambda media: passed())])
+
+    def test_wrong_requests_write_nothing(self):
+        for arguments, kwargs, expected in (
+                ((), {"ident": "nonsense"}, "no format called"),
+                ((), {"assets": [self.media / "song.wav"]}, "needs at least one image"),
+                ((), {"assets": [self.media / "missing.png"]}, "No such file"),
+                (("--variants", "0"), {}, "--variants"),
+                (("--option", "seed=3"), {}, "use --seed"),
+                (("--option", "fps=0"), {}, "cannot be drawn")):
+            code, printed = self.make(*arguments, **kwargs)
+            self.assertEqual(code, 2, printed)
+            self.assertIn(expected, printed)
+            self.assertEqual(list(self.out.glob("*")), [])
+
+    def test_a_render_that_fails_leaves_the_earlier_video(self):
+        self.make("--title", "keep")
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        code, _ = self.make("--title", "keep", "--option", "fps=0")
+        self.assertEqual(code, 2)
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
+
+    def test_an_asset_is_never_written_over(self):
+        folder = self.out
+        folder.mkdir()
+        shutil.copy(self.media / "a.png", folder / "me-s0.png")
+        (folder / "me-s0.meta.json").write_text('{"credit": "mine"}', encoding="utf-8")
+        code, printed = self.make("--title", "me", assets=[folder / "me-s0.png"])
+        self.assertEqual(code, 2)
+        self.assertIn("would overwrite", printed)
+        self.assertEqual((folder / "me-s0.meta.json").read_text(encoding="utf-8"), '{"credit": "mine"}')
+        self.assertFalse((folder / "me-s0.mp4").exists())
+
+
+class RealChecks(Base):
+    def test_the_quality_library_as_it_is_reports_on_the_video(self):
+        code, printed = self.make("--title", "real", "--seconds", "3.2", "--option", "size=[720,1280]",
+                                  "--option", "fps=24")
+        self.assertIn(code, (0, 1), printed)
+        report = self.read("real-s0.report.json")
+        self.assertEqual(code, 1 if report["verdict"] in ("fail", "unchecked") else 0)
+        self.assertEqual(set(report["results"]), set(checks.all()))
+        self.assertEqual(report["results"]["delivery.frame"]["measured"], "720x1280")
+
+
+if __name__ == "__main__":
+    unittest.main()
