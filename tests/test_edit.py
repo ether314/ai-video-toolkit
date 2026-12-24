@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -226,30 +225,6 @@ class EffectsTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE, "edit kit packages are not installed")
-class BehindTitleTest(unittest.TestCase):
-    """Where a title goes when a subject is to cover part of it (the subject mask is made up here)."""
-
-    def setUp(self):
-        spec = {"text": "NIGHT DRIVE", "from": 0, "to": 30, "look": "flat"}
-        self.title = Title(spec, DRAFT, 30, Path("."), None, print)
-        self.mask = np.zeros((DRAFT.height, DRAFT.width), np.uint8)
-
-    def test_stays_put_with_nothing_in_the_way(self):
-        self.assertEqual(self.title.room_behind(self.mask), 0.0)
-
-    def test_moves_so_that_no_line_is_swallowed(self):
-        self.mask[int(DRAFT.height * 0.30):] = 255          # covers the whole lower line where it starts
-        self.assertGreater(self.title.covered(self.mask, 0.0), 0.3)
-        lift = self.title.room_behind(self.mask)
-        self.assertGreater(lift, 0)
-        self.assertLessEqual(self.title.covered(self.mask, lift), 0.3)
-
-    def test_sits_on_top_of_a_subject_that_fills_the_frame(self):
-        self.mask[:] = 255
-        self.assertIsNone(self.title.room_behind(self.mask))
-
-
-@unittest.skipUnless(HAVE, "edit kit packages are not installed")
 class UnusualInputTest(unittest.TestCase):
     """Inputs that once crashed the editor or quietly spoiled the edit."""
 
@@ -315,28 +290,6 @@ class UnusualInputTest(unittest.TestCase):
             stream = _decoder(shot, 1.0, 30.0, 108, 192)
             self.addCleanup(stream.close)
             self.assertEqual(stream.get(20).shape, (192, 108, 3), shot["clip"])
-
-    def test_the_cutout_looks_at_the_picture_without_the_flash(self):
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x3c3732:size=360x640:rate=30",
-                        "-t", "3", "-pix_fmt", "yuv420p", str(self.dir / "dark.mp4")], check=True,
-                       stdin=subprocess.DEVNULL)
-        plan = self.build([fake_shot(str(self.dir / "dark.mp4"), seconds=3)], style="clean", seconds=4, title="go",
-                          behind=True)
-        plan["segments"][0]["flash"] = 0.95
-        seen = []
-
-        class FakeCutout:
-            def __init__(self, **_):
-                pass
-
-            def mask(self, frame, previous=None):
-                seen.append(float(frame.mean()))
-                return np.zeros(frame.shape[:2], np.uint8)
-
-        with mock.patch("editkit.cutout.Cutout", FakeCutout):
-            render(plan, self.dir / "out", draft=True, silent=True, say=lambda *_: None)
-        self.assertTrue(seen)
-        self.assertLess(max(seen), 120)
 
 
 @unittest.skipUnless(HAVE, "edit kit packages are not installed")

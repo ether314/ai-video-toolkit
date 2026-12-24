@@ -103,8 +103,6 @@ python edit.py render edits/NAME/plan.json                         # full qualit
 - `plan.json` holds the whole edit: the clip, start second, speed ramp and effects of each shot.
 - Shots are cached. After a change, only the shots that differ are rendered again.
 - `--fx slowed-reverb`, `--fx sped-up` or `--fx bass-boost` reworks the song first, and the cuts follow the new tempo.
-- `--behind` tucks the title behind the car or person. It works on a whole subject that stands out; on roads,
-  traffic and close-ups the title stays on top.
 - `--title-look 3d` renders the title in Blender, and `python edit.py background grid` (or `tunnel`) makes looping
   footage of your own.
 

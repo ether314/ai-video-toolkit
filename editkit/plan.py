@@ -215,7 +215,7 @@ def _part_ways(plan: dict, shots: list, seed: int, avoid: dict | None) -> None:
 
 def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: int = 0,
           start: float | None = None, title: str = "", drop_title: str = "", title_look: str = "flat",
-          color: str = "#ff2d95", behind: bool = False, fps: int = FPS, hook: str | None = None, loop: bool = False,
+          color: str = "#ff2d95", fps: int = FPS, hook: str | None = None, loop: bool = False,
           avoid: dict | None = None, seen: dict | None = None) -> dict:
     """The edit as a dictionary: settings, one entry per shot, and the titles.
 
@@ -287,11 +287,10 @@ def build(*, beats, shots: list, style_name: str, seconds: float = 15.0, seed: i
     no_lead_in = bool(drop_title) and drop_frame is not None and drop_frame < fps
     if title and not no_lead_in:                    # or the two titles would be drawn over each other
         end = drop_frame if drop_frame and drop_frame >= fps else min(total, round(2.5 * fps))
-        titles.append({"text": title, "from": 0, "to": end, "look": title_look, "color": color, "behind": behind})
+        titles.append({"text": title, "from": 0, "to": end, "look": title_look, "color": color})
     if drop_title and drop_frame is not None:
         end = min(total, frame_at(drop_beat + 4))
-        titles.append({"text": drop_title, "from": drop_frame, "to": end, "look": title_look, "color": color,
-                       "behind": behind})
+        titles.append({"text": drop_title, "from": drop_frame, "to": end, "look": title_look, "color": color})
 
     plan = {
         "version": 1, "style": style_name, "seed": seed, "fps": fps, "frames": total, "loop": looped,

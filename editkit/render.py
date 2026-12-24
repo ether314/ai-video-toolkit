@@ -24,7 +24,7 @@ from editkit.footage import literal_name
 from editkit.plan import source_times
 from vlogkit.media import need_ffmpeg, run
 
-VERSION = 3                  # raise when the picture code changes, so cached shots are redrawn
+VERSION = 4                  # raise when the picture code changes, so cached shots are redrawn
 
 
 @dataclass(frozen=True)
@@ -162,46 +162,19 @@ class Title:
             self.frames = [effects.title_art(spec["text"], profile.width, spec.get("color", "#ff2d95"), font)]
             self.animated = False
 
-    def draw(self, frame: np.ndarray, number: int, lift: float = 0.0) -> None:
+    def draw(self, frame: np.ndarray, number: int) -> None:
         since = number - self.spec["from"]
         left = self.spec["to"] - number
         opacity = min(1.0, left / 4)
-        center = (self.center[0], self.center[1] - lift)
         if self.animated:
-            effects.overlay(frame, self.frames[min(since, len(self.frames) - 1)], center, opacity=opacity)
+            effects.overlay(frame, self.frames[min(since, len(self.frames) - 1)], self.center, opacity=opacity)
         else:
             scale = 1.0 + 0.7 * math.exp(-since / (self.fps * 0.055))
-            effects.overlay(frame, self.frames[0], center, scale=scale, opacity=min(opacity, (since + 1) / 3))
-
-    def covered(self, mask: np.ndarray, lift: float) -> float:
-        """The share of the solid lettering the subject would hide, in the worse of the top and bottom
-        halves, so that one whole line of a two-line title cannot vanish behind a good average."""
-        art = self.frames[-1].copy()
-        art[:, :, :3] = 255                              # draw the art's opacity instead of its color
-        canvas = np.zeros((*mask.shape, 3), np.uint8)
-        effects.overlay(canvas, art, (self.center[0], self.center[1] - lift))
-        solid = canvas[:, :, 0] > 235                    # letters and outline; the glow is fainter
-        rows = np.nonzero(solid.any(axis=1))[0]
-        if not len(rows):
-            return 1.0
-        middle = (rows[0] + rows[-1] + 1) // 2
-        halves = [(mask[part][solid[part]] > 127) for part in (slice(None, middle), slice(middle, None))]
-        return max(float(half.mean()) for half in halves if half.size)
-
-    def room_behind(self, mask: np.ndarray) -> float | None:
-        """How far to lift the title (negative: lower it) so the subject clips it without hiding a word.
-        None if the subject would swallow it wherever it went, so it has to sit on top."""
-        fits = []
-        for step in (0.0, 0.05, -0.05, 0.10, -0.10, -0.15, -0.20):
-            lift = step * mask.shape[0]
-            share = self.covered(mask, lift)
-            if share <= 0.3:
-                fits.append((abs(share - 0.15), abs(step), lift))
-        return min(fits)[2] if fits else None
+            effects.overlay(frame, self.frames[0], self.center, scale=scale, opacity=min(opacity, (since + 1) / 3))
 
 
 def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.Look, profile: Profile, fps: int,
-                 smooth: bool, cut, dest: Path) -> None:
+                 smooth: bool, dest: Path) -> None:
     frames, width, height = shot["frames"], profile.width, profile.height
     times, span = source_times(frames, fps, shot["speed"])
     native = float(shot.get("fps") or fps)
@@ -221,7 +194,6 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
          "-video_track_timescale", "30000", "-an", str(part)],
         stdin=subprocess.PIPE, stderr=errors)
-    mask, seen, lifts = None, -1, {}                 # the subject cutout, and where each title sits, for this shot
     try:
         for n in range(frames):
             now = times[n]
@@ -234,7 +206,6 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
             frame = effects.transform(picture, width, height, max(zoom, 1.0),
                                       shake * math.sin(n * 2.4), shake * math.cos(n * 3.1))
             frame = finish.apply(frame, n)
-            clean = frame                                   # what the cutout looks at: no flash, fade or fringe
             fringe = int(round(shot.get("rgb", 0.0) * scale * math.exp(-n / (fps * 0.08))))
             frame = effects.rgb_split(frame, fringe)
             white = shot.get("flash", 0.0) * math.exp(-n / (fps * 0.07))
@@ -250,18 +221,7 @@ def _render_shot(shot: dict, offset: int, titles: list[Title], finish: effects.L
                 if not title.spec["from"] <= offset + n < title.spec["to"]:
                     continue
                 frame = np.ascontiguousarray(frame)
-                if cut is None or not title.spec.get("behind"):
-                    title.draw(frame, offset + n)
-                    continue
-                from editkit import cutout
-
-                if seen != n:                            # one cutout a frame, however many titles
-                    mask, seen = cut.mask(np.ascontiguousarray(clean), previous=mask), n
-                if id(title) not in lifts:               # decided once, so the words do not jump about
-                    lifts[id(title)] = title.room_behind(mask)
-                titled = frame.copy()
-                title.draw(titled, offset + n, lift=lifts[id(title)] or 0.0)
-                frame = titled if lifts[id(title)] is None else cutout.behind(frame, titled, mask)
+                title.draw(frame, offset + n)
             encoder.stdin.write(frame.tobytes())
         encoder.stdin.close()
         if encoder.wait() != 0:
@@ -338,15 +298,10 @@ def render(plan: dict, out_dir: Path, *, draft: bool = False, silent: bool = Fal
              for s, o in zip(shots, offsets)]
     todo = {clip: (shot, offset) for shot, offset, clip in zip(shots, offsets, clips) if not clip.is_file()}
     finish = effects.Look(look, profile.width, profile.height)        # only read from, so the threads share it
-    cut = None
-    if any(t.get("behind") for t in plan.get("titles", [])) and todo:
-        from editkit import cutout
-
-        cut = cutout.Cutout(say=say)
     say(f"Rendering {len(todo)} of {len(shots)} shots at {profile.width}x{profile.height}"
         + (f" ({len(shots) - len(todo)} unchanged)" if len(todo) < len(shots) else ""))
     with ThreadPoolExecutor(workers or min(4, os.cpu_count() or 1)) as pool:
-        jobs = {pool.submit(_render_shot, shot, offset, titles, finish, profile, fps, smooth, cut, clip): clip
+        jobs = {pool.submit(_render_shot, shot, offset, titles, finish, profile, fps, smooth, clip): clip
                 for clip, (shot, offset) in todo.items()}
         for done, job in enumerate(jobs, 1):
             job.result()

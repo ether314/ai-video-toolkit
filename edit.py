@@ -55,8 +55,6 @@ def build_parser() -> argparse.ArgumentParser:
     make.add_argument("--drop-title", default="", help="text that hits on the drop")
     make.add_argument("--title-look", choices=["flat", "3d"], default="flat", help="3d renders in Blender")
     make.add_argument("--color", default="#ff2d95", help="title glow color")
-    make.add_argument("--behind", action="store_true",
-                      help="tuck titles behind the car or person (downloads a 44 MB model the first time)")
     make.add_argument("--fx", default="", help="song effects, comma separated: slowed-reverb, sped-up, bass-boost")
     make.add_argument("--start", type=float, help="start at this second of the song instead of around the drop")
     make.add_argument("--drop", type=float, help="second of your song where the drop hits, if the guess is wrong")
@@ -245,7 +243,7 @@ def cmd_make(args) -> None:
     for take in range(max(args.variants, 1)):
         plan = planner.build(beats=track, shots=shots, style_name=args.style, seconds=args.seconds,
                              seed=seed + take, start=args.start, title=args.title, drop_title=args.drop_title,
-                             title_look=args.title_look, color=args.color, behind=args.behind,
+                             title_look=args.title_look, color=args.color,
                              hook=hook, loop=args.loop, avoid=avoid, seen=seen)
         plan["music"].update(path=str(args.music.resolve()), fx=fx)
         if composed:                                # it has its own filtered build and impact on the drop
