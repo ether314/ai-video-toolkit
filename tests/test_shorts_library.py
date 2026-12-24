@@ -159,9 +159,10 @@ class LibraryTest(unittest.TestCase):
         for number, source in enumerate(sources):
             sound(self.inbox / f"{number}.wav", source)
         self.assertEqual(self.statuses(self.inbox), ["added"] * len(sources))
-        for number in (4, 6):               # the same recording, re-encoded
-            ffmpeg("-i", str(self.inbox / f"{number}.wav"), "-b:a", "64k", str(self.tmp / f"{number}.m4a"))
-        self.assertEqual(self.statuses(self.tmp / "4.m4a", self.tmp / "6.m4a"), ["near-duplicate"] * 2)
+        again = [self.tmp / "4.mp3", self.tmp / "6.m4a"]            # the same recordings, re-encoded
+        for path in again:
+            ffmpeg("-i", str(self.inbox / f"{path.stem}.wav"), "-b:a", "64k", str(path))
+        self.assertEqual(self.statuses(*again), ["near-duplicate"] * 2)
 
     def test_a_copy_keeps_its_own_terms(self):
         first = picture(self.inbox / "a.png", "smptebars", "540x960")
