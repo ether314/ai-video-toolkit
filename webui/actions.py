@@ -192,8 +192,10 @@ def build(step: str, run_id: str | None, video: str | None, options: dict) -> di
     args = [step, f"--run={folder}"]
 
     if step == "voice":
-        paid(f"Cartesia text-to-speech: {CENTS} (Claude also shortens a script that runs long)", "cartesia")
-        if not _flag(options, "trim", True):
+        trim = _flag(options, "trim", True)
+        paid(f"Cartesia text-to-speech: {CENTS}" + (" (Claude also shortens a script that runs long)" if trim else ""),
+             "cartesia")
+        if not trim:
             args.append("--no-claude")
     elif step == "direct":
         if _flag(options, "claude", True):

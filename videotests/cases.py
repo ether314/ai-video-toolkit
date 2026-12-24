@@ -365,8 +365,8 @@ def save_case(report: dict, *, note: str | None = None) -> dict:
 
 
 def review(report: dict, check_id: str, should_be: str, note: str = "") -> dict:
-    """Record what a person says one check's answer should have been."""
-    if should_be not in STATUSES:
+    """Record what a person says one check's answer should have been. An empty answer takes a mark back."""
+    if should_be and should_be not in STATUSES:
         raise ValueError(f"should_be must be one of {', '.join(STATUSES)}")
     if not re.fullmatch(r"[a-z_]{2,40}", check_id):
         raise ValueError(f"not a check id: {check_id!r}")
@@ -374,7 +374,10 @@ def review(report: dict, check_id: str, should_be: str, note: str = "") -> dict:
     if said is None and check_id != "other":
         raise ValueError(f"this report has no check called {check_id!r}")
     case = save_case(report)
-    case["reviews"][check_id] = {"should_be": should_be, "said": said, "note": note[:500]}
+    if should_be:
+        case["reviews"][check_id] = {"should_be": should_be, "said": said, "note": note[:500]}
+    else:
+        case["reviews"].pop(check_id, None)
     _write(case_file(case["id"]), case)
     return case
 

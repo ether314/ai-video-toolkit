@@ -24,7 +24,7 @@ const choices = new Map();
 function remembered(key, control) {
   const what = control.type === "checkbox" ? "checked" : "value";
   if (choices.has(key)) control[what] = choices.get(key);
-  control.addEventListener("change", () => choices.set(key, control[what]));
+  for (const event of ["input", "change"]) control.addEventListener(event, () => choices.set(key, control[what]));
   return control;
 }
 
@@ -188,9 +188,11 @@ async function flowView(runId, stageId) {
           + (run.reused ? " · reused" : "") + (stampOf(run.id) === run.id ? "" : ` · ${stampOf(run.id)}`)),
         run.theme ? h("div", { class: "muted small" }, run.theme) : null))));
   const main = h("div", { class: "stack" });
-  view.replaceChildren(h("div", { class: "columns" }, side, main));
+  const columns = h("div", { class: "columns" }, side, main);
+  if (listing.new_jobs.length) side.append(h("p", {}, h("a", { href: "#/new" }, "A new video is being made…")));
 
   if (!runId) {
+    view.replaceChildren(columns);
     main.append(h("div", { class: "card" },
       h("h2", {}, "No videos yet"),
       h("p", {}, "Start one with “New video”, or pick a theme on the Trends tab.")));
@@ -203,6 +205,8 @@ async function flowView(runId, stageId) {
     || run.stages.find((s) => s.id !== "trend" && ["ready", "stale"].includes(s.state))
     || run.stages[run.stages.length - 1];
 
+  const panel = await stagePanel(run, stage);
+  if (mine !== visit) return;
   main.append(
     h("div", { class: "row" },
       h("h1", {}, run.title),
@@ -217,7 +221,8 @@ async function flowView(runId, stageId) {
         h("span", { class: "state" }, STATE_LABEL[s.state]),
         h("b", {}, s.title),
         h("span", { class: "what" }, s.summary)))),
-    await stagePanel(run, stage));
+    panel);
+  view.replaceChildren(columns);        // only now: an empty column in between would scroll the page to the top
   const chosen = main.querySelector(".stage.on"), strip = main.querySelector(".pipeline");
   if (chosen && strip) strip.scrollLeft = chosen.offsetLeft - strip.offsetLeft - (strip.clientWidth - chosen.clientWidth) / 2;
   // In one column the run list comes first: go to the run that was picked from it.
@@ -447,6 +452,25 @@ async function editor(run, stage) {
 }
 
 // --------------------------------------------------------------------------- new video
+/** Follow the job making a new video: open it when it is ready, or say so if the person has moved on. */
+async function watchNew(jobId, log) {
+  log.hidden = false;
+  let job = await follow(jobId, log);
+  if (job) {
+    if (job.result.run) location.hash = `#/flow/${job.result.run}`;
+    else toast("It did not work. The log says why.", true);
+    return;
+  }
+  for (;;) {
+    job = await api(`/api/job?id=${jobId}`);
+    if (job.state !== "running") break;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  }
+  if (location.hash.startsWith("#/new")) return;             // that page is following it itself
+  toast(job.result.run ? "Your new video is ready, on the Flow tab."
+    : `The new video was not made: ${job.lines.at(-1) || "no reason was given"}`, !job.result.run);
+}
+
 async function newView(themeId) {
   const mine = visit;
   const [listing, trends] = await Promise.all([api("/api/runs"), api("/api/trends")]);
@@ -505,13 +529,11 @@ async function newView(themeId) {
         Object.assign(options, { mode: mode.value, reveal: reveal.value, name: speaker.value, brief: brief.value, plan_text: planText.value });
       }
       const job = await startStep({ step: kind.value, options });
-      if (!job) return;
-      log.hidden = false;
-      const done = await follow(job.id, log);
-      if (done?.result.run) location.hash = `#/flow/${done.result.run}`;
-      else if (done) toast("It did not work. The log says why.", true);
+      if (job) await watchNew(job.id, log);
     }),
   }, "Create");
+  const [going] = listing.new_jobs;
+  if (going) create.disabled = true;
 
   view.replaceChildren(h("div", { class: "card stack" },
     h("h2", {}, "New video"),
@@ -520,11 +542,29 @@ async function newView(themeId) {
       field("…or upload one", picker), field("Length", duration), field("Shape", aspect), vlogOnly, planField),
     hint,
     h("p", { class: "muted small" }, "Use your own face, or a synthetic one. Turn on the platform's AI label when you post."),
-    h("div", { class: "row" }, create), log));
+    h("div", { class: "row" }, create, going ? h("span", { class: "muted small" }, "A new video is being made.") : null),
+    log));
+  // A theme picked on Trends decides the kind; everything else is as it was left.
+  if (!themeId) {
+    remembered("new/kind", kind);
+    remembered("new/theme", theme);
+  }
+  for (const [name, control] of Object.entries({ mode, planText, reveal, speaker, duration, aspect, brief })) {
+    remembered(`new/${name}`, control);
+  }
   sync();
+  if (going) watchNew(going, log).finally(() => { create.disabled = false; }).catch(() => {});
 }
 
 // --------------------------------------------------------------------------- trends
+// A spreadsheet's export may be UTF-16 or Windows-1252 rather than UTF-8.
+async function textOf(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const wide = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "";
+  try { return new TextDecoder(wide || "utf-8", { fatal: true }).decode(bytes); }
+  catch { return new TextDecoder("windows-1252").decode(bytes); }
+}
+
 function sourceLinks(sources) {
   return h("div", { class: "row small" }, (sources || []).filter((s) => /^https?:\/\//i.test(s.url)).map((s) => {
     let site = s.url;
@@ -564,7 +604,7 @@ async function trendsView() {
     if (!file) return;
     csv.value = "";
     try {
-      const result = await api("/api/trends/import", { name: file.name, text: await file.text() });
+      const result = await api("/api/trends/import", { name: file.name, text: await textOf(file) });
       toast(`${result.added} row(s) added.`);
       route();
     } catch (error) { toast(error.message, true); }
@@ -587,6 +627,8 @@ async function trendsView() {
   const tags = h("input", {});
   const seconds = h("input", { type: "number", min: 0, max: 600 });
   const source = h("input", { type: "url" });
+  const themeFields = { name, what, hook, tags, seconds, source };
+  for (const [key, control] of Object.entries({ pasted, region, windowDays, ...themeFields })) remembered(`trends/${key}`, control);
 
   view.replaceChildren(h("div", { class: "columns half" },
     h("div", { class: "stack" },
@@ -601,6 +643,7 @@ async function trendsView() {
           h("button", {
             class: "primary", onclick: guard(async () => {
               const result = await api("/api/trends/paste", { text: pasted.value, region: region.value, window: windowDays.value });
+              choices.delete("trends/pasted");
               toast(`${result.added} hashtag(s) added.`);
               route();
             }),
@@ -641,6 +684,7 @@ async function trendsView() {
         h("div", { class: "row" }, h("button", {
           onclick: guard(async () => {
             await api("/api/trends/theme", { name: name.value, description: what.value, hook: hook.value, hashtags: tags.value, seconds: seconds.value, url: source.value });
+            for (const key of Object.keys(themeFields)) choices.delete(`trends/${key}`);
             toast("Theme added.");
             route();
           }),
@@ -662,7 +706,8 @@ async function testsView() {
       toast("Uploading…");
       const { video } = await upload("video", picked);
       await api("/api/tests/run", { video });
-      location.hash = `#/report/${encodeURIComponent(video)}`;
+      if (mine !== visit) toast(`${picked.name} has been tested. Its report is on the Tests tab.`);
+      else location.hash = `#/report/${encodeURIComponent(video)}`;
     } catch (error) { toast(error.message, true); }
   });
 
@@ -732,28 +777,26 @@ async function reportView(ref) {
   const report = data.report;
 
   const run = async () => { await api("/api/tests/run", { video: ref }); route(); };
+  const last = data.jobs.at(-1);                  // the latest paid review of this video in this session
+  const reviewing = last?.state === "running";
   const look = async () => {
-    const job = await startStep({ step: "looks", video: ref });
-    if (!job) return;
-    log.hidden = false;
-    const done = await follow(job.id, log);
-    if (done?.state === "failed") toast("The review failed. The log says why.", true);
-    else if (done) route();
+    if (await startStep({ step: "looks", video: ref })) await route();       // the rebuilt page follows it
   };
 
   const checkRow = (r) => {
     const review = data.case?.reviews?.[r.id];
     const unseen = r.status === "skip" && r.category === "looks";
+    const none = review ? "remove my mark" : unseen ? "what did you see?" : "right?";
     const pick = select(unseen
-      ? [["", "what did you see?"], ["pass", "looks right"], ["warn", "small flaw"], ["fail", "obvious flaw"]]
-      : [["", "right?"], ["pass", "should pass"], ["warn", "should warn"], ["fail", "should fail"]], review?.should_be || "");
+      ? [["", none], ["pass", "looks right"], ["warn", "small flaw"], ["fail", "obvious flaw"]]
+      : [["", none], ["pass", "should pass"], ["warn", "should warn"], ["fail", "should fail"]], review?.should_be || "");
     pick.addEventListener("change", async () => {
-      if (!pick.value) return;
+      if (!pick.value && !review) return;
       try {
-        const note = window.prompt("Why? (optional)", review?.note || "");
+        const note = pick.value ? window.prompt("Why? (optional)", review?.note || "") : "";
         if (note === null) { pick.value = review?.should_be || ""; return; }
         await api("/api/tests/review", { video: ref, check: r.id, should_be: pick.value, note });
-        toast("Recorded in this video's test case.");
+        toast(pick.value ? "Recorded in this video's test case." : "Your mark is removed.");
         route();
       } catch (error) { toast(error.message, true); }
     });
@@ -788,7 +831,7 @@ async function reportView(ref) {
         "These do not mean the video is broken. It needs reshaping or a sound change before it is posted.") : null,
       rows.map(checkRow),
       key === "looks" ? h("div", { class: "row" },
-        h("button", { class: "paid", onclick: guard(look) },
+        h("button", { class: "paid", disabled: reviewing, onclick: guard(look) },
           rows.some((r) => r.status !== "skip") ? "Ask Claude to look again" : "Ask Claude to look"),
         h("span", { class: "muted small" }, report.looks_summary || "Faces, teeth, hands, garbled text and morphing need a model to look.")) : null);
   }) : [h("div", { class: "card" }, h("p", {}, "This video has not been tested yet."))];
@@ -808,6 +851,14 @@ async function reportView(ref) {
       report ? h("div", { class: "muted small" }, `${report.info.width}×${report.info.height} · ${report.info.duration.toFixed(1)}s · ${report.info.fps} fps`) : null,
       log),
     h("div", { class: "stack" }, groups)));
+  if (last && (reviewing || last.state === "failed")) {
+    log.hidden = false;
+    follow(last.id, log).then((job) => {
+      if (!job || !reviewing) return;
+      toast(job.state === "failed" ? "The review failed. The log says why." : "The review is done.", job.state === "failed");
+      route();
+    }).catch(() => {});
+  }
 }
 
 // --------------------------------------------------------------------------- library

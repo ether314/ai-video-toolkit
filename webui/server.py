@@ -22,7 +22,7 @@ from urllib.parse import quote as url_quote
 
 from assetlib import library
 from trends import brief, sources
-from trends.records import web_url
+from trends.records import slug, web_url
 from trends.store import Store
 from videotests import cases, checks, measure
 from vlogkit import playbook as pb
@@ -331,9 +331,17 @@ class App:
         url = str(body.get("url", "")).strip()
         if url and not web_url(url):
             raise ValueError("that link is not a web address (it should start with https://)")
+        name = " ".join(str(body.get("name", "")).split())
         with self.files_lock:
-            return Store().save_theme({
-                "name": body.get("name", ""), "description": body.get("description", ""), "hook": body.get("hook", ""),
+            store = Store()
+            try:      # the page has no way back from writing over a theme, so it never does
+                taken = store.theme(slug(name))["name"] if name else ""
+            except KeyError:
+                taken = ""
+            if taken:
+                raise ValueError(f'there is a theme called "{taken}" already: give this one another name')
+            return store.save_theme({
+                "name": name, "description": body.get("description", ""), "hook": body.get("hook", ""),
                 "typical_seconds": body.get("seconds") or 0,
                 "hashtags": str(body.get("hashtags", "")).replace(",", " ").split(),
                 "sources": [{"url": url, "date": ""}] if url else [],

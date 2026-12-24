@@ -215,6 +215,9 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(cases.score(), [{"check": "loudness", "reviewed": 1, "agreed": 0,
                                           "false_alarms": 1, "missed": 0}])
         self.assertEqual(len(cases.load_cases()), 1)
+        case = cases.review(report, "loudness", "")                 # a mark can be taken back
+        self.assertEqual((case["reviews"], cases.rerun_case(case)["state"], cases.score()), ({}, "ok", []))
+        self.assertEqual(cases.report_for(report["sha256"])["unchecked"], report["unchecked"])
         self.clip.write_bytes(b"changed")
         self.assertEqual(cases.rerun_case(case)["state"], "missing")
 

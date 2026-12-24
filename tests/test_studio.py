@@ -445,6 +445,18 @@ class StudioTest(unittest.TestCase):
         self.step("direct", run, claude=False)
         self.assertEqual(self.quoted("video", run)["warning"], "")
 
+    def test_a_theme_is_never_written_over(self):
+        self.post("/api/trends/theme", {"name": "Mine", "description": "first"})
+        refused = self.post("/api/trends/theme", {"name": "  mine ", "description": "second"}, expect=400)
+        self.assertIn("already", refused["error"])
+        kept = [t for t in self.get("/api/trends")["themes"] if t["name"] == "Mine"]
+        self.assertEqual([t["description"] for t in kept], ["first"])
+
+    def test_the_voice_price_names_claude_only_when_it_will_be_asked(self):
+        run = self.new_run()
+        self.assertIn("Claude", self.quoted("voice", run)["price"])
+        self.assertNotIn("Claude", self.quoted("voice", run, trim=False)["price"])
+
     def test_a_price_that_rose_after_it_was_shown_buys_nothing(self):
         run = self.written_run()
         shown = self.quoted("video", run)
