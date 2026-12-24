@@ -140,6 +140,13 @@ class FaceCheckTest(unittest.TestCase):
         near = self.results(((180, 540, 180, 180), "red", 0, 4))[COVERED]
         self.assertEqual(near.status, "warn", near)
 
+    def test_a_face_under_the_buttons_for_one_sample_passes_and_says_why(self):
+        under = (180, 710, 180, 200)
+        result = self.results((MIDDLE, "red", 0, 1.0), (under, "red", 1.0, 1.4), (MIDDLE, "red", 1.4, 4))[COVERED]
+        self.assertEqual(result.status, "pass", result)
+        self.assertGreater(result.measured, 0.25)           # the worst single sample
+        self.assertIn("no two samples in a row", result.expected)
+
     def test_zones_are_not_judged_on_a_wide_video(self):
         result = self.results(((390, 160, 180, 220), "red", 0, 4), size="960x540")[COVERED]
         self.assertEqual(result.status, "skip")

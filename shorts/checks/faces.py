@@ -101,7 +101,7 @@ def face_covered(media, samples):
     if not any(main):
         return skipped("no face large enough to judge")
     times = [sample.time for sample in samples]
-    expected = f"at most {limit:.0%} of a face outside the safe zone"
+    expected = f"no two samples in a row with more than {limit:.0%} of a face outside the safe zone"
 
     def hidden(face, zone) -> float:
         seen = _common(face.box, (0.0, 0.0, 1.0, 1.0))     # the part outside the frame is face_cut's matter
