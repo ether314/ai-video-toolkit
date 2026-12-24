@@ -227,7 +227,7 @@ class Refusals(Base):
             self.assertIn(expected, printed)
             self.assertEqual(list(self.out.glob("*")), [])
 
-    def test_a_render_that_fails_leaves_the_earlier_video(self):
+    def test_a_plan_that_cannot_be_drawn_leaves_the_earlier_video(self):
         self.make("--title", "keep")
         before = {p.name: p.read_bytes() for p in self.out.iterdir()}
         code, _ = self.make("--title", "keep", "--option", "fps=0")
