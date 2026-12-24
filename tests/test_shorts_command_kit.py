@@ -300,7 +300,7 @@ class KitTest(unittest.TestCase):
 
     def test_an_unchecked_not_ai_is_said_in_the_post_and_does_not_travel(self):
         self.sidecar.write_text(json.dumps({"ai_generated": ["voice"]}), encoding="utf-8")
-        code, out = self.kit()
+        code, out = self.kit("--not-ai")
         self.assertEqual(code, 0, out)
         folder = next(self.out.iterdir())
         self.assertIn("CHECK BEFORE POSTING", (folder / "post.md").read_text(encoding="utf-8"))
