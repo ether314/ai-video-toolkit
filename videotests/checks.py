@@ -15,6 +15,8 @@ import statistics
 import subprocess
 from pathlib import Path
 
+from .measure import THUMB
+
 PASS, WARN, FAIL, SKIP = "pass", "warn", "fail", "skip"
 CATEGORIES = {
     "technical": "Technical defects",
@@ -51,6 +53,7 @@ T = {
     "duration_slack_s": 0.75,
     "min_width": 704, "min_fps": 20.0, "aspect_slack": 0.03,         # many models render 1280x704
     "opening_motion_warn": 1.0, "opening_motion_fail": 0.4,
+    "drift_block": 2.5,         # first against last picture (biggest block, 0-255): less than this and nothing moved
     "creep_times": 3.0, "creep_block": 0.4,   # a slow steady drift: this much more in half a second than in a moment
     "opening_changes": 3,       # this many sudden changes in the first second are movement; fewer are jumps
     "opening_wait": 0.75,       # and it has to start within this many seconds
@@ -60,6 +63,47 @@ T = {
     "pace_low": 1.5, "pace_high": 3.6,                              # spoken words per second
     "sync_warn_s": 0.12, "sync_fail_s": 0.25,
     "caption_cps": 25.0, "caption_min_s": 0.25,
+}
+
+
+# What each check is called once it has found something. Its title says what should be true, which in a list
+# of problems would read as the opposite ("broken: Picture never freezes").
+PROBLEMS = {
+    "format": "Size, shape or frame rate is off",
+    "duration": "Length is not what was asked for",
+    "decode": "File is damaged",
+    "bars": "Black bars",
+    "av_length": "Sound and picture differ in length",
+    "frozen": "Picture freezes",
+    "blank": "Blank frames",
+    "flicker": "Flicker",
+    "cuts": "A cut the plan did not ask for",
+    "sharpness": "Picture turns soft",
+    "audio": "Sound is missing",
+    "dead_air": "Dead air",
+    "clipping": "Audio clips",
+    "loudness": "Volume is off for phones",
+    "flow": "Fight cuts do not flow",
+    "script": "Words differ from the script",
+    "pace": "Speech is too fast or too slow",
+    "ending": "Speech is cut off at the end",
+    "lip_sync": "Voice and lips are out of step",
+    "captions": "Captions are hard to read",
+    "opening_motion": "Slow to get moving",
+    "opening_sound": "Starts silent",
+    "loop": "The loop point shows",
+    "color": "Color shifts",
+    "length": "Length is unusual for this kind of video",
+    "looks_body": "Arms, legs or body look wrong",
+    "looks_hands": "Hands look wrong",
+    "looks_teeth": "Teeth or mouth look wrong",
+    "looks_face": "Faces look wrong",
+    "looks_identity": "The person or character changes",
+    "looks_text": "Garbled text",
+    "looks_morphing": "Something melts or morphs",
+    "looks_objects": "Something appears, vanishes or is incomplete",
+    "looks_blur": "A part turns soft or smeared",
+    "looks_physics": "Contact or physics is wrong",
 }
 
 
@@ -209,6 +253,19 @@ def _creeps(m: dict) -> bool:
     return bool(over) and statistics.median(over) >= max(T["creep_times"] * step, T["creep_block"])
 
 
+def _ends_differ(m: dict) -> bool:
+    """Whether the last picture has moved from the first. A real drift has; a held picture whose keyframes
+    are re-encoded every half second or so looks to be creeping, and has not."""
+    first, last = m.get("first"), m.get("last")
+    if not first or not last or len(first) != len(last):
+        return False
+    width, height = THUMB
+    diff = [abs(a - b) for a, b in zip(first, last)]
+    blocks = (sum(sum(diff[((y + dy) * width + x) * 3:((y + dy) * width + x + 4) * 3]) for dy in range(4)) / 48
+              for y in range(0, height, 4) for x in range(0, width, 4))
+    return max(blocks) >= T["drift_block"]
+
+
 def check_frozen(m: dict, spec: dict) -> dict:
     length = m["info"]["duration"]
     end_hold = spec.get("end_hold", 0.0)
@@ -220,26 +277,34 @@ def check_frozen(m: dict, spec: dict) -> dict:
     longest = max(b - a for a, b in spans)
     status = FAIL if longest >= T["freeze_fail_s"] or total >= T["freeze_fail_share"] * length else WARN
     detail = f"picture stands still for {total:.1f}s: {_listing(spans)}"
-    if longest >= 0.9 * length and _creeps(m):          # never changes much, yet it is not a repeated frame
+    # Never changes much, yet it is not a repeated frame, and it has got somewhere by the end.
+    if longest >= 0.97 * length and _creeps(m) and _ends_differ(m):
         status, detail = WARN, "the picture barely moves from start to end (a very slow drift)"
     return result("frozen", "technical", "Picture never freezes", status, detail, spans)
 
 
 def check_blank(m: dict, spec: dict) -> dict:
+    spreads = [f["high"] - f["low"] for f in m["frames"] if f.get("high") is not None and f.get("low") is not None]
+    usual = statistics.median(spreads) if spreads else 0.0
+
+    # Black may still carry captions or a watermark, so it goes by nine tenths of the picture. The second rule is
+    # for black that is not quite black, as many encoders and tape styles leave it.
+    def is_black(f) -> bool:
+        return f["high"] is not None and (f["high"] < T["blank_black"]
+                                          or f["luma"] < T["blank_black"] and f["high"] < T["blank_lifted"])
+
     def blank(_, f):
         if f["luma"] is None:
             return False
-        # Black may still carry captions or a watermark, so it goes by nine tenths of the picture. White and
-        # flat go by the darkest against the brightest pixel: the 10th and 90th percentiles miss a subject
+        # White and flat go by the darkest against the brightest pixel: the 10th and 90th percentiles miss a subject
         # that fills less than a tenth of the picture (a figure on a white wall, a face in a dim room).
-        # The second rule is for black that is not quite black, as many encoders and tape styles leave it.
-        black = f["high"] is not None and (f["high"] < T["blank_black"]
-                                           or f["luma"] < T["blank_black"] and f["high"] < T["blank_lifted"])
         # A picture can also be drawn in color alone, or be dim red on red: the colors must be flat too.
         empty = f.get("max") is not None and all(
             f.get(high) is None or f[high] - f[low] < T["blank_range"]
             for low, high in (("min", "max"), ("umin", "umax"), ("vmin", "vmax")))
-        return black or empty
+        # One color under captions: nine tenths is flat in a clip that is not normally like that.
+        washed = f["high"] is not None and f.get("low") is not None and f["high"] - f["low"] < 4 and usual >= 40
+        return is_black(f) or empty or washed
 
     step = _step(m["frames"])
     spans = [(a, b) for a, b in _spans(m["frames"], blank, step) if b - a >= 1.5 * step]

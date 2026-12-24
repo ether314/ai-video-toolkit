@@ -45,6 +45,7 @@ class State:
         self.bloat = True
         self.reject_audio = False
         self.refuse_credits = False   # True: video jobs are refused with 402 before anything is bought
+        self.lose_reply = False       # True: a video job is taken and the connection closed without an answer
         self.price = "0.08"       # $ per second: what the model list quotes and what a finished job is billed
         self.video_pace = 1.0     # above 1: the video speaks the lines faster than the voice track
         self.bad_auth: list[str] = []
@@ -174,6 +175,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.st.refuse_credits:
             return self._json(402, {"error": {"code": 402, "message": "This request's maximum cost exceeds your available credits."}})
         self.st.video_payloads.append(payload)
+        if self.st.lose_reply:
+            self.close_connection = True
+            return
         job = f"job{len(self.st.video_payloads)}"
         self._json(202, {"id": job, "polling_url": f"{self.base}/api/v1/videos/{job}", "status": "pending"})
 

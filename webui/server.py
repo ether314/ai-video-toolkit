@@ -292,7 +292,7 @@ class App:
             text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
         path = folder / name
         if path.is_file():
-            if path.read_text(encoding="utf-8", errors="replace") == text:
+            if path.read_text(encoding="utf-8-sig", errors="replace") == text:
                 return {"saved": False,
                         "notes": [flow.keep_prompt(run_id) if name == "video_prompt.txt" else "nothing changed"]}
             (folder / "previous").mkdir(exist_ok=True)

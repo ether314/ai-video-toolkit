@@ -21,11 +21,12 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+import time
 from pathlib import Path
 
 from trends import brief as trend_brief
 from trends.store import Store
-from vlogkit import cartesia, muse, pipeline as pl, playbook as pb
+from vlogkit import cartesia, config, muse, pipeline as pl, playbook as pb
 from vlogkit.config import ConfigError, Settings
 from vlogkit.http import ApiError
 
@@ -35,6 +36,41 @@ def dollars(text: str) -> float:
     if not 0 <= value < math.inf:          # also turns away "nan", which no price would exceed
         raise ValueError(text)
     return value
+
+
+def out_of_date(step: str, run: pl.Run) -> str:
+    """What the page would warn of before this is bought. "" for nothing, or for a folder outside runs/."""
+    from webui.actions import out_of_date as judged
+
+    if run.dir.resolve().parent != config.RUNS_DIR.resolve():
+        return ""
+    try:
+        return judged(step, run.dir.name)
+    except Exception:          # noqa: BLE001 - it is only a warning, so it must never stop a step
+        return ""
+
+
+def waiting_render() -> str:
+    """How to collect a render that was paid for and never downloaded. "" if there is none."""
+    for label in ("video", "probe"):
+        for job in sorted(config.RUNS_DIR.glob(f"*/{label}.job.json")):
+            busy = job.with_name(f"{label}.collecting")
+            if busy.is_file() and time.time() - busy.stat().st_mtime < 120:
+                continue                                  # another window is waiting for it now
+            return (f"A paid render is still waiting to be collected. Collect it first, which buys nothing:\n"
+                    f"  python vlog.py {label} --run \"{job.parent}\"\n"
+                    f"To start a new episode without it, delete {job}.")
+    return ""
+
+
+def unanswered_elsewhere() -> str:
+    """A new episode gets a new folder, so say here that a recent submit for another one got no answer."""
+    lost = [marker.parent for marker in config.RUNS_DIR.glob("*/video.unanswered.json")
+            if time.time() - marker.stat().st_mtime < 7 * 86400 and muse.unanswered(marker.parent, "video")]
+    if not lost:
+        return ""
+    return (f"A render submitted for {max(f.name for f in lost)} got no answer, so it may have been billed. Check "
+            "your OpenRouter activity before paying again.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -186,10 +222,13 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "direct":
             pl.step_direct(st, pl.Run.open(args.run), use_claude=not args.no_claude)
         elif args.cmd == "probe":
-            pl.step_probe(st, pl.Run.open(args.run), audio_url=args.audio_url, yes=args.yes, max_usd=args.max_usd)
+            run = pl.Run.open(args.run)
+            pl.step_probe(st, run, audio_url=args.audio_url, yes=args.yes, max_usd=args.max_usd,
+                          warning=out_of_date("probe", run))
         elif args.cmd == "video":
-            pl.step_video(st, pl.Run.open(args.run), audio_url=args.audio_url,
-                          allow_native_voice=args.allow_native_voice, yes=args.yes, max_usd=args.max_usd)
+            run = pl.Run.open(args.run)
+            pl.step_video(st, run, audio_url=args.audio_url, allow_native_voice=args.allow_native_voice,
+                          yes=args.yes, max_usd=args.max_usd, warning=out_of_date("video", run))
         elif args.cmd == "retouch":
             pl.step_retouch(st, pl.Run.open(args.run), config=args.config, source=args.source, out=args.out)
         elif args.cmd == "finish":
@@ -197,12 +236,16 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "critique":
             pl.step_critique(st, pl.Run.open(args.run))
         elif args.cmd == "run":
+            if waiting_render():
+                raise SystemExit(waiting_render())
+            lost = unanswered_elsewhere()
             run = plan()
             pl.step_voice(st, run, use_claude=not args.no_claude)
             pl.step_direct(st, run, use_claude=not args.no_claude)
             if args.probe:
                 pl.step_probe(st, run, audio_url=args.audio_url, yes=args.yes)
-            pl.step_video(st, run, audio_url=args.audio_url, allow_native_voice=args.allow_native_voice, yes=args.yes)
+            pl.step_video(st, run, audio_url=args.audio_url, allow_native_voice=args.allow_native_voice, yes=args.yes,
+                          warning=lost)
             finish(run)
             if args.critique and not args.no_claude:
                 pl.step_critique(st, run)

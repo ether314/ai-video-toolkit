@@ -30,6 +30,9 @@ DEFECTS: dict[str, tuple[str, str, str | None]] = {
     "bars": ("crop=720:960:0:160,pad=720:1280:0:160:black", "volume=2.5", "bars"),
     "short_sound": ("", "volume=2.5,atrim=end=4.5", "av_length"),
     "black": ("drawbox=color=black:t=fill:enable='between(t,2,2.6)'", "volume=2.5", "blank"),
+    # a white dropout with a caption still on top of it
+    "white_captioned": ("drawbox=color=white:t=fill:enable='between(t,2,2.6)',drawbox=x=160:y=900:w=400:h=60:color=black:t=fill",
+                        "volume=2.5", "blank"),
     "flicker": ("eq=brightness=0.2:enable='between(t,2,3.5)*eq(mod(n,2),0)':eval=frame", "volume=2.5", "flicker"),
     "cut": ("negate=enable='between(t,3,4)'", "volume=2.5", "cuts"),
     "blurry": ("gblur=sigma=9:enable='between(t,2,3.5)'", "volume=2.5", "sharpness"),
@@ -39,6 +42,9 @@ DEFECTS: dict[str, tuple[str, str, str | None]] = {
     "slow_start": ("", "volume=2.5,volume=0:enable='lt(t,1.8)'", "opening_sound"),
 }
 
+
+# clips whose fault only shows when encoded a certain way: name -> extra encoder settings
+ENCODING = {"held_still": ["-g", "12", "-crf", "28"]}
 
 _FRAMES = SECONDS * 24
 _MOUTH = "drawbox=x=320:y={y}:w=80:h={h}:color=0x441111:t=fill:enable='{when}(mod(t,0.3),0.15)'"
@@ -60,6 +66,8 @@ LOOKALIKES: dict[str, tuple[str, str]] = {
 SPOILED = {
     # a short hold inside slow motion, where the frames on both sides of it are nearly the same picture
     "frozen_pan": ("slow_pan", "split[c][d];[c][d]freezeframes=first=48:last=65:replace=48", "frozen"),
+    # one still for the whole clip: with keyframes every half second it looks to be creeping
+    "held_still": ("slow_pan", f"trim=end_frame=1,loop=loop={_FRAMES - 1}:size=1,setpts=N/24/TB", "frozen"),
 }
 NAMES = [*DEFECTS, *SPOILED, *LOOKALIKES]
 
@@ -83,7 +91,7 @@ def make(name: str, folder: Path) -> Path:
         ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", picture,
          "-f", "lavfi", "-i", _TONE, "-filter_complex", f"[0:v]{chain}[v];[1:a]{audio_filter}[a]",
          "-map", "[v]", "-map", "[a]", "-t", str(SECONDS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", str(out)],
+         *ENCODING.get(name, []), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", str(out)],
         check=True,
     )
     return out

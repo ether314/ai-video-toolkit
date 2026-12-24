@@ -94,6 +94,14 @@ def submit(st: Settings, payload: dict) -> dict:
     return job
 
 
+def unanswered(folder: Path, label: str) -> str:
+    """A warning to show before paying, when the last submit for this step never got an answer."""
+    if not (folder / f"{label}.unanswered.json").is_file() or (folder / f"{label}.job.json").is_file():
+        return ""
+    return ("The last time this was submitted no answer came back, so it may have been accepted and billed. "
+            "Check your OpenRouter activity before paying again.")
+
+
 def _same_origin_video_url(st: Settings, link: str) -> str:
     prefix = f"{st.openrouter_origin}/api/v1/videos/"
     if not link.startswith(prefix):
@@ -129,6 +137,8 @@ def download(st: Settings, job: dict, dest: Path) -> Path:
         raise http.ApiError("OpenRouter (Muse)", 0, "completed job has no unsigned_urls")
     url = _same_origin_video_url(st, urls[0])
     reply = http.call("OpenRouter (Muse)", "GET", url, headers=_headers(st), timeout=600)
+    if reply.content[4:8] != b"ftyp":      # keep the job file, so that it can be collected again
+        raise http.ApiError("OpenRouter (Muse)", reply.status_code, "the download is not a video; collect it again")
     with media.whole_file(dest) as part:
         part.write_bytes(reply.content)
     return dest

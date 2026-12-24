@@ -310,9 +310,9 @@ class StudioTest(unittest.TestCase):
         self.post("/api/tests/run", {"video": ref})
         row = next(v for v in self.get("/api/tests")["videos"] if v["video"] == ref)
         self.assertEqual((row["verdict"], row["format_verdict"]), ("pass", "fail"), row)
-        self.assertEqual((row["problems"], row["format_problems"]), ([], ["Size and shape"]))
+        self.assertEqual((row["problems"], row["format_problems"]), ([], ["Size, shape or frame rate is off"]))
         kept = self.get("/api/assets?format=fail")["assets"]
-        self.assertEqual((len(kept), kept[0]["problems"], kept[0]["format_problems"]), (1, [], ["Size and shape"]))
+        self.assertEqual((len(kept), kept[0]["problems"], kept[0]["format_problems"]), (1, [], ["Size, shape or frame rate is off"]))
         self.assertEqual(self.get("/api/assets?verdict=fail")["assets"], [])
 
     def test_a_video_with_a_hashtag_in_its_name_plays(self):
@@ -572,6 +572,16 @@ class StudioTest(unittest.TestCase):
         answer = self.post("/api/save", {"run": run, "name": "video_prompt.txt", "text": prompt})
         self.assertIn("line 1", " ".join(answer["notes"]))
         self.assertEqual(self.states(run, "direct"), ["stale"])
+        # a byte-order mark, as Notepad adds, does not turn an unchanged save into a rewrite
+        path = self.work / "runs" / run / "video_prompt.txt"
+        path.write_text(prompt, encoding="utf-8-sig")
+        self.assertEqual(self.post("/api/save", {"run": run, "name": "video_prompt.txt", "text": prompt})["saved"], False)
+
+    def test_a_script_of_the_wrong_shape_does_not_take_the_page_down(self):
+        run = self.new_run()
+        (self.work / "runs" / run / "plan.json").write_text('[{"text": "just the lines"}]', encoding="utf-8")
+        self.assertEqual([r["id"] for r in self.get("/api/runs")["runs"]], [run])
+        self.assertIn("plan", self.stages(run))
 
     def test_claudes_review_of_the_keyframes_is_shown_on_the_render(self):
         run = self.written_run()

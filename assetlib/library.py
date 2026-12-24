@@ -246,12 +246,20 @@ def _stored(sha: str) -> dict | None:
 
 def _recipe_for(folder: Path, made: Path, meta: dict, ingredients: dict, native: bool) -> dict:
     """What made a video, as far as the run folder can still vouch for it."""
+    label = "probe" if made.name == "probe.mp4" else "video"
+    # For a render itself, what was noted when its job was submitted stands in for files edited since.
+    asked = folder / f"{label}.inputs.json"
+    render = made.name in ("muse_raw.mp4", "clip.mp4", "probe.mp4")
+    then = _object(asked) if render and _still_true(asked, made) else {}
     used = {key: sha for key, (sha, path) in ingredients.items() if _still_true(path, made)}
+    for key in ("face", "voice_mp3", "voice_wav"):
+        if key not in used and then.get(key):
+            used[key] = then[key]
     if native:          # Muse spoke for itself: the recorded track only serves the captions and the second cut
         used = {(f"spare_{key}" if key.startswith("voice_") else key): sha for key, sha in used.items()}
-    label = "probe" if made.name == "probe.mp4" else "video"
-    plan = _object(folder / "plan.json") if _still_true(folder / "plan.json", made) else {}
-    timings = _object(folder / "timings.json") if _still_true(folder / "timings.json", made) else {}
+    plan = _object(folder / "plan.json") if _still_true(folder / "plan.json", made) else _as_dict(then.get("plan"))
+    timings = _object(folder / "timings.json") if _still_true(folder / "timings.json", made) \
+        else _as_dict(then.get("timings"))
     request = folder / f"{label}.request.json"
     sent = str(_object(request).get("prompt") or "") if _still_true(request, made) else ""
     draft = folder / "video_prompt.txt"
@@ -259,7 +267,8 @@ def _recipe_for(folder: Path, made: Path, meta: dict, ingredients: dict, native:
     checks = folder / "frame_checks.json"
     recipe = {"meta": meta, "plan": plan or None, "timings": timings or None, "prompt": sent or written,
               "checks": _read_json(checks) if _still_true(checks, made) else None, **used}
-    if label == "probe" and written and _still_true(folder / "timings.json", draft):
+    if label == "probe" and written and _still_true(folder / "timings.json", draft) \
+            and _still_true(folder / "plan.json", draft):
         recipe["full_prompt"] = written     # a probe is sent the first line only; a full render takes this
     return recipe
 
@@ -281,6 +290,18 @@ def _trim_of(folder: Path, made: Path, meta: dict) -> dict | None:
     if name == render.name and carried and render.is_file() and cases.file_hash(render) == carried.get("sha256"):
         return {key: carried[key] for key in ("seconds", "joins") if key in carried}
     return None
+
+
+def _other_take(had, now) -> bool:
+    """Whether two voice tracks differ enough that a prompt written for one does not fit the other."""
+    def rows(spans) -> list:
+        return [(str(s.get("text")), float(s.get("start") or 0)) for s in spans or [] if isinstance(s, dict)]
+
+    try:
+        a, b = rows(had), rows(now)
+    except (TypeError, ValueError):
+        return True
+    return len(a) != len(b) or any(x[0] != y[0] or abs(x[1] - y[1]) > 0.25 for x, y in zip(a, b))
 
 
 def _script(recipe: dict) -> str:
@@ -333,6 +354,13 @@ def record_run(folder: Path, say=print) -> list[str]:
                         stored = _stored(cases.file_hash(made)) or {}
                         skip = ("meta", "source", "footage")    # these describe the render's file, not this one
                         recipe = _merge(recipe, {k: v for k, v in stored.items() if k not in skip})
+                    if role == "final" and path.name.startswith("final_joe"):     # carries the voice and captions of today
+                        now = _recipe_for(folder, path, meta, ingredients, False)
+                        keys = ("plan", "timings", "voice_mp3", "voice_wav")
+                        had = _as_dict(recipe.get("timings")).get("spans")
+                        recipe.update({k: now[k] for k in keys if now.get(k)})
+                        if _other_take(had, _as_dict(recipe.get("timings")).get("spans")):
+                            recipe["revoiced"] = True       # the render's prompt was written for another take
                     # The length is that of the picture itself: the repair, or what a cut was finished from.
                     trimmed = _trim_of(folder, picture if role == "final" and picture else path, meta)
                     if trimmed:
@@ -342,14 +370,20 @@ def record_run(folder: Path, say=print) -> list[str]:
                             recipe["plan"] = plan or None       # what the captions were made from
                         if picture and _stored(cases.file_hash(picture)) is not None:
                             recipe["source"] = cases.file_hash(picture)
-                    sha = add(path, role, recipe=recipe, prompt=recipe.get("prompt"), script=_script(recipe), **common)
+                    heard = recipe
+                    if path.name.startswith("final_joe"):      # that cut plays the recorded track, whoever spoke first
+                        heard = {k: v for k, v in recipe.items() if k != "spare_voice_mp3"}
+                    sha = add(path, role, recipe=recipe, prompt=recipe.get("prompt"), script=_script(heard), **common)
                 found.append(sha)
             except failed as err:
                 skipped(path, err)
     # Renders set aside before they were paid for again. Their words are gone, unless recorded when made, and
     # a copy's time says nothing about which of the folder's files were there when it was rendered.
-    for path in sorted((folder / "previous").glob("*.mp4")) if (folder / "previous").is_dir() else []:
-        role = "probe" if path.name.endswith("probe.mp4") else "render"
+    for path in sorted((*folder.glob("previous/*.mp4"), *folder.glob("replaced/*.mp4"))):
+        if path.name.startswith("."):
+            continue
+        role = "probe" if path.name.endswith("probe.mp4") else "final" if "-final_" in path.name \
+            else "retouched" if "-muse_edit" in path.name else "render"
         try:
             found.append(add(path, role, recipe={"meta": meta}, **common))
         except failed as err:
@@ -543,6 +577,8 @@ def reuse(sha: str, *, footage: bool = False) -> Path:
     voice = {kind: kept(f"voice_{kind}") or kept(f"spare_voice_{kind}") for kind in ("mp3", "wav")}
     plan, timings = recipe.get("plan"), recipe.get("timings")
     prompt = recipe.get("full_prompt" if asset["role"] == "probe" else "prompt")   # never a probe's short one
+    if recipe.get("revoiced"):
+        prompt = None
     spoken = _texts(_as_dict(timings).get("spans"))
     if not clip and spoken and spoken != _texts(plan.get("lines")):
         # The script was changed after the voice was recorded. Footage says what was voiced, so its captions
@@ -562,22 +598,26 @@ def reuse(sha: str, *, footage: bool = False) -> Path:
     else:
         raise OSError("could not make a new run folder")
 
-    # Written in the order the steps would make them, so that nothing looks out of date.
-    run.write_json("run.json", meta)
-    if kept("face"):
-        shutil.copyfile(kept("face"), run.p("face.jpg"))
-    if plan and not clip:
-        run.write_json("plan.json", plan)
-    if timings and all(voice.values()):
-        run.write_json("timings.json", timings)
-        shutil.copyfile(voice["mp3"], run.p("voice.mp3"))
-        shutil.copyfile(voice["wav"], run.p("voice.wav"))
-    if prompt:
-        run.p("video_prompt.txt").write_text(prompt, encoding="utf-8")
-    if recipe.get("checks"):
-        run.write_json("frame_checks.json", recipe["checks"])
-    if source:
-        shutil.copyfile(file_of(source), run.p("clip.mp4" if clip else "muse_raw.mp4"))
+    try:
+        # Written in the order the steps would make them, so that nothing looks out of date.
+        run.write_json("run.json", meta)
+        if kept("face"):
+            shutil.copyfile(kept("face"), run.p("face.jpg"))
+        if plan and not clip:
+            run.write_json("plan.json", plan)
+        if timings and all(voice.values()):
+            run.write_json("timings.json", timings)
+            shutil.copyfile(voice["mp3"], run.p("voice.mp3"))
+            shutil.copyfile(voice["wav"], run.p("voice.wav"))
+        if prompt:
+            run.p("video_prompt.txt").write_text(prompt, encoding="utf-8")
+        if recipe.get("checks"):
+            run.write_json("frame_checks.json", recipe["checks"])
+        if source:
+            _copy(file_of(source), run.p("clip.mp4" if clip else "muse_raw.mp4"))
+    except BaseException:
+        shutil.rmtree(run.dir, ignore_errors=True)
+        raise
     with _db() as db:
         db.execute("INSERT INTO uses VALUES (?,?,?,?)",
                    (asset["sha256"], run.dir.name, "footage" if footage else "recipe", _now()))

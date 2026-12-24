@@ -158,8 +158,11 @@ cases test the visual review.
 
 The thresholds are starting points, proven on generated clips and spot-checked on those samples, not on your own
 renders, so expect to correct them: each correction goes into a case, and `vtest.py run` shows when a change to a
-check breaks one. Commit `testcases/` to keep them. The videos themselves (`runs/`, `inbox/`) and your trend history
-(`data/`) are ignored by git.
+check breaks one. Commit `testcases/` to keep your cases. The videos themselves (`runs/`, `inbox/`) and your trend
+history (`data/`) are ignored by git.
+
+Known misses and false alarms: a slight camera sway, soft focus over the whole clip and flicker in part of the
+picture can pass, and a very washed-out grade can be called blank.
 
 ## Asset library
 
@@ -279,6 +282,10 @@ python vlog.py run --face your_photo.png --sample --no-claude
 This makes a paid render, and it asks before spending. Run `python vlog.py --help` for the individual steps. `probe`
 and `video` also take `--max-usd`: a render that costs more than that is refused before anything is submitted, even
 with `--yes`. If the live price cannot be read, the published rate of $0.08 a second is what is compared.
+
+A render that was accepted and never downloaded is not lost: `python vlog.py video` collects it for free, and `run`
+will not start a new episode until it is collected. If a submit gets no answer at all, it may still have been billed,
+and the next price question says so: check your OpenRouter activity before agreeing.
 
 ## Using faces and voices
 

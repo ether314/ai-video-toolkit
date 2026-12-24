@@ -281,7 +281,8 @@ def _judge(report: dict) -> dict:
                      "status": other["should_be"], "detail": "", "by_you": True})
     report.update(checks.judged(rows))
     report["unchecked"] = [category for category in checks.CATEGORIES if category in unchecked]
-    report["flagged"] = [{"id": r["id"], "title": r["title"], "category": r["category"], "status": r["status"],
+    report["flagged"] = [{"id": r["id"], "title": checks.PROBLEMS.get(r["id"], r["title"]),
+                          "category": r["category"], "status": r["status"],
                           "by_you": bool(r.get("by_you"))}
                          for r in rows if r["status"] in (checks.WARN, checks.FAIL)]
     return report
@@ -309,6 +310,7 @@ def run_tests(video: Path, overrides: dict | None = None) -> dict:
         live["captions_ass"] = str(resolve(live["captions_ass"]))
     measures = measure.measure(video)
     results = checks.run_free(measures, live)
+    old = _read(report_path(sha)) or old                # a paid look may have been written while measuring
     results += [r for r in old.get("results", []) if r["category"] == "looks"]
     have = {r["id"] for r in results}
     results += [r for r in looks.placeholders() if r["id"] not in have]

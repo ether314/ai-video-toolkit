@@ -117,8 +117,9 @@ const checkbox = (label, checked) => {
 };
 
 // --------------------------------------------------------------------------- paid steps and jobs
-function confirmSpend(quote) {
+function confirmSpend(quote, what) {
   const dialog = document.getElementById("confirm");
+  document.getElementById("confirm-what").textContent = what;
   document.getElementById("confirm-price").textContent = quote.price;
   document.getElementById("confirm-note").textContent = quote.demo
     ? "Demo mode: nothing real is bought."
@@ -137,12 +138,19 @@ function confirmSpend(quote) {
 }
 
 /** Price it, ask if it costs money, then start. Returns the job, or null if the person said no. */
-async function startStep(request) {
+async function startStep(request, what) {
+  const mine = visit;
   const quote = await api("/api/quote", request);
   if (quote.missing_keys.length) {
     throw new Error(`No ${quote.missing_keys.join(" or ")} key. Add it to .env and restart studio.`);
   }
-  if (quote.paid && !(await confirmSpend(quote))) return null;
+  if (quote.paid) {
+    if (mine !== visit) {             // never ask about one screen's purchase while another is showing
+      toast("The screen changed before the price came back, so nothing was started.", true);
+      return null;
+    }
+    if (!(await confirmSpend(quote, what))) return null;
+  }
   return api("/api/start", { ...request, quote_id: quote.quote_id });
 }
 
@@ -279,7 +287,7 @@ async function stagePanel(run, stage) {
         throw new Error(`The ${unsaved === "plan.json" ? "script" : "prompt"} has changes you have not saved. Save or discard them first.`);
       }
       if (step === "retouch") await edits?.flush?.();       // apply what is on screen, not what was saved before
-      const job = await startStep({ step, run: run.id, options: options() });
+      const job = await startStep({ step, run: run.id, options: options() }, `${run.title} · ${stage.title} · ${run.id}`);
       if (!job) return;
       startedJob = job.id;
       history.replaceState(null, "", `#/flow/${run.id}/${stage.id}`);     // stay on this stage when it ends
@@ -528,7 +536,7 @@ async function newView(themeId) {
       if (kind.value === "plan") {
         Object.assign(options, { mode: mode.value, reveal: reveal.value, name: speaker.value, brief: brief.value, plan_text: planText.value });
       }
-      const job = await startStep({ step: kind.value, options });
+      const job = await startStep({ step: kind.value, options }, "New video");
       if (job) await watchNew(job.id, log);
     }),
   }, "Create");
@@ -780,7 +788,7 @@ async function reportView(ref) {
   const last = data.jobs.at(-1);                  // the latest paid review of this video in this session
   const reviewing = last?.state === "running";
   const look = async () => {
-    if (await startStep({ step: "looks", video: ref })) await route();       // the rebuilt page follows it
+    if (await startStep({ step: "looks", video: ref }, ref)) await route();   // the rebuilt page follows it
   };
 
   const checkRow = (r) => {
@@ -816,6 +824,7 @@ async function reportView(ref) {
     : chip(prefix + status, status === "skip" ? "hollow" : status);
   // What a person marked counts over what a check said.
   const seen = (r) => data.case?.reviews?.[r.id]?.should_be || r.status;
+  const called = Object.fromEntries((report?.flagged || []).map((f) => [f.id, f.title]));
   const own = (report?.flagged || []).filter((r) => r.id === "other").map((r) => ({ ...r, times: [] }));
   const problems = [...(report?.results || []), ...own].filter((r) => seen(r) === "fail" || seen(r) === "warn")
     .sort((a, b) => order[seen(a)] - order[seen(b)]);
@@ -845,7 +854,7 @@ async function reportView(ref) {
       toLook.length ? h("div", { class: "card" }, toLook.map(([title, rows]) => [h("h3", {}, title), rows.map((r) =>
         h("div", { class: "row" }, statusChip(r, seen(r)),
           r.times.length ? h("button", { class: "chip", onclick: () => seek(r.times[0][0]) }, `▶ ${r.times[0][0].toFixed(1)}s`) : null,
-          h("span", {}, r.title),
+          h("span", {}, called[r.id] || r.title),
           data.case?.reviews?.[r.id] ? h("span", { class: "muted small" }, "your mark") : null))])) : null,
       h("div", { class: "muted small" }, ref),
       report ? h("div", { class: "muted small" }, `${report.info.width}×${report.info.height} · ${report.info.duration.toFixed(1)}s · ${report.info.fps} fps`) : null,

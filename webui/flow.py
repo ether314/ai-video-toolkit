@@ -73,7 +73,8 @@ def list_runs() -> list[dict]:
             meta = read_json(folder / "run.json")
             if not meta or not RUN_ID.fullmatch(folder.name):
                 continue
-            plan = read_json(folder / "plan.json") or {}
+            plan = read_json(folder / "plan.json")
+            plan = plan if isinstance(plan, dict) else {}          # a hand edit must not take the whole list down
             clip = meta.get("kind") == "clip"
             rendered = folder / ("clip.mp4" if clip else "muse_raw.mp4")
             found.append({
@@ -304,6 +305,7 @@ def describe(run_id: str, jobs: list[dict] | None = None) -> dict:
     folder = run_path(run_id)
     meta = read_json(folder / "run.json") or {}
     plan = read_json(folder / "plan.json")
+    plan = plan if isinstance(plan, dict) else None
     theme = meta.get("theme") or None
     clip = meta.get("kind") == "clip"
     cut_from = "muse_raw.mp4"                      # the picture the newest finished cuts were made from
@@ -432,5 +434,5 @@ def editable_text(run_id: str, name: str) -> str:
         raise ValueError("that file cannot be edited here")
     path = run_path(run_id) / name
     if path.is_file():
-        return path.read_text(encoding="utf-8", errors="replace")
+        return path.read_text(encoding="utf-8-sig", errors="replace")
     return json.dumps(RETOUCH_TEMPLATE, indent=2) + "\n" if name == "retouch.json" else ""

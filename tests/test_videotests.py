@@ -136,11 +136,15 @@ class PlantedDefectsTest(unittest.TestCase):
     def test_a_very_slow_drift_is_a_warning_not_a_failure(self):
         def frozen(step, half_second):
             moments = [(0.0, [step] + [half_second] * 11) for _ in range(144)]
-            m = {"info": {"duration": 6.0}, "rate": 24.0, "start": 0.0, "moments": moments}
+            m = {"info": {"duration": 6.0}, "rate": 24.0, "start": 0.0, "moments": moments,
+                 "first": bytes(36 * 64 * 3), "last": bytes([moved]) * (36 * 64 * 3)}
             return checks.check_frozen(m, {})["status"]
 
+        moved = 20
         self.assertEqual(frozen(0.2, 1.5), "warn")           # creeping: more has changed the longer you wait
         self.assertEqual(frozen(0.05, 0.05), "fail")         # one picture held
+        moved = 1                                            # keyframes pumping in a held picture: it ends as it began
+        self.assertEqual(frozen(0.2, 1.5), "fail")
 
     def test_the_size_models_render_at_passes(self):
         for (width, height), expected in (((1280, 704), "pass"), ((720, 1280), "pass"), ((512, 512), "fail")):

@@ -1,10 +1,13 @@
 """End-to-end tests against local mocks. No network, no spend.   python -m unittest discover -s tests -v"""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -749,6 +752,90 @@ class PipelineTest(unittest.TestCase):
         made = (run / "muse_raw.mp4").stat().st_mtime
         self.assertLess((run / "final_native.mp4").stat().st_mtime, made)
         self.assertLess(made, (run / "video_prompt.txt").stat().st_mtime)
+
+    def made(self, *extra: list) -> Path:
+        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"],
+                     *extra):
+            self.assertEqual(self.cli(*step).returncode, 0)
+        return self.latest_run()
+
+    def test_a_submit_that_got_no_answer_is_warned_about_before_paying_again(self):
+        self.made()
+        self.state.lose_reply = True
+        out = self.cli("video", "--yes")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("may have been accepted and billed", out.stdout)
+        self.state.lose_reply = False
+        self.state.refuse_credits = True                              # turned away: says nothing about the first
+        self.assertEqual(self.cli("video", "--yes").returncode, 4)
+        self.state.refuse_credits = False
+        refused = self.cli("video")                                   # asks, with nobody there to answer
+        self.assertIn("may have been accepted and billed", refused.stdout + refused.stderr)
+        self.assertEqual(len(self.state.video_payloads), 1)
+        self.assertEqual(self.cli("video", "--yes").returncode, 0)
+        self.assertNotIn("accepted and billed", self.cli("video").stderr)      # answered since: no warning left
+
+    def test_an_accepted_job_is_offered_for_collection_instead_of_a_new_episode(self):
+        self.state.video_for = lambda seconds: b"<html>bad gateway</html>"    # done, but what comes is no video
+        out = self.cli("run", "--face", str(self.face), "--sample", "--no-claude", "--yes")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("accepted and is not lost", out.stdout)
+        run = self.latest_run()
+        self.assertTrue((run / "video.job.json").is_file())
+        self.assertFalse((run / "muse_raw.mp4").exists())
+        again = self.cli("run", "--face", str(self.face), "--sample", "--no-claude", "--yes")
+        self.assertNotEqual(again.returncode, 0)
+        self.assertIn("waiting to be collected", again.stderr)
+        self.assertEqual((len(self.state.video_payloads), len(list(self.runs.glob("*")))), (1, 1))
+        self.state.video_for = None
+        self.assertEqual(self.cli("video").returncode, 0)
+        self.assertEqual((len(self.state.video_payloads), (run / "muse_raw.mp4").read_bytes()), (1, self.video_bytes))
+
+    def test_a_submit_that_never_left_this_computer_is_not_called_possibly_billed(self):
+        from vlogkit import http
+
+        with self.assertRaises(http.ApiError) as caught:
+            http.call("Nowhere", "POST", "http://127.0.0.1:9/api/v1/videos", headers={}, tries=1, json={})
+        self.assertTrue(caught.exception.never_sent)
+
+    def test_a_render_another_window_is_waiting_for_does_not_hold_up_a_new_episode(self):
+        import vlog
+        from vlogkit import config
+
+        job = self.runs / "20261224-000000-busy" / "video.job.json"
+        job.parent.mkdir(parents=True)
+        job.write_text("{}", encoding="utf-8")
+        before, config.RUNS_DIR = config.RUNS_DIR, self.runs
+        self.addCleanup(setattr, config, "RUNS_DIR", before)
+        self.assertIn("waiting to be collected", vlog.waiting_render())
+        busy = job.with_name("video.collecting")
+        busy.touch()
+        self.assertEqual(vlog.waiting_render(), "")
+        os.utime(busy, (time.time() - 600, time.time() - 600))         # that window is gone
+        self.assertIn("waiting to be collected", vlog.waiting_render())
+
+    def test_the_terminal_warns_of_an_old_prompt_before_buying_it(self):
+        run = self.made()
+        plan = json.loads((run / "plan.json").read_text(encoding="utf-8"))
+        plan["lines"][0]["text"] = "Entirely new opening words for this one."
+        (run / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        out = self.cli("video")
+        self.assertIn("Note: The voice was recorded before the script changed", out.stdout + out.stderr)
+        self.assertEqual(self.state.video_payloads, [])
+
+    def test_a_script_edited_while_a_render_waited_is_still_recorded_for_it(self):
+        run = self.submitted_but_not_collected()
+        sent = json.loads((run / "plan.json").read_text(encoding="utf-8"))
+        time.sleep(0.05)
+        (run / "plan.json").write_text(json.dumps({**sent, "title": "Edited afterwards"}), encoding="utf-8")
+        self.assertEqual(self.cli("video").returncode, 0)
+        with self.in_process():
+            from assetlib import library
+
+            sha = hashlib.sha256((run / "muse_raw.mp4").read_bytes()).hexdigest()
+            kept = library.get(sha)
+            self.assertEqual(kept["recipe"]["plan"], sent)
+            self.assertEqual(library.can_start_from(kept), (True, True))
 
     def test_collecting_a_render_keeps_the_one_it_replaces(self):
         run = self.submitted_but_not_collected()

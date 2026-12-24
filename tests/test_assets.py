@@ -233,6 +233,36 @@ class LibraryTest(unittest.TestCase):
             self.assertEqual(self.spoken(again), ["Look at teh snow."])
             self.assertEqual(self.text(again, "video_prompt.txt"), "Says: Look at teh snow.")
 
+    def test_a_cut_with_a_voice_recorded_again_is_filed_under_the_new_words(self):
+        self.rendered()
+        library.record_run(self.run)
+        self.put("plan.json", self.script("Watch the blizzard tonight."))
+        self.voiced("Watch the blizzard tonight.")
+        self.finished("final_joe.mp4", "muse_raw.mp4", [])
+        library.record_run(self.run)
+        cut = self.asset("final_joe.mp4")
+        self.assertEqual(cut["script"], "Watch the blizzard tonight.")
+        again = library.reuse(cut["sha256"])
+        self.assertEqual(self.spoken(again), ["Watch the blizzard tonight."])
+        self.assertEqual(self.text(again, "voice.mp3"), "Watch the blizzard tonight. mp3")
+        self.assertFalse((again / "video_prompt.txt").exists())            # the render's prompt says the old words
+
+    def test_footage_that_cannot_be_copied_leaves_no_new_run(self):
+        self.vlog()
+        library.record_run(self.run)
+        sha = library.search()[0]["sha256"]
+        with mock.patch.object(library, "_copy", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            library.reuse(sha, footage=True)
+        self.assertEqual([p.name for p in (self.work / "runs").iterdir()], [self.run.name])
+
+    def test_a_copy_set_aside_when_the_library_was_away_is_picked_up_later(self):
+        self.vlog()
+        self.put("replaced/0a1b2c3d-muse_raw.mp4", self.video("rescued"))
+        self.put("replaced/.0a1b2c3d-muse_raw.mp4.partial.mp4", b"half a copy")
+        library.record_run(self.run)
+        self.assertEqual(len(library.search(role="render")), 2)
+        self.assertEqual(self.asset("replaced/0a1b2c3d-muse_raw.mp4")["role"], "render")
+
     def test_without_a_script_no_half_run_is_made(self):
         self.rendered()
         (self.run / "previous").mkdir()

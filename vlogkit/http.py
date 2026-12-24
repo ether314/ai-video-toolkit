@@ -14,6 +14,7 @@ class ApiError(RuntimeError):
         self.service = service
         self.status = status
         self.detail = detail
+        self.never_sent = False       # True: the connection was never made, so the service saw nothing
 
 
 def _detail(response: requests.Response) -> str:
@@ -48,7 +49,11 @@ def call(
             )
         except requests.RequestException as exc:
             if last:
-                raise ApiError(service, 0, f"network error ({exc.__class__.__name__})") from None
+                error = ApiError(service, 0, f"network error ({exc.__class__.__name__})")
+                why = type(getattr(exc.args[0] if exc.args else None, "reason", None)).__name__
+                error.never_sent = isinstance(exc, requests.ConnectTimeout) or why in (
+                    "NewConnectionError", "NameResolutionError")
+                raise error from None
             time.sleep(2 ** attempt * 2)
             continue
         if response.status_code in RETRYABLE and not last:

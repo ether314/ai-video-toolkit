@@ -128,7 +128,7 @@ class Run:
 
     def read_json(self, name: str):
         try:
-            return json.loads(self.p(name).read_text(encoding="utf-8"))
+            return json.loads(self.p(name).read_text(encoding="utf-8-sig"))
         except ValueError as err:
             raise ConfigError(f"{name} in {self.dir.name} is not valid JSON: {err}") from None
 
@@ -178,7 +178,9 @@ def confirm(yes: bool, message: str) -> None:
         raise SystemExit("Cancelled. Nothing was spent.")
 
 
-def _agree_price(st: Settings, what: str, seconds: int, *, yes: bool, max_usd: float | None) -> None:
+def _agree_price(
+    st: Settings, what: str, seconds: int, *, yes: bool, max_usd: float | None, warnings: tuple[str, ...] = (),
+) -> None:
     """Show what a render costs now and get it agreed. `max_usd` is the price someone was shown earlier:
     a render that costs more than that is refused, even with `yes`."""
     live = muse.live_price(st)
@@ -190,7 +192,7 @@ def _agree_price(st: Settings, what: str, seconds: int, *, yes: bool, max_usd: f
     if max_usd is not None and round(cost, 2) > max_usd + 1e-9:
         raise SystemExit(f"{message}\nThat is more than the ${max_usd:.2f} that was agreed to (--max-usd), so nothing "
                          "was submitted. Check the price again.")
-    confirm(yes, message)
+    confirm(yes, "".join([message, *(f"\nNote: {w}" for w in warnings if w)]))
 
 
 # --------------------------------------------------------------------------- 1. plan
@@ -347,8 +349,9 @@ def step_voice(st: Settings, run: Run, *, use_claude: bool = True) -> dict:
         _set_aside(run, "plan.json", json.dumps(plan, indent=2, ensure_ascii=False) + "\n")
         run.write_json("plan.json", plan)
         show_plan(plan, duration, notes)
-    media.assemble_voice(clips, pauses, lead_in=LEAD_IN, total=duration, out=run.p("voice.wav"))
-    media.to_mp3(run.p("voice.wav"), run.p("voice.mp3"))
+    with media.whole_file(run.p("voice.wav")) as wav, media.whole_file(run.p("voice.mp3")) as mp3:
+        media.assemble_voice(clips, pauses, lead_in=LEAD_IN, total=duration, out=wav)
+        media.to_mp3(wav, mp3)
     timings = {
         "lead_in": LEAD_IN, "duration": duration, "speech_end": round(speech_end, 2),
         "spans": [
@@ -419,6 +422,22 @@ RENDER_INPUTS = {
 }
 
 
+def _inputs(run: Run) -> dict:
+    """What a render is about to be made from. The folder may be edited before the video is downloaded, and
+    the asset library then needs this to say what went into it."""
+    found: dict = {}
+    for key, name in (("plan", "plan.json"), ("timings", "timings.json")):
+        if run.p(name).is_file():
+            try:
+                found[key] = run.read_json(name)
+            except ConfigError:
+                pass
+    for key, name in (("face", "face.jpg"), ("voice_mp3", "voice.mp3"), ("voice_wav", "voice.wav")):
+        if run.p(name).is_file():
+            found[key] = hashlib.sha256(run.p(name).read_bytes()).hexdigest()
+    return found
+
+
 def _date_from_submission(run: Run, video: Path, label: str) -> None:
     """A render collected later is as new as its download, so an edit made while it waited would look older
     than the video and pass for part of it, on the page and in the asset library. After such an edit the
@@ -462,27 +481,50 @@ def _generate(
         payload = muse.build_payload(
             st, prompt=prompt, duration=duration, aspect=aspect, face_data_url=face_url, audio_ref_url=audio_ref
         )
+        run.write_json(f"{label}.inputs.json", _inputs(run))      # before the request, which dates the submission
         run.write_json(f"{label}.request.json", _redacted(payload))
         say(f"Submitting {duration}s to {st.muse_model} (voice reference: {mode})...")
+        unanswered = run.p(f"{label}.unanswered.json")    # stays if nothing says whether the job was taken
+        earlier = unanswered.is_file()                    # an earlier submit that was never answered either
+        run.write_json(unanswered.name, {"submitted": True})
         try:
             job = muse.submit(st, payload)
         except ApiError as err:
+            if err.never_sent or 400 <= err.status < 500 and err.status != 408:     # nothing was bought
+                if not earlier:                                                      # says nothing about that one
+                    unanswered.unlink(missing_ok=True)
+            else:
+                say("No usable answer came back, so the job may have been accepted and billed. Check your "
+                    "OpenRouter activity before paying again.")
             if err.status != 402:
                 raise
             say(f"\n{err}{GUIDE_CREDITS}")
             raise SystemExit(4) from None
         run.write_json(pending.name, {"id": job["id"], "polling_url": job["polling_url"], "voice_reference": mode})
+        unanswered.unlink(missing_ok=True)
         say(f"  job {job['id']} accepted.")
 
+    busy = run.p(f"{label}.collecting")      # fresh while a process is waiting for this job
+
     def tick(status: str, elapsed: float) -> None:
+        busy.touch()
         say(f"  ... {status} ({int(elapsed)}s)")
 
-    done = muse.wait(st, job["polling_url"], on_tick=tick)
+    try:
+        busy.touch()
+        done = muse.wait(st, job["polling_url"], on_tick=tick)
+        if done["status"] == "completed":
+            _keep_before_overwriting(run, out_name)   # an earlier render is about to be written over
+            muse.download(st, done, run.p(out_name))
+    except (ApiError, OSError, KeyboardInterrupt):
+        say(f"\nJob {job['id']} was accepted and is not lost. Collect it, without buying another, with "
+            f"`python vlog.py {label} --run {_shown(run.dir)}` (on the page: Collect the paid render).")
+        raise
+    finally:
+        busy.unlink(missing_ok=True)
     if done["status"] != "completed":
         pending.unlink(missing_ok=True)
         raise SystemExit(f"Muse job ended as {done['status']}: {done.get('error', 'no detail')}")
-    _keep_before_overwriting(run, out_name)           # an earlier render is about to be written over
-    muse.download(st, done, run.p(out_name))
     _date_from_submission(run, run.p(out_name), label)
     pending.unlink(missing_ok=True)
     cost = (done.get("usage") or {}).get("cost")
@@ -510,7 +552,9 @@ Nothing was spent on a video. (Muse can also use its own voice instead: tick tha
 or add --allow-native-voice in a terminal.)"""
 
 
-def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool, max_usd: float | None = None) -> None:
+def step_probe(
+    st: Settings, run: Run, *, audio_url: str | None, yes: bool, max_usd: float | None = None, warning: str = "",
+) -> None:
     """A 4-second, ~$0.32 test: does Muse accept the face + voice references, and does it lip-sync?"""
     _need_script(run)
     meta = run.read_json("run.json")
@@ -524,7 +568,8 @@ def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool, max_
         prompt = pb.fallback_video_prompt(
             plan, spans, duration=4, aspect=meta["aspect"], audio_ref=True, only_first_line=True
         )
-        _agree_price(st, "Probe: 4s of Muse Video 2", 4, yes=yes, max_usd=max_usd)
+        _agree_price(st, "Probe: 4s of Muse Video 2", 4, yes=yes, max_usd=max_usd,
+                     warnings=(warning, muse.unanswered(run.dir, "probe")))
     try:
         _generate(
             st, run, prompt=prompt, duration=4, aspect=meta["aspect"], audio_source=audio,
@@ -545,7 +590,7 @@ def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool, max_
 
 def step_video(
     st: Settings, run: Run, *, audio_url: str | None, allow_native_voice: bool, yes: bool,
-    max_usd: float | None = None,
+    max_usd: float | None = None, warning: str = "",
 ) -> None:
     meta = run.read_json("run.json")
     duration, aspect = meta["duration"], meta["aspect"]
@@ -556,7 +601,8 @@ def step_video(
         if not clip:
             run.plan()      # `finish` reads it: say that it cannot before the render is bought, not after
             run.need("voice.mp3", "voice")
-        _agree_price(st, f"Full render: {duration}s", duration, yes=yes, max_usd=max_usd)
+        _agree_price(st, f"Full render: {duration}s", duration, yes=yes, max_usd=max_usd,
+                     warnings=(warning, muse.unanswered(run.dir, "video")))
     # read after the price was agreed, so that an edit made while the question was open is sent
     prompt = "" if collecting else run.p("video_prompt.txt").read_text(encoding="utf-8")
     if clip:

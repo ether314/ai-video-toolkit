@@ -237,7 +237,11 @@ def build(step: str, run_id: str | None, video: str | None, options: dict) -> di
             args.append("--no-stt")
     job["args"] = args
     if job["paid"]:
-        job["warning"] = out_of_date(step, folder.name, str(options.get("source") or ""))
+        notes = [out_of_date(step, folder.name, str(options.get("source") or "")),
+                 muse.unanswered(folder, step) if step in ("probe", "video") else ""]
+        job["warning"] = " ".join(n for n in notes if n)
+        job["have"] = tuple((folder / n).stat().st_mtime_ns if (folder / n).is_file() else 0
+                            for n in ("muse_raw.mp4", "clip.mp4", "probe.mp4"))
     return job
 
 
@@ -258,7 +262,7 @@ class Quotes:
     @staticmethod
     def _what(job: dict) -> tuple:
         return (job["script"], tuple(a for a in job["args"] if not a.startswith("--plan-file=")),
-                job["key"], job["price"], job["warning"])
+                job["key"], job["price"], job["warning"], job.get("have"))
 
     def make(self, job: dict) -> str:
         now = time.time()
