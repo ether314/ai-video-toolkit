@@ -149,6 +149,38 @@ class StillsAndClips(Base):
         self.assertColor(frames[13][160, 90], RED)         # 0.6 s into the source
         self.assertColor(frames[17][160, 90], GREEN)       # 1.4 s into the source
         self.assertColor(frames[29][160, 90], BLUE)        # past the end: held
+        self.assertNotIn("render_warnings", media.meta, "a clean end of the source is not a fault")
+
+    def moving(self, name: str) -> Path:
+        path = self.dir / name
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=180x320:rate=20:duration=6", "-c:v", "libx264",
+               "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(path))
+        return path
+
+    def test_a_truncated_source_is_an_error_not_a_frozen_picture(self):
+        path = self.moving("cut.mp4")
+        data = path.read_bytes()
+        path.write_bytes(data[:len(data) * 2 // 5])
+        with self.assertRaisesRegex(RuntimeError, "cut.mp4 is damaged"):
+            self.draw("cut-out.mp4", [Clip(str(path), 0, 6.0)])
+        self.assertFalse((self.dir / "cut-out.mp4").exists())
+
+    def test_a_source_damaged_in_the_middle_is_reported(self):
+        path = self.moving("hole.mp4")
+        data = bytearray(path.read_bytes())
+        start = len(data) // 2
+        data[start:start + len(data) // 50] = bytes(len(data) // 50)
+        path.write_bytes(bytes(data))
+        media = self.draw("hole-out.mp4", [Clip(str(path), 0, 6.0)])
+        self.assertTrue(any("hole.mp4" in warning for warning in media.meta["render_warnings"]))
+
+    def test_clips_that_nearly_meet_leave_no_black_frame(self):
+        media = self.draw("gap.mp4", [Clip(self.flat("r.png", RED), 0, 1.01),
+                                      Clip(self.flat("g.png", GREEN), 1.025, 1.0)], fps=30)
+        frames = self.frames(media)
+        self.assertColor(frames[29][160, 90], RED)
+        self.assertColor(frames[30][160, 90], RED)
+        self.assertColor(frames[31][160, 90], GREEN)
 
     def test_split_screen_regions_are_drawn_over_the_full_frame(self):
         media = self.draw("split.mp4", [
@@ -265,6 +297,11 @@ class Overlays(Base):
         with self.assertRaises(ValueError):
             self.over("emoji.mp4", Text("\U0001F525", 0, 0.5))
 
+    def test_a_character_the_font_has_no_glyph_for_is_an_error_not_a_box(self):
+        with self.assertRaisesRegex(ValueError, "no glyph"):
+            self.over("tofu.mp4", Text("HI \U000F0000", 0, 0.5))
+        self.over("accents.mp4", Text("\u00c9l ni\u00f1o \u2013 \u201cyes\u201d\u2026", 0, 0.5), 0.5)
+
 
 class Sound(Base):
     def picture(self, seconds: float) -> Clip:
@@ -284,6 +321,16 @@ class Sound(Base):
             heard = measure(media)
             self.assertAlmostEqual(heard["lufs"], -14.0, delta=1.0)
             self.assertLessEqual(heard["true_peak"], -1.0)
+
+    def test_a_mix_that_cannot_reach_the_level_says_so(self):
+        clicks = np.zeros((48000 * 6, 2), np.float32)
+        clicks[::24000] = 0.9
+        warnings: list[str] = []
+        sound.master(clicks, warnings)
+        self.assertEqual(len(warnings), 1)
+        self.assertRegex(warnings[0], r"LUFS, not -14: its peaks leave no room")
+        media = self.draw("fine.mp4", [self.picture(4.0)], tracks=[Track(self.tone("f.wav", 440, 4))])
+        self.assertNotIn("render_warnings", media.meta)
 
     def test_the_limiter_holds_peaks_between_samples(self):
         rng = np.random.default_rng(1)

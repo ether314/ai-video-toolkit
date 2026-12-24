@@ -5,8 +5,10 @@ video ends), turned up or down by `gain_db`, with a 10 ms fade at both ends so n
 copied to both sides. A "source" track whose file has no sound is left out and reported; any other track with no
 sound is an error.
 
-A track with `duck=True` is turned down while a "voice" track is speaking. The whole mix is then brought to
--14 LUFS with its peaks held under -1.5 dBTP, which leaves room for the AAC encode.
+A track with `duck=True` is turned down while a "voice" track is speaking. The whole mix is then brought toward
+a target of -14 LUFS with its peaks held under -1.5 dBTP, which leaves room for the AAC encode. The peaks win: a
+mix of sharp, sparse sounds can end up well under the target, and that is reported in the warnings, as is a mix
+that is silent or cannot be measured.
 
 editkit.audio masters too, but loading it needs pedalboard and SciPy; this needs only numpy and ffmpeg. How far
 and how fast to duck, and what counts as speaking, are guesses.
@@ -138,12 +140,12 @@ def _limit(y: np.ndarray, ceiling: float) -> np.ndarray:
     return y * gain.astype(np.float32)[:, None]
 
 
-def master(y: np.ndarray) -> np.ndarray:
+def master(y: np.ndarray, warnings: list[str] | None = None) -> np.ndarray:
     """One gain for the whole mix toward TARGET_LUFS, then a limiter on the peaks alone."""
     ceiling = 10 ** ((TRUE_PEAK_DB - 0.1) / 20)
     measured = _loudness(y)
     gain_db = 0.0 if measured is None else TARGET_LUFS - measured
-    out = y * np.float32(10 ** (gain_db / 20))
+    out, now = y * np.float32(10 ** (gain_db / 20)), None
     for _ in range(3):                                   # the limiter takes a little loudness away: give it back
         out = _limit(y * np.float32(10 ** (gain_db / 20)), ceiling)
         now = None if measured is None else _loudness(out)
@@ -151,7 +153,18 @@ def master(y: np.ndarray) -> np.ndarray:
             break
         gain_db += TARGET_LUFS - now
     peak = float(_true_peak(out).max())
-    return out * np.float32(ceiling / peak) if peak > ceiling else out
+    if peak > ceiling:
+        out = out * np.float32(ceiling / peak)
+        if now is not None:
+            now += float(20 * np.log10(ceiling / peak))
+    if warnings is not None:
+        if now is None:
+            warnings.append(f"the loudness of the sound cannot be measured (too short or too quiet), "
+                            f"so it may not be at {TARGET_LUFS:g} LUFS")
+        elif abs(TARGET_LUFS - now) > 1.0:
+            why = ": its peaks leave no room" if now < TARGET_LUFS else ""
+            warnings.append(f"the sound is at {now:.1f} LUFS, not {TARGET_LUFS:g}{why}")
+    return out
 
 
 def mix(timeline: Timeline, seconds: float, warnings: list[str]) -> np.ndarray:
@@ -169,7 +182,11 @@ def mix(timeline: Timeline, seconds: float, warnings: list[str]) -> np.ndarray:
     if ducked.any() and voice.any():
         ducked *= _duck_gain(voice)[:, None]
     out = voice + rest + ducked
-    return master(out) if out.any() else out
+    if out.any():
+        return master(out, warnings)
+    if timeline.tracks:
+        warnings.append("the sound is silent: the tracks add nothing to hear")
+    return out
 
 
 def save(y: np.ndarray, path: Path) -> Path:

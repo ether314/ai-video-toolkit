@@ -4,13 +4,13 @@
     render(timeline, "out/video.mp4")              # also writes out/video.meta.json
     render(timeline, "out/draft.mp4", draft=True)  # half size and quicker, to look at
 
-The file is H.264 High, yuv420p, BT.709, with stereo AAC at 48 kHz mastered to -14 LUFS, and the index at the
-front (faststart). A timeline with no tracks gets a silent track. Frames go to the encoder one at a time, so the
+The file is H.264 High, yuv420p, BT.709, with stereo AAC at 48 kHz mastered toward a target of -14 LUFS (when
+the peaks leave no room for that, the warnings say where it ended up), and the index at the front (faststart). A timeline with no tracks gets a silent track. Frames go to the encoder one at a time, so the
 length of the video does not set how much memory the picture needs.
 
 The picture is in draw.py and the sound in sound.py; their docstrings say what each setting of a Clip, a Text
 and a Track does. <name>.meta.json is timeline.meta plus "timeline" (the plan that was drawn), "draft" when it
-is one, and "render_warnings" when something in the plan could not be used.
+is one, and "render_warnings" when something in the plan could not be used or did not come out as asked.
 """
 from __future__ import annotations
 
@@ -73,8 +73,8 @@ def render(timeline: Timeline, out: str | Path, *, draft: bool = False) -> Path:
     scale = 0.5 if draft else 1.0
     width, height = (max(2, int(round(side * scale / 2)) * 2) for side in (timeline.width, timeline.height))
     spec = platforms.load(timeline.meta.get("platform", "default"))
-    picture = draw.Picture(timeline, width, height, spec.get("safe_zone", "strict", [120, 270, 940, 1248]))
     warnings: list[str] = []
+    picture = draw.Picture(timeline, width, height, spec.get("safe_zone", "strict", [120, 270, 940, 1248]), warnings)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".render-", dir=out.parent) as work, tempfile.TemporaryFile() as errors:

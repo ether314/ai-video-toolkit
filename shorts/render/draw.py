@@ -3,7 +3,10 @@
 Clips. A still or a video fills its `region` of the frame: "cover" crops to fill it, keeping the part `focus`
 points at; "contain" shows everything between black bars; "blur" shows everything over a blurred, darkened copy.
 A video starts at `source_in`, plays at `speed` (its own sound is not used: add a "source" Track) and holds its
-last picture when it runs out. Clips with a smaller region are drawn over full-frame ones, in list order.
+last picture when it runs out. A file that ffmpeg reports errors for is reported in the warnings; when it also
+ends well before the length it states, it is damaged and drawing stops with an error. Clips with a smaller region
+are drawn over full-frame ones, in list order. Clips that meet within the slack validate() allows meet to the
+frame, so no black frame shows between them.
 
 Motions move a window over the picture, from the clip's start to its end. The pan_ names say which way the view
 travels: "pan_right" starts on the left and ends on the right.
@@ -16,7 +19,7 @@ Texts are drawn with Pillow inside the platform's strict safe zone (shorts/data/
 picks the height inside the zone; long text wraps and then shrinks until it fits. Style "box" (always used for
 the "cta" role) puts a dark panel behind the letters. With `words` ([word, start, end], times in the finished
 video) the words are shown together and the one being said is colored. Emoji are left out, as a text font draws
-them as boxes.
+them as boxes; any other character the font has no glyph for is an error (EDIT_FONT picks another font).
 
 The sizes, timings and strengths below are guesses that look reasonable on a phone; none is measured.
 """
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 
 import cv2
@@ -43,6 +47,7 @@ HEIGHTS = {"top": 0.0, "upper": 0.25, "center": 0.5, "lower": 0.75, "bottom": 1.
 HIGHLIGHT = (255, 220, 40, 255)
 _FULL = (0.0, 0.0, 1.0, 1.0)
 _SLACK = 0.02
+_SHORT_S = 0.5               # a damaged source missing more than this much of a clip is not drawn
 
 
 def _even(value: float) -> int:
@@ -113,11 +118,24 @@ def _framed(picture: np.ndarray, width: int, height: int, blur: bool) -> np.ndar
     return canvas
 
 
+def _stated_seconds(stream: dict, media: Media) -> float:
+    """How long the file says its picture is (MKV and WebM keep it in a tag), or 0 when it does not."""
+    try:
+        if "duration" in stream:
+            return float(stream["duration"])
+        hours, minutes, seconds = stream["tags"]["DURATION"].split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+    except (KeyError, ValueError):
+        return media.duration
+
+
 class _Source:
     """One clip's picture, asked for frame by frame in order."""
 
-    def __init__(self, clip, width: int, height: int, fps: float, frames: int):
+    def __init__(self, clip, width: int, height: int, fps: float, frames: int, warnings: list[str]):
         self.clip, self.width, self.height, self.fps, self.frames = clip, width, height, fps, frames
+        self.warnings = warnings
+        self.length = 0.0
         self.path = Path(clip.src).resolve()
         self.still = None
         self.process = None
@@ -155,6 +173,7 @@ class _Source:
         self.size = self._decode_size(info.width, info.height)
         stream = next(s for s in media.probe["streams"] if s.get("codec_type") == "video")
         matrix = "bt601" if still or stream.get("color_space") in ("smpte170m", "bt470bg") else "bt709"
+        self.length = _stated_seconds(stream, media)
         chain = [] if still else [f"setpts=(PTS-STARTPTS)/{self.clip.speed:.6f}", f"fps={self.fps}"]
         if info.color_transfer in ("smpte2084", "arib-std-b67"):
             from editkit.render import _HDR_TO_SDR
@@ -182,15 +201,34 @@ class _Source:
             frame = self._next()
             if frame is None:                      # the source ran out: hold its last picture
                 if self.last is None:
-                    self.errors.seek(0)
-                    why = self.errors.read().decode(errors="replace").strip()[-400:]
                     raise RuntimeError(f"no frames could be read from {self.path.name} at "
-                                       f"{self.clip.source_in:g}s: {why}")
-                self._stop()
+                                       f"{self.clip.source_in:g}s: {self._said()}")
+                self._ran_out()
                 break
             self.last = frame
             self.count += 1
         return self.last
+
+    def _said(self) -> str:
+        self.errors.seek(0)
+        return self.errors.read().decode(errors="replace").strip()[-400:]
+
+    def _warn(self, message: str) -> None:
+        if message not in self.warnings:
+            self.warnings.append(message)
+
+    def _ran_out(self) -> None:
+        """The pipe ended. Holding the last picture is right only when that was the source's own end."""
+        code = self.process.wait()                 # not killed first: its exit code and messages matter
+        said = self._said()
+        stated = max(0.0, (self.length - self.clip.source_in) / self.clip.speed)
+        missing = min(stated, self.frames / self.fps) - self.count / self.fps
+        if code != 0 or (said and missing > _SHORT_S):
+            raise RuntimeError(f"{self.path.name} is damaged: reading it stopped after "
+                               f"{self.count / self.fps:.2f}s of the clip: {said}")
+        if missing > _SHORT_S:
+            self._warn(f"{self.path.name} ends before the {self.length:g}s it states; its last picture is held")
+        self._stop()
 
     def frame(self, index: int) -> np.ndarray:
         """The clip's region as it looks `index` frames after it starts."""
@@ -208,6 +246,8 @@ class _Source:
             self.process.kill()
             self.process.stdout.close()
             self.process.wait()
+            if self._said():
+                self._warn(f"ffmpeg reported errors reading {self.path.name}: its picture may be damaged")
             self.errors.close()
             self.process = None
 
@@ -235,6 +275,30 @@ def _enter(kind: str, before: np.ndarray | None, after: np.ndarray, progress: fl
 
         before, after = closer(before, 1 + 0.3 * eased), closer(after, 1.3 - 0.3 * eased)
     return cv2.addWeighted(before, 1 - eased, after, eased, 0)
+
+
+def _missing_glyphs(words: list[str], font_file: str | None) -> list[str]:
+    """The characters of `words` that the font would draw as its "no such glyph" box, or not at all."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.truetype(font_file, 48) if font_file else ImageFont.load_default(48)
+
+    def drawn(character: str):
+        art = Image.new("L", (192, 192), 0)
+        ImageDraw.Draw(art).text((64, 64), character, font=font, fill=255)
+        return art
+
+    box = drawn("\U0010fffd").tobytes()           # a private-use code point no text font has
+    missing = []
+    for character in dict.fromkeys("".join(words)):
+        # spaces, joiners and variation selectors are meant to leave no ink
+        if unicodedata.category(character)[0] == "Z" or unicodedata.category(character) == "Cf" \
+                or "\ufe00" <= character <= "\ufe0f":
+            continue
+        art = drawn(character)
+        if art.getbbox() is None or art.tobytes() == box:
+            missing.append(character)
+    return missing
 
 
 def _letters(words: list[str], lit: int | None, size: int, limit: tuple[int, int], boxed: bool,
@@ -308,6 +372,10 @@ class _Text:
             self.words, self.times = clean(text.text).split(), []
         if not self.words:
             raise ValueError(f"the text {text.text!r} has nothing a font can draw")
+        missing = _missing_glyphs(self.words, self.font)
+        if missing:
+            raise ValueError(f"the font has no glyph for {''.join(missing[:20])!r} in {text.text!r}; "
+                             "set EDIT_FONT to one that does")
         sx, sy = width / 1080, height / 1920
         self.zone = (int(np.ceil(zone[0] * sx)), int(np.ceil(zone[1] * sy)), int(zone[2] * sx), int(zone[3] * sy))
         self.size = max(8, round(SIZES[text.role] * min(sx, sy)))
@@ -331,8 +399,9 @@ class _Text:
 class Picture:
     """Every frame of a timeline: `frame(number)` for numbers 0 .. frames-1, asked in order, then `close()`."""
 
-    def __init__(self, timeline: Timeline, width: int, height: int, safe_zone):
+    def __init__(self, timeline: Timeline, width: int, height: int, safe_zone, warnings: list[str]):
         self.width, self.height, self.fps = width, height, timeline.fps
+        self.warnings = warnings
         self.frames = round(timeline.duration * timeline.fps)
         self.texts = [_Text(t, self.fps, width, height, safe_zone) for t in timeline.texts]
         self.sources: dict[int, _Source] = {}
@@ -340,17 +409,23 @@ class Picture:
         for clip in timeline.clips:
             x, y, w, h = clip.region
             box = (round(x * width), round(y * height), round((x + w) * width), round((y + h) * height))
-            first = round(clip.start * self.fps)
+            first = 0 if clip.start <= _SLACK else round(clip.start * self.fps)
             last = round((clip.start + clip.duration) * self.fps)
             self.clips.append({"clip": clip, "box": box, "first": first, "last": last, "before": None,
                                "entrance": 0, "until": last})
         for item in self.clips:
             clip = item["clip"]
+            ended = [i for i, other in enumerate(self.clips) if other["box"] == item["box"]
+                     and other["clip"].start < clip.start
+                     and abs(other["clip"].start + other["clip"].duration - clip.start) <= _SLACK]
+            item["follows"] = ended[0] if ended else None
+            for i in ended:        # rounded apart, two clips that meet would leave a frame with neither
+                self.clips[i]["last"] = self.clips[i]["until"] = item["first"]
+        for item in self.clips:
+            clip = item["clip"]
             if clip.transition == "cut":
                 continue
-            before = next((i for i, other in enumerate(self.clips) if other is not item and other["box"] == item["box"]
-                           and other["clip"].start < clip.start
-                           and abs(other["clip"].start + other["clip"].duration - clip.start) <= _SLACK), None)
+            before = item["follows"]
             flash = clip.transition == "flash"
             if (flash and item["first"] == 0) or (not flash and before is None):
                 continue
@@ -367,7 +442,7 @@ class Picture:
         if index not in self.sources:
             left, top, right, bottom = item["box"]
             self.sources[index] = _Source(item["clip"], max(1, right - left), max(1, bottom - top), self.fps,
-                                          item["last"] - item["first"])
+                                          item["last"] - item["first"], self.warnings)
         return self.sources[index].frame(number - item["first"])
 
     def frame(self, number: int) -> np.ndarray:
