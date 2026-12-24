@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import re
 import shutil
 import statistics
@@ -29,11 +30,18 @@ SHAPE = {PASS: "format ok", WARN: "small format issue", FAIL: "WRONG FORMAT"}
 FIGHTFLOW = Path(__file__).resolve().parent.parent / "fightflow" / "bin" / "fightflow.cjs"
 
 T = {
-    "freeze_block": 3.0,        # biggest block change (0-255) below which two frames are the same picture
+    "freeze_block": 2.0,        # biggest block change (0-255) below which two moments show the same picture
+    "grain_times": 1.5, "grain_block_max": 9.0,  # ... raised when grain makes every block flicker about
     "bars_warn": 0.02, "bars_fail": 0.10,                           # share of one side that is always black
+    "bars_dark": 32,            # nine tenths of the picture darker than this: bars cannot be told from the scene
+    "color_same_picture": 0.9,  # how alike the first and last pictures' light and dark must be to compare color
+    "color_shift": 8.0,         # change of average color (0-255) within the same picture that is worth a warning
     "av_warn_s": 0.25, "av_fail_s": 0.75,                           # sound and picture of different length
     "freeze_warn_s": 0.5, "freeze_fail_s": 1.0, "freeze_fail_share": 0.10,
     "blank_fail_s": 0.25,
+    "blank_black": 24,          # 90th percentile below this: nine tenths of the picture is black
+    "blank_lifted": 40,         # ... or below this while the average is below blank_black
+    "blank_range": 40,          # darkest to brightest, in light and color (0-255), below which a frame shows nothing
     "flicker_step": 4.0, "flicker_warn": 3, "flicker_fail": 6,     # brightness reversals inside one second
     "cut_score": 14.0,          # ffmpeg scene-change score (0-100)
     "blur_warn": 1.4, "blur_fail": 1.8,                             # times the clip's own typical blur
@@ -43,6 +51,9 @@ T = {
     "duration_slack_s": 0.75,
     "min_width": 704, "min_fps": 20.0, "aspect_slack": 0.03,         # many models render 1280x704
     "opening_motion_warn": 1.0, "opening_motion_fail": 0.4,
+    "creep_times": 3.0, "creep_block": 0.4,   # a slow steady drift: this much more in half a second than in a moment
+    "opening_changes": 3,       # this many sudden changes in the first second are movement; fewer are jumps
+    "opening_wait": 0.75,       # and it has to start within this many seconds
     "first_sound_warn_s": 0.7, "first_sound_fail_s": 1.5,
     "loop_pass": 12.0, "loop_fail": 30.0,                           # mean difference of first and last frame
     "script_warn": 0.85, "script_fail": 0.6,
@@ -125,23 +136,29 @@ def check_bars(m: dict, spec: dict) -> dict:
     info, last = m["info"], m["frames"][-1]
     if not last["crop_w"] or not last["crop_h"] or last["crop_w"] <= 0 or last["crop_h"] <= 0:
         return result("bars", "format", title, SKIP, "the picture is too dark to tell")
-    # (share of each side, share of both together). Padding sits on both sides; a dark sky sits on one.
-    axes = []
-    for size, kept, offset in (("width", "crop_w", "crop_x"), ("height", "crop_h", "crop_y")):
+    # Each direction on its own, and the worse of the two counts. Padding sits on both sides; a dark sky
+    # sits on one, and must not borrow the "both sides" of a thin edge in the other direction.
+    found = []                                  # (how bad, share of the frame, status, detail)
+    for size, kept, offset, where in (("width", "crop_w", "crop_x", "left and right"),
+                                      ("height", "crop_h", "crop_y", "top and bottom")):
         total = info[size]
         before = max(last[offset] or 0, 0)
         after = max(total - before - last[kept], 0)
-        axes.append((min(before, after) * 2 / total, (before + after) / total))
-    paired, either = max(a[0] for a in axes), max(a[1] for a in axes)
-    where = "left and right" if axes[0][1] > axes[1][1] else "top and bottom"
-    if paired > T["bars_warn"]:
-        status = FAIL if either > T["bars_fail"] else WARN
-        detail = f"{either:.0%} of the frame is black bars ({where})"
-    elif either > T["bars_warn"]:
-        status = WARN
-        detail = f"{either:.0%} of the frame along one edge is always black (a bar, or just a dark scene)"
-    else:
-        status, detail = PASS, "the picture fills the frame"
+        paired, either = min(before, after) * 2 / total, (before + after) / total
+        if paired > T["bars_warn"] and either > T["bars_fail"]:
+            found.append((2, either, FAIL, f"{either:.0%} of the frame is black bars ({where})"))
+        elif paired > T["bars_warn"]:
+            found.append((1, either, WARN, f"{either:.0%} of the frame is black bars ({where})"))
+        elif either > T["bars_warn"]:
+            found.append((1, either, WARN,
+                          f"{either:.0%} of the frame along one edge is always black (a bar, or just a dark scene)"))
+    if not found:
+        return result("bars", "format", title, PASS, "the picture fills the frame")
+    # In a picture that is nearly all black, the edge of what can be seen is not the edge of a bar.
+    bright = [f["high"] for f in m["frames"] if f.get("high") is not None]
+    if bright and statistics.median(bright) < T["bars_dark"]:
+        return result("bars", "format", title, SKIP, "the picture is too dark to tell")
+    _, _, status, detail = max(found)
     return result("bars", "format", title, status, detail)
 
 
@@ -159,54 +176,70 @@ def check_av_length(m: dict, spec: dict) -> dict:
                   [] if status == PASS else [(start, max(picture, sound))])
 
 
-def _held(frames: list[dict]) -> list[dict]:
-    """Marks the frames of a picture that is really standing still.
+def _stretches(m: dict) -> tuple[list[tuple[float, float]], list[tuple[float, bool]]]:
+    """(stretches in which the picture stands still, the moments it changed as (time, all at once)).
 
-    Frame-to-frame alone would call a slow zoom frozen, because each step of it is tiny. So inside each
-    run of near-identical frames, frames half a second apart have to match as well.
+    A stretch lasts as long as the picture stays the same as at its start. Comparing only neighbors would
+    call a slow zoom frozen, because each step of it is tiny. Comparing only with moments half a second away
+    would miss a picture held in the middle of slow movement, which differs from both sides.
     """
-    limit = T["freeze_block"]
-    still = [f["block"] is not None and f["block"] < limit for f in frames]
-    gap = next((i for i, f in enumerate(frames) if f["drift"] is not None), 0)
-    marked = [{"t": f["t"], "held": False} for f in frames]
-    start = 0
-    while start < len(frames):
-        end = start
-        while end < len(frames) and still[end]:
-            end += 1
-        for i in range(start, end):                 # frames start-1 .. end-1 each repeat the one before
-            apart = []
-            if gap and i - gap >= start - 1:
-                apart.append(frames[i]["drift"])
-            if gap and i + gap < end:
-                apart.append(frames[i + gap]["drift"])
-            marked[i]["held"] = not apart or any(d is not None and d < limit for d in apart)
-        start = end + 1
-    return marked
+    rate, start, moments = m["rate"], m["start"], m["moments"]
+    spans, changes, anchor = [], [], 0
+    for i in range(1, len(moments) + 1):
+        if i < len(moments):
+            floor, back = moments[i]
+            limit = max(T["freeze_block"], min(T["grain_times"] * floor, T["grain_block_max"]))
+            reach = min(i - anchor, len(back))              # back[] only goes half a second
+            # in a longer stretch: the same as half a second ago and as a moment ago
+            if back[reach - 1] < limit and (reach == i - anchor or back[0] < limit):
+                continue
+            changes.append((start + i / rate, back[0] >= limit))
+        if i - anchor >= 2:                                 # the first showing of a picture is not a hold
+            spans.append((start + (anchor + 1) / rate, start + i / rate))
+        anchor = i
+    return spans, changes
+
+
+def _creeps(m: dict) -> bool:
+    """Whether a picture that nowhere changes much in half a second still moves steadily, as in a very slow
+    zoom. In a held picture the change over half a second is no more than from one moment to the next."""
+    lags = len(m["moments"][0][1])
+    step = statistics.median(back[0] for _, back in m["moments"][1:])
+    over = [back[-1] for _, back in m["moments"][lags:]]
+    return bool(over) and statistics.median(over) >= max(T["creep_times"] * step, T["creep_block"])
 
 
 def check_frozen(m: dict, spec: dict) -> dict:
-    frames, length = m["frames"], m["info"]["duration"]
-    spans = _spans(_held(frames), lambda i, f: f["held"], _step(frames))
+    length = m["info"]["duration"]
     end_hold = spec.get("end_hold", 0.0)
-    spans = [(a, b) for a, b in spans if b - a >= T["freeze_warn_s"] and not (end_hold and a >= length - end_hold)]
+    spans = [(a, b) for a, b in _stretches(m)[0]
+             if b - a >= T["freeze_warn_s"] - 1e-6 and not (end_hold and a >= length - end_hold)]
     if not spans:
         return result("frozen", "technical", "Picture never freezes", PASS, "no held frames")
     total = sum(b - a for a, b in spans)
     longest = max(b - a for a, b in spans)
     status = FAIL if longest >= T["freeze_fail_s"] or total >= T["freeze_fail_share"] * length else WARN
-    return result("frozen", "technical", "Picture never freezes", status,
-                  f"picture stands still for {total:.1f}s: {_listing(spans)}", spans)
+    detail = f"picture stands still for {total:.1f}s: {_listing(spans)}"
+    if longest >= 0.9 * length and _creeps(m):          # never changes much, yet it is not a repeated frame
+        status, detail = WARN, "the picture barely moves from start to end (a very slow drift)"
+    return result("frozen", "technical", "Picture never freezes", status, detail, spans)
 
 
 def check_blank(m: dict, spec: dict) -> dict:
     def blank(_, f):
         if f["luma"] is None:
             return False
-        black = f["luma"] < 24 and (f["high"] or 0) < 40
-        white = f["luma"] > 225 and (f["low"] or 0) > 200
-        flat = f["high"] is not None and f["low"] is not None and f["high"] - f["low"] < 4
-        return black or white or flat
+        # Black may still carry captions or a watermark, so it goes by nine tenths of the picture. White and
+        # flat go by the darkest against the brightest pixel: the 10th and 90th percentiles miss a subject
+        # that fills less than a tenth of the picture (a figure on a white wall, a face in a dim room).
+        # The second rule is for black that is not quite black, as many encoders and tape styles leave it.
+        black = f["high"] is not None and (f["high"] < T["blank_black"]
+                                           or f["luma"] < T["blank_black"] and f["high"] < T["blank_lifted"])
+        # A picture can also be drawn in color alone, or be dim red on red: the colors must be flat too.
+        empty = f.get("max") is not None and all(
+            f.get(high) is None or f[high] - f[low] < T["blank_range"]
+            for low, high in (("min", "max"), ("umin", "umax"), ("vmin", "vmax")))
+        return black or empty
 
     step = _step(m["frames"])
     spans = [(a, b) for a, b in _spans(m["frames"], blank, step) if b - a >= 1.5 * step]
@@ -375,7 +408,8 @@ def check_script(m: dict, spec: dict) -> dict:
     matched = sum(b.size for b in difflib.SequenceMatcher(a=want, b=got, autojunk=False).get_matching_blocks())
     share = matched / len(want) if want else 0.0
     status = PASS if share >= T["script_warn"] else WARN if share >= T["script_fail"] else FAIL
-    return result("script", "speech", title, status, f"{share:.0%} of the script was heard")
+    how = "is in the voice as placed on this cut" if spec.get("heard_placed") else "was heard"
+    return result("script", "speech", title, status, f"{share:.0%} of the script {how}")
 
 
 def check_pace(m: dict, spec: dict) -> dict:
@@ -453,18 +487,26 @@ def check_captions(m: dict, spec: dict) -> dict:
 # --------------------------------------------------------------------------- holds viewers
 def check_opening_motion(m: dict, spec: dict) -> dict:
     title = "Moves in the first second"
-    first = [f["motion"] for f in m["frames"][1:] if f["t"] < 1.0]
-    if not first:
+    if len(m["moments"]) < 2:
         return result("opening_motion", "hold", title, SKIP, "clip is too short")
-    level = statistics.fmean(first)
-    # A talking head on a still background barely moves the average, but one place in it moves plenty.
-    local = [max(f["block"] or 0.0, f["drift"]) for f in m["frames"] if f["t"] < 1.0 and f["drift"] is not None]
-    local = statistics.median(local) if local else 0.0
-    status = FAIL if level < T["opening_motion_fail"] else WARN if level < T["opening_motion_warn"] else PASS
-    if status != PASS and local >= T["freeze_block"]:
-        return result("opening_motion", "hold", title, PASS, "something moves in the first second")
-    detail = f"movement {level:.1f} in the first second" + ("" if status == PASS else " (nearly still)")
-    return result("opening_motion", "hold", title, status, detail, [] if status == PASS else [(0.0, 1.0)])
+    end = m["start"] + 1.0
+    first = [f["motion"] for f in m["frames"][1:] if f["t"] < end]
+    level = statistics.fmean(first) if first else 0.0       # no new frame at all in that second
+    found = [(t, at_once) for t, at_once in _stretches(m)[1] if t < end]
+    changes = [at_once for _, at_once in found]
+    # Movement builds up bit by bit, or keeps coming. A talking head on a still background barely moves the
+    # average over the frame, but it does this; a photo with one caption popping up, or one jump, does not.
+    # Nor does it count when it only starts as the first second ends.
+    waited = not found or found[0][0] - m["start"] > T["opening_wait"]
+    if not waited and (not all(changes) or len(changes) >= T["opening_changes"]):
+        detail = "something moves in the first second" if level < T["opening_motion_warn"] \
+            else f"movement {level:.1f} in the first second"
+        return result("opening_motion", "hold", title, PASS, detail)
+    status = FAIL if level < T["opening_motion_fail"] else WARN
+    detail = f"movement {level:.1f} in the first second (nearly still)" if level < T["opening_motion_warn"] \
+        else f"the picture is still until {found[0][0]:.1f}s" if found and waited \
+        else f"only {len(changes)} sudden change(s) in the first second, otherwise still"
+    return result("opening_motion", "hold", title, status, detail, [(0.0, 1.0)])
 
 
 def check_opening_sound(m: dict, spec: dict) -> dict:
@@ -480,6 +522,25 @@ def check_opening_sound(m: dict, spec: dict) -> dict:
                   [] if status == PASS else [(0.0, first)])
 
 
+def _light_and_color(a: int, b: int, c: int) -> tuple[float, float, float]:
+    """A pixel (or a difference of two) as brightness, and its blueness and redness apart from brightness."""
+    light = 0.299 * a + 0.587 * b + 0.114 * c
+    return light, c - light, a - light
+
+
+def _pixels(thumb) -> zip:
+    return zip(*(iter(thumb),) * 3)
+
+
+def _alike(a: list[float], b: list[float]) -> float:
+    """How alike two pictures' light and dark are: 1 the same, 0 unrelated or plain."""
+    # statistics.correlation would do, but Python 3.9 lacks it
+    mean_a, mean_b = statistics.fmean(a), statistics.fmean(b)
+    a, b = [x - mean_a for x in a], [y - mean_b for y in b]
+    size = math.hypot(*a) * math.hypot(*b)
+    return sum(x * y for x, y in zip(a, b)) / size if size else 0.0
+
+
 def check_loop(m: dict, spec: dict) -> dict:
     title = "Ends where it began (loops)"
     first, last = m.get("first"), m.get("last")
@@ -487,11 +548,40 @@ def check_loop(m: dict, spec: dict) -> dict:
         return result("loop", "hold", title, SKIP, "this clip is not meant to loop")
     if not first or not last or len(first) != len(last):
         return result("loop", "hold", title, SKIP, "the first and last frames could not be read")
-    gap = sum(abs(a - b) for a, b in zip(first, last)) / len(first)
+    # Brightness and color apart, and the worse of the two: equally bright pictures can differ in color alone.
+    light = color = 0.0
+    for pixel in _pixels([a - b for a, b in zip(first, last)]):
+        brightness, blue, red = _light_and_color(*pixel)
+        light += abs(brightness)
+        color += max(abs(red), abs(blue))
+    gap = max(light, color) * 3 / len(first)
     status = PASS if gap <= T["loop_pass"] else WARN if gap <= T["loop_fail"] else FAIL
     end = m["info"]["duration"]
     return result("loop", "hold", title, status, f"first and last frames differ by {gap:.0f} of 255",
                   [] if status == PASS else [(max(end - 1.0, 0.0), end)])
+
+
+def check_color(m: dict, spec: dict) -> dict:
+    """Long generations drift in color. Only the same picture from start to end can be compared: in any
+    other clip the color changes with what is in it. Warns only."""
+    title = "Color holds steady"
+    first, last = m.get("first"), m.get("last")
+    if spec.get("single_take") is False:
+        return result("color", "technical", title, SKIP, "not one take, so the color may change on purpose")
+    if not first or not last or len(first) != len(last):
+        return result("color", "technical", title, SKIP, "the first and last frames could not be read")
+    light = [[_light_and_color(*pixel)[0] for pixel in _pixels(thumb)] for thumb in (first, last)]
+    if _alike(*light) < T["color_same_picture"]:
+        return result("color", "technical", title, SKIP,
+                      "the first and last pictures differ too much to compare their color")
+    # The color of a typical pixel, not the average: something colorful coming into view is not a drift.
+    shifts = [math.hypot(0.564 * blue, 0.713 * red) for _, blue, red in
+              (_light_and_color(*pixel) for pixel in _pixels([a - b for a, b in zip(first, last)]))]
+    if statistics.median(shifts) < T["color_shift"]:
+        return result("color", "technical", title, PASS, "the same color at the start and the end")
+    end = m["info"]["duration"]
+    return result("color", "technical", title, WARN,
+                  "the same picture ends in a different color than it began", [(max(end - 1.0, 0.0), end)])
 
 
 def check_length(m: dict, spec: dict) -> dict:
@@ -510,7 +600,7 @@ FREE_CHECKS = [
     check_format, check_bars, check_duration, check_decode, check_av_length, check_frozen, check_blank, check_flicker, check_cuts,
     check_sharpness, check_audio, check_dead_air, check_clipping, check_loudness, check_flow,
     check_script, check_pace, check_ending, check_lip_sync, check_captions,
-    check_opening_motion, check_opening_sound, check_loop, check_length,
+    check_opening_motion, check_opening_sound, check_loop, check_length, check_color,
 ]
 
 

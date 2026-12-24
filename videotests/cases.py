@@ -10,10 +10,11 @@ import hashlib
 import json
 import re
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
-from vlogkit import media, playbook as pb
+from vlogkit import align, media, playbook as pb
 
 from . import checks, looks, measure
 
@@ -67,7 +68,7 @@ def resolve(stored: str) -> Path:
 
 def _read(path: Path):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))      # Notepad may add a byte-order mark
     except (OSError, ValueError):
         return None
 
@@ -76,7 +77,13 @@ def _write(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + ".tmp")
     temp.write_text(json.dumps(obj, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    temp.replace(path)
+    for attempt in range(10):
+        try:
+            return temp.replace(path)
+        except PermissionError:          # Windows will not replace a file that is being read this instant
+            if attempt == 9:
+                raise
+            time.sleep(0.1)
 
 
 # --------------------------------------------------------------------------- what was expected
@@ -115,7 +122,7 @@ def _vlog_spec(video: Path, meta: dict, spec: dict) -> None:
         spec["reference"] = relative(folder / "face.jpg")
     windows = []
     for line, span in zip(plan["lines"], (timings or {}).get("spans", [])):
-        if line["beat"] in ("command", "reveal", "punch"):
+        if line.get("beat") in ("command", "reveal", "punch"):
             windows.append([max(span["start"] - 0.5, 0.0), span["end"] + float(line.get("pause_after", 0)) + 0.8])
     windows += [[join - 0.4, join + 0.4] for join in carried.get("joins", [])]
     spec["change_windows"] = windows
@@ -141,8 +148,46 @@ def _vlog_spec(video: Path, meta: dict, spec: dict) -> None:
             if sync and sync.get("fitted"):
                 spec["sync_worst_s"] = sync.get("worst_offset_s")
     heard = _heard_in(video, final)
+    sync = folder / f"sync_report{final.group(2) or ''}.json" if final and final.group(1) == "joe" else None
+    if sync and (_read(sync) or {}).get("fitted"):
+        # The sound of a fitted cut is the voice track cut into phrases, each moved and stretched. The
+        # transcript of the track itself would describe another sound.
+        heard = _transcript_of(folder, video, "video")
+        if not heard:
+            heard = _placed_words(video, sync)
+            if heard:
+                spec["heard_placed"] = True
     if heard:
         spec["heard"] = heard
+
+
+def _placed_words(video: Path, sync_file: Path) -> list | None:
+    """The words of the voice track where `finish` put them in a fitted cut, worked out from the pieces
+    it recorded. None if that record or the track is not from this cut."""
+    folder, sync = video.parent, _read(sync_file) or {}
+    source = folder / Path(sync.get("voice_source") or "voice.wav").name
+    made = video.stat().st_mtime
+    current = sync_file.stat().st_mtime >= made and source.is_file() and source.stat().st_mtime <= made
+    if not current or not sync.get("pieces"):
+        return None
+    words = _transcript_of(folder, source, "paced" if source.name == "voice_paced.wav" else "track")
+    if not words:
+        return None
+    try:
+        words = align.snap_to_sound(words, *media.sound_levels(source))     # as `finish` did before cutting
+        placed = []
+        for word in words:
+            # the piece that holds most of the word; a word in no piece was left out of the cut
+            overlap, piece = max(((min(word["end"], p["src_end"]) - max(word["start"], p["src_start"]), p)
+                                  for p in sync["pieces"]), key=lambda pair: pair[0])
+            if overlap <= 0:
+                continue
+            start, end = (piece["at"] + (min(max(t, piece["src_start"]), piece["src_end"]) - piece["src_start"])
+                          / piece["tempo"] for t in (word["start"], word["end"]))
+            placed.append(dict(word, start=round(start, 3), end=round(end, 3)))
+    except (KeyError, TypeError, ZeroDivisionError, RuntimeError, OSError):
+        return None
+    return sorted(placed, key=lambda word: word["start"]) or None
 
 
 def _transcript_of(folder: Path, source: Path, label: str) -> list | None:
@@ -162,7 +207,7 @@ def _heard_in(video: Path, final: re.Match | None) -> list | None:
     folder = video.parent
     if not final:
         return _transcript_of(folder, video, "video")
-    if final.group(1) == "joe":                         # its sound is the recorded voice track
+    if final.group(1) == "joe":                         # its sound is the recorded voice track (unless fitted)
         source, label = folder / "voice.wav", "track"
     else:
         made = next((e for e in reversed(_read(folder / "manifest.json") or [])

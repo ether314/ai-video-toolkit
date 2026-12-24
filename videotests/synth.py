@@ -25,7 +25,7 @@ DEFECTS: dict[str, tuple[str, str, str | None]] = {
     "good": ("", "volume=2.5", None),
     "frozen": ("select='lt(t,2)+gt(t,3.6)',setpts=PTS-STARTPTS,fps=24", "volume=2.5", "frozen"),
     # held picture with fresh grain: frame-to-frame differencing alone does not see this one
-    "grainy_hold": ("split[c][d];[c][d]freezeframes=first=48:last=83:replace=48,noise=alls=10:allf=t:enable='between(t,2,3.5)'",
+    "grainy_hold": ("split[c][d];[c][d]freezeframes=first=48:last=83:replace=48,noise=alls=20:allf=t:enable='between(t,2,3.5)'",
                     "volume=2.5", "frozen"),
     "bars": ("crop=720:960:0:160,pad=720:1280:0:160:black", "volume=2.5", "bars"),
     "short_sound": ("", "volume=2.5,atrim=end=4.5", "av_length"),
@@ -56,17 +56,24 @@ LOOKALIKES: dict[str, tuple[str, str]] = {
                      "drawbox=x=410:y=500:w=50:h=24:color=0x222222:t=fill,"
                      + _MOUTH.format(y=680, h=16, when="lt") + "," + _MOUTH.format(y=670, h=42, when="gte")),
 }
-NAMES = [*DEFECTS, *LOOKALIKES]
+# A lookalike with one thing wrong: name -> (the lookalike, filter added to its picture, the check it must trip)
+SPOILED = {
+    # a short hold inside slow motion, where the frames on both sides of it are nearly the same picture
+    "frozen_pan": ("slow_pan", "split[c][d];[c][d]freezeframes=first=48:last=65:replace=48", "frozen"),
+}
+NAMES = [*DEFECTS, *SPOILED, *LOOKALIKES]
 
 
 def target(name: str) -> str | None:
     """The check a clip must trip, or None for a clip that nothing may flag."""
-    return DEFECTS[name][2] if name in DEFECTS else None
+    return DEFECTS[name][2] if name in DEFECTS else SPOILED[name][2] if name in SPOILED else None
 
 
 def make(name: str, folder: Path) -> Path:
-    if name in LOOKALIKES:
-        picture, chain = LOOKALIKES[name]
+    if name in LOOKALIKES or name in SPOILED:
+        lookalike, added = SPOILED[name][:2] if name in SPOILED else (name, "")
+        picture, chain = LOOKALIKES[lookalike]
+        chain += f",{added}" if added else ""
         audio_filter = "volume=2.5"
     else:
         video_filter, audio_filter, _ = DEFECTS[name]
@@ -85,4 +92,4 @@ def make(name: str, folder: Path) -> Path:
 def spec(name: str) -> dict:
     """What a synthetic clip was meant to be. Only the moving test picture is made to loop."""
     return {"expect_audio": True, "aspect": "9:16", "duration": SECONDS, "single_take": True,
-            "loop": name not in LOOKALIKES}
+            "loop": name in DEFECTS}

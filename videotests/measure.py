@@ -8,7 +8,10 @@ from __future__ import annotations
 import json
 import math
 import re
+import statistics
 import subprocess
+import sys
+from array import array
 from pathlib import Path
 
 VIDEO_SUFFIXES = (".mp4", ".mov", ".m4v", ".webm", ".mkv")
@@ -17,7 +20,9 @@ _LOCAL_ONLY = ["-protocol_whitelist", "file,pipe"]
 MAX_SECONDS = 600          # these checks are for short-form video
 SCALE_W = 270              # frames are measured at this width, so thresholds mean the same at any size
 THUMB = (36, 64)           # first/last frame comparison (width, height)
-GAP_SECONDS = 0.5          # how far apart two frames are when looking for slow movement
+GAP_SECONDS = 0.5          # how far back a moment is compared, to tell slow movement from a held picture
+RATES = (8.0, 24.0)        # slowest and fastest rate at which the picture is sampled for that comparison
+BLOCKS = (12, 20)          # ... in this many small blocks across and down
 
 
 class MeasureError(RuntimeError):
@@ -89,6 +94,9 @@ def info(path: Path) -> dict:
 _FRAME = re.compile(r"^frame:\d+\s+pts:\S+\s+pts_time:(\S+)")
 _KEYS = {
     "lavfi.signalstats.YAVG": "luma", "lavfi.signalstats.YLOW": "low", "lavfi.signalstats.YHIGH": "high",
+    "lavfi.signalstats.YMIN": "min", "lavfi.signalstats.YMAX": "max",
+    "lavfi.signalstats.UMIN": "umin", "lavfi.signalstats.UMAX": "umax",
+    "lavfi.signalstats.VMIN": "vmin", "lavfi.signalstats.VMAX": "vmax",
     "lavfi.signalstats.YDIF": "motion", "lavfi.signalstats.SATAVG": "sat", "lavfi.scd.score": "change",
     "lavfi.blur": "blur", "lavfi.cropdetect.w": "crop_w", "lavfi.cropdetect.h": "crop_h",
     "lavfi.cropdetect.x": "crop_x", "lavfi.cropdetect.y": "crop_y",
@@ -110,7 +118,8 @@ def parse_frames(text: str) -> list[dict]:
         match = _FRAME.match(line)
         if match:
             frames.append({"t": _number(match.group(1)) or 0.0, "luma": None, "low": None, "high": None,
-                           "motion": 0.0, "sat": None, "change": 0.0, "blur": None, "block": None, "drift": None,
+                           "min": None, "max": None, "umin": None, "umax": None, "vmin": None, "vmax": None,
+                           "motion": 0.0, "sat": None, "change": 0.0, "blur": None,
                            "crop_w": None, "crop_h": None, "crop_x": None, "crop_y": None})
         elif frames:
             key, sep, value = line.partition("=")
@@ -134,30 +143,60 @@ def frames(path: Path) -> tuple[list[dict], str]:
     return parsed, errors
 
 
-def block_motion(path: Path) -> list[float]:
-    """For each frame after the first, the biggest change in any small block since the frame before.
+def sample_rate(seen: list[dict]) -> float:
+    """How many times a second to look at the picture: the clip's own frame rate, within RATES."""
+    steps = [b["t"] - a["t"] for a, b in zip(seen, seen[1:]) if b["t"] > a["t"]]
+    step = statistics.median(steps) if steps else 1 / RATES[1]
+    return round(min(max(1 / step, RATES[0]), RATES[1]), 3)
 
-    A whole-frame average cannot tell a held picture with fresh grain (small change everywhere) from
-    a still shot where only the mouth moves (big change in one place). The worst block can.
+
+def differences(path: Path, rate: float) -> list[tuple[float, list[float]]]:
+    """How much the picture has changed, at `rate` moments a second of screen time.
+
+    For each moment: (floor, back). back[k-1] is the biggest change, in any small block and in brightness or
+    color, since k moments earlier, for k up to half a second. floor is how much a typical block changed since
+    the moment before, which in a picture that stands still is only grain or noise.
+
+    Sampling by screen time means that a frame which stays up for long (a variable frame rate) counts for as
+    long as it is seen. A whole-frame average cannot tell a held picture with fresh grain (small change
+    everywhere) from a still shot where only the mouth moves (big change in one place). The blocks can.
     """
-    chain = ("scale=180:320,format=gray,tblend=all_mode=difference,scale=12:20:flags=area,"
-             "signalstats,metadata=mode=print:file=-")
-    result = _ffmpeg(["-loglevel", "error", *_input(path), "-map", "0:V:0", "-vf", chain, "-f", "null", "-"])
-    return [float(v) for v in re.findall(r"signalstats\.YMAX=([\d.]+)", result.stdout.decode("utf-8", "replace"))]
-
-
-def drift(path: Path, gap: int, count: int) -> list[float | None]:
-    """For each frame, the biggest change in any small block since the frame `gap` frames earlier.
-
-    A slow push-in changes almost nothing from one frame to the next, but plenty over half a second.
-    """
-    chain = ("[0:V:0]scale=180:320,format=gray,split[a][b];"
-             f"[b]trim=start_frame={gap},setpts=PTS-STARTPTS[late];[a]setpts=PTS-STARTPTS[early];"
-             "[late][early]blend=all_mode=difference:shortest=1,scale=12:20:flags=area,"
-             "signalstats,metadata=mode=print:file=-")
-    result = _ffmpeg(["-loglevel", "error", *_input(path), "-filter_complex", chain, "-f", "null", "-"])
-    values = [float(v) for v in re.findall(r"signalstats\.YMAX=([\d.]+)", result.stdout.decode("utf-8", "replace"))]
-    return ([None] * gap + values + [None] * count)[:count]
+    lags = max(round(rate * GAP_SECONDS), 1)
+    across, down = BLOCKS
+    clock = f"setpts=N/({rate}*TB)"
+    # The last frame is repeated `lags` times, so that even a very short clip has something at every distance.
+    graph = [f"[0:V:0]fps={rate},tpad=stop={lags}:stop_mode=clone,{clock},scale=192:320,format=yuv420p,"
+             f"split={lags * 2}" + "".join(f"[now{k}][old{k}]" for k in range(1, lags + 1))]
+    for k in range(1, lags + 1):
+        graph.append(f"[now{k}]trim=start_frame={k},{clock}[late{k}];"
+                     f"[late{k}][old{k}]blend=all_mode=difference:shortest=1,format=yuv420p16le,"
+                     f"scale={across}:{down}:flags=area,tpad=start={k}[back{k}]")
+    stack = "".join(f"[back{k}]" for k in range(1, lags + 1))
+    graph.append(stack + (f"vstack=inputs={lags}" if lags > 1 else "null") + "[out]")
+    result = _ffmpeg(["-loglevel", "error", *_input(path), "-filter_complex", ";".join(graph), "-map", "[out]",
+                      "-r", str(rate), "-f", "rawvideo", "-pix_fmt", "yuv420p16le", "-"])
+    if result.returncode != 0:
+        raise MeasureError(f"{Path(path).name}: the picture could not be compared "
+                           f"({result.stderr.decode('utf-8', 'replace').strip()[-200:]})")
+    values = array("H")
+    values.frombytes(result.stdout[: len(result.stdout) // 2 * 2])
+    if sys.byteorder == "big":
+        values.byteswap()
+    # One picture per moment: the brightness grids for every distance stacked, then both color grids.
+    luma, chroma = across * down, across * down // 4
+    size = lags * (luma + 2 * chroma)
+    moments = []
+    for start in range(0, len(values) - size + 1, size):
+        colors = start + lags * luma
+        back = []
+        for k in range(lags):
+            grids = [values[start + k * luma:start + (k + 1) * luma]]
+            for plane in (0, 1):
+                at = colors + (plane * lags + k) * chroma
+                grids.append(values[at:at + chroma])
+            back.append(max(max(grid) for grid in grids) / 256)
+        moments.append((statistics.median(values[start:start + luma]) / 256, back))
+    return moments[:max(len(moments) - lags, 0)]        # without the repeats of the last frame
 
 
 _SILENCE = re.compile(r"silence_(start|end):\s*(-?[\d.]+)")
@@ -195,10 +234,10 @@ def audio(path: Path, duration: float) -> dict:
 
 
 def edge_frames(path: Path, duration: float) -> tuple[bytes, bytes]:
-    """The first and the last frame as tiny gray images, for judging whether the clip loops."""
+    """The first and the last frame as tiny color images, for judging whether the clip loops."""
     width, height = THUMB
-    size = width * height
-    shrink = ["-vf", f"scale={width}:{height}:flags=area,format=gray", "-f", "rawvideo", "-"]
+    size = width * height * 3
+    shrink = ["-vf", f"scale={width}:{height}:flags=area,format=rgb24", "-f", "rawvideo", "-"]
     first = _ffmpeg(["-loglevel", "error", *_input(path), "-map", "0:V:0", "-frames:v", "1", *shrink]).stdout[:size]
     start = max(duration - 1.0, 0.0)
     tail = _ffmpeg(["-loglevel", "error", "-ss", f"{start:.3f}", *_input(path), "-map", "0:V:0", *shrink]).stdout
@@ -210,13 +249,10 @@ def measure(path: Path) -> dict:
     """Everything the free checks need, measured once."""
     meta = info(path)
     seen, errors = frames(path)
-    for frame, value in zip(seen[1:], block_motion(path)):
-        frame["block"] = value
-    gap = max(round((meta["fps"] or 24) * GAP_SECONDS), 1)
-    for frame, value in zip(seen, drift(path, gap, len(seen))):
-        frame["drift"] = value
+    rate = sample_rate(seen)
     first, last = edge_frames(path, meta["duration"])
     return {
         "info": meta, "frames": seen, "decode_errors": errors, "first": first, "last": last,
+        "rate": rate, "start": seen[0]["t"], "moments": differences(path, rate),
         "audio": audio(path, meta["duration"]) if meta["has_audio"] else None,
     }

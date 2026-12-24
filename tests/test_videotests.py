@@ -8,6 +8,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -58,6 +59,29 @@ class PlantedDefectsTest(unittest.TestCase):
         with self.assertRaisesRegex(measure.MeasureError, "web page"):
             measure.info(page)
 
+    def test_a_small_subject_is_not_a_blank_picture(self):
+        def blank(luma, low, high, darkest, brightest):
+            frames = [{"t": i / 8, "luma": luma, "low": low, "high": high, "min": darkest, "max": brightest}
+                      for i in range(8)]
+            return checks.check_blank({"frames": frames}, {})["status"]
+
+        self.assertEqual(blank(228, 235, 235, 16, 235), "pass")     # a figure on a white wall
+        self.assertEqual(blank(35, 34, 36, 16, 150), "pass")        # a face in a dim room
+        self.assertEqual(blank(25, 16, 16, 16, 235), "fail")        # black with captions still on it
+        self.assertEqual(blank(22, 17, 26, 1, 204), "fail")         # a near-black dropout under a watermark
+        self.assertEqual(blank(31, 25, 25, 16, 245), "pass")        # a title card on near-black
+        self.assertEqual(blank(235, 234, 235, 224, 236), "fail")    # plain white
+
+        def colored(darkest, brightest, blue, red):                 # spread of each color plane
+            frames = [{"t": i / 8, "luma": 58, "low": 46, "high": 71, "min": darkest, "max": brightest,
+                       "umin": 128 - blue // 2, "umax": 128 + blue // 2, "vmin": 128, "vmax": 128 + red}
+                      for i in range(8)]
+            return checks.check_blank({"frames": frames}, {})["status"]
+
+        self.assertEqual(colored(38, 70, 18, 47), "pass")           # a dim red scene
+        self.assertEqual(colored(110, 110, 70, 115), "pass")        # drawn in color alone
+        self.assertEqual(colored(38, 70, 30, 30), "fail")           # flat, with noise
+
     def test_a_dark_edge_is_a_warning_and_padding_is_a_failure(self):
         def bars(y, height):
             last = {"crop_w": 720, "crop_h": height, "crop_x": 0, "crop_y": y}
@@ -66,6 +90,57 @@ class PlantedDefectsTest(unittest.TestCase):
         self.assertEqual(bars(0, 1280), "pass")
         self.assertEqual(bars(280, 1000), "warn")            # a night sky across the top
         self.assertEqual(bars(140, 1000), "fail")            # bars above and below
+
+        def framed(width, x, y, height, high=200):
+            last = {"crop_w": width, "crop_h": height, "crop_x": x, "crop_y": y, "high": high}
+            return checks.check_bars({"info": {"width": 720, "height": 1280}, "frames": [last]}, {})
+
+        self.assertEqual(framed(702, 9, 384, 896)["status"], "warn")   # dark sky plus thin dark columns
+        both = framed(720, 0, 140, 1000)
+        self.assertIn("top and bottom", both["detail"])
+        self.assertEqual(framed(720, 0, 140, 1000, high=30)["status"], "skip")     # too dark to tell
+        self.assertEqual(framed(720, 0, 140, 1000, high=37)["status"], "fail")     # dim, but padded
+
+    def clip(self, name: str, *args: str) -> dict:
+        """What the free checks say about a clip ffmpeg makes from `args`."""
+        out = Path(self.tmp.name) / f"{name}.mkv"            # a container that keeps a variable frame rate
+        media.run([*args, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(out)])
+        spec = {"loop": True, "aspect": "9:16", "single_take": True}
+        return {r["id"]: r for r in checks.run_free(measure.measure(out), spec)}
+
+    def test_a_picture_held_by_its_timestamps_is_frozen(self):
+        moving = ("-f", "lavfi", "-i", "testsrc2=size=360x640:rate=30:duration=6", "-vf")
+        held = self.clip("held", *moving, "select='not(between(t,2,3.5))'")     # one frame stays up 1.5 s
+        self.assertEqual(held["frozen"]["status"], "fail", held["frozen"])
+        uneven = self.clip("uneven", *moving, "select='not(between(t,2,4)*mod(n,2))'")      # half the rate
+        self.assertEqual(uneven["frozen"]["status"], "pass", uneven["frozen"])
+
+    def test_one_caption_does_not_make_a_still_opening_move(self):
+        still = "trim=end_frame=1,loop=loop=95:size=1,setpts=N/24/TB"
+        word = self.clip("word", "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=24", "-vf",
+                         f"{still},drawbox=x=80:y=400:w=200:h=60:color=white:t=fill:enable='gte(t,0.5)'")
+        self.assertEqual(word["opening_motion"]["status"], "fail", word["opening_motion"])
+
+    def test_a_change_of_color_alone_is_seen(self):
+        picture = ("-f", "lavfi", "-i", "color=0xc06020:size=360x640:rate=24:duration=3", "-vf")
+        shapes = ("drawbox=x=40:y=100:w=120:h=200:color=0x104080:t=fill,"
+                  "drawbox=x=200:y=400:w=100:h=90:color=white:t=fill")
+        steady = self.clip("steady", *picture, shapes)
+        self.assertEqual((steady["loop"]["status"], steady["color"]["status"]), ("pass", "pass"))
+        turned = self.clip("turned", *picture, f"{shapes},hue=h=90:enable='gt(t,1.5)'")     # same brightness
+        self.assertEqual((turned["loop"]["status"], turned["color"]["status"]), ("fail", "warn"))
+        splash = self.clip("splash", *picture,          # something of another color comes into view
+                           f"{shapes},drawbox=x=0:y=480:w=200:h=160:color=0x20a0c0:t=fill:enable='gt(t,1.5)'")
+        self.assertEqual(splash["color"]["status"], "pass", splash["color"])
+
+    def test_a_very_slow_drift_is_a_warning_not_a_failure(self):
+        def frozen(step, half_second):
+            moments = [(0.0, [step] + [half_second] * 11) for _ in range(144)]
+            m = {"info": {"duration": 6.0}, "rate": 24.0, "start": 0.0, "moments": moments}
+            return checks.check_frozen(m, {})["status"]
+
+        self.assertEqual(frozen(0.2, 1.5), "warn")           # creeping: more has changed the longer you wait
+        self.assertEqual(frozen(0.05, 0.05), "fail")         # one picture held
 
     def test_the_size_models_render_at_passes(self):
         for (width, height), expected in (((1280, 704), "pass"), ((720, 1280), "pass"), ((512, 512), "fail")):
@@ -226,6 +301,35 @@ class CasesTest(unittest.TestCase):
         other = synth.make("good", folder)                      # a new render with different sound
         other.replace(self.clip)
         self.assertNotIn("heard", cases.spec_for(self.clip))
+
+    def test_a_fitted_cut_is_judged_by_where_its_words_were_put(self):
+        folder = self.clip.parent
+        (folder / "run.json").write_text(json.dumps({"duration": 6, "aspect": "9:16"}))
+        (folder / "plan.json").write_text(json.dumps({"lines": [{"beat": "hook", "text": "Hi there",
+                                                                "pause_after": 0}]}))
+        final = folder / "final_joe.mp4"
+        shutil.copy(self.clip, final)
+        voice = media.extract_audio(self.clip, folder / "voice.wav", rate=44100)
+        sound = media.extract_audio(voice, folder / "stt_track.wav").read_bytes()
+        words = [{"word": "Hi", "start": 1.0, "end": 1.4}, {"word": "there", "start": 2.0, "end": 2.6},
+                 {"word": "gone", "start": 4.0, "end": 4.2}]                 # in no piece: left out of the cut
+        (folder / f"heard_track_{hashlib.sha1(sound).hexdigest()[:10]}.json").write_text(json.dumps(words))
+        before = time.time() - 60
+        for path in (voice, self.clip):
+            os.utime(path, (before, before))
+        os.utime(final, (before + 10, before + 10))
+        pieces = [{"src_start": 0.9, "src_end": 1.5, "at": 0.2, "tempo": 1.0},
+                  {"src_start": 1.9, "src_end": 2.7, "at": 3.0, "tempo": 2.0}]
+        report = folder / "sync_report.json"
+        report.write_text(json.dumps({"fitted": True, "pieces": pieces, "voice_source": "voice.wav"}))
+        spec = cases.spec_for(final)
+        self.assertEqual([(w["word"], w["start"], w["end"]) for w in spec["heard"]],
+                         [("Hi", 0.3, 0.7), ("there", 3.05, 3.35)])
+        self.assertTrue(spec["heard_placed"])
+        os.utime(report, (before, before))              # the record of an earlier cut: not the voice as it was
+        self.assertNotIn("heard", cases.spec_for(final))
+        report.write_text(json.dumps({"fitted": False, "pieces": []}))       # an unfitted cut plays the track
+        self.assertEqual([w["start"] for w in cases.spec_for(final)["heard"]], [1.0, 2.0, 4.0])
 
     def test_what_is_expected_comes_from_the_run_folder(self):
         folder = self.clip.parent

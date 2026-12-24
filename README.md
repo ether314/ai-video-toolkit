@@ -135,10 +135,10 @@ python vtest.py samples
 
 | Kind | Checks |
 |---|---|
-| Technical | length asked for, decoding, frozen, blank, flicker, unplanned cuts, sharpness, silence, clipping, fight-cut flow |
+| Technical | length asked for, decoding, frozen, blank, flicker, unplanned cuts, sharpness, color drift, silence, clipping, fight-cut flow |
 | Speech and captions | script heard, pace, cut-off last word, lip sync offset, caption placement |
 | Holds viewers | motion and sound in the first second, loop |
-| Looks fake (paid, or your own eyes) | limbs, hands, teeth, faces, same subject throughout, garbled text, morphing, physics |
+| Looks fake (paid, or your own eyes) | limbs, hands, teeth, faces, same subject throughout, garbled text, morphing, things appearing or vanishing, parts turning soft, physics |
 | Format for TikTok | shape and size, black bars, loudness, length |
 
 Each video gets separate answers. **Broken** comes from the technical, speech and looks checks, plus anything you

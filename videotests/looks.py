@@ -22,6 +22,8 @@ DEFECTS = {
     "identity": "Same person or character throughout",
     "text": "No garbled text",
     "morphing": "Nothing melts or morphs",
+    "objects": "Nothing pops in, vanishes, multiplies or is missing parts",
+    "blur": "No part turns soft or smeared",
     "physics": "Contact and physics make sense",
 }
 MAX_FRAMES = 12
@@ -51,7 +53,7 @@ SCHEMA = {
     },
 }
 
-SYSTEM = """You review still frames from an AI-generated video before it is posted. Report only defects you can actually see in a frame, each with the frame number. "major" means an ordinary viewer scrolling on a phone would notice it; "minor" means only a careful look finds it. "body" covers extra, missing, merged or impossibly bent limbs. Do not report style choices, motion blur, or a change the creator asked for (listed under "intended"). For "identity", compare how the subject looks from frame to frame and against the reference picture if one is given: hair, facial features, clothing and proportions. Never say or guess who anyone is. An empty findings list is a good answer when the frames are clean."""
+SYSTEM = """You review still frames from an AI-generated video before it is posted. Report only defects you can actually see in a frame, each with the frame number. "major" means an ordinary viewer scrolling on a phone would notice it; "minor" means only a careful look finds it. "body" covers extra, missing, merged or impossibly bent limbs. Do not report style choices, motion blur, or a change the creator asked for (listed under "intended"). "objects" covers people, things and background items that appear, disappear, duplicate, split, or change shape or color with no visible cause, or lack parts they should have: compare neighboring frames and give the first frame where it differs. "blur" is a face, hand or other part that turns soft or smeared in some frames while sharp in others, without moving fast enough to explain it. For "identity", compare how the subject looks from frame to frame and against the reference picture if one is given: hair, facial features, clothing and proportions. Never say or guess who anyone is. An empty findings list is a good answer when the frames are clean."""
 
 
 def frame_times(duration: float, count: int = MAX_FRAMES) -> list[float]:
