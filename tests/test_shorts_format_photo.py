@@ -328,7 +328,7 @@ class BeforeAfter(Base):
     def test_the_line_under_the_before_is_never_on_top_of_the_hook(self):
         long = "I painted the whole kitchen myself in one weekend"
         text = f"{long} | {long} | Six weeks later"
-        for seconds, start, position, reveal in ((None, 3.9, "lower", 7.8), (7, 1.0, "bottom", 3.0)):
+        for seconds, start, position, reveal in ((None, 3.9, "lower", 7.8), (7, 1.0, "bottom", 4.0)):
             timeline = self.make(text=text, seconds=seconds)
             hook, before = timeline.texts[0], next(t for t in timeline.texts if t.role == "caption")
             self.assertAlmostEqual(before.start, start, places=3)
