@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import numpy as np
 from PIL import Image, ImageDraw
 
-from shorts import originality
+from shorts import models, originality
+from shorts.vision import text
 from shorts.media import Media
 from shorts.report import run_checks
 from shorts_media import ffmpeg
@@ -55,6 +56,39 @@ def video(path: Path, pictures: list, *, each: float = 2.0, size: str = f"{W}x{H
     ffmpeg(*inputs, "-filter_complex", graph, "-map", out, "-c:v", "libx264", "-preset", "ultrafast",
            "-crf", str(crf), "-pix_fmt", "yuv420p", str(path))
     return path
+
+
+def moving(path: Path, seconds: float = 4.0, fps: int = 12) -> Path:
+    """Footage in which things move on their own: blocks crossing each other over a still ground."""
+    rng = np.random.default_rng(5)
+    frames = path.with_suffix("")
+    frames.mkdir()
+    ground = Image.fromarray(rng.integers(40, 200, (8, 5, 3), dtype=np.uint8)).resize((W, H), Image.BICUBIC)
+    for i in range(int(seconds * fps)):
+        image = ground.copy()
+        draw = ImageDraw.Draw(image)
+        for k in range(8):
+            x = (30 * k + i * (7 + 3 * k)) % (W - 50) if k % 2 else (W - 60 - i * (5 + 2 * k) - 20 * k) % (W - 50)
+            y = 40 + 52 * k + (i * (k - 3) * 3) % 40
+            draw.ellipse([x, y, x + 55, y + 55], fill=((60 * k) % 255, 255 - 30 * k, (110 * k) % 255))
+        image.save(frames / f"{i:03}.png")
+    ffmpeg("-framerate", str(fps), "-i", str(frames / "%03d.png"), "-c:v", "libx264", "-preset", "ultrafast",
+           "-pix_fmt", "yuv420p", str(path))
+    return path
+
+
+def plan(pictures: list, texts: list = (), tracks: list = ()) -> dict:
+    return {"timeline": {"clips": [{"src": str(src), "start": 2 * i, "duration": 2} for i, src in enumerate(pictures)],
+                         "texts": [{"text": value, "start": 0, "duration": 1, "role": role} for role, value in texts],
+                         "tracks": [{"src": "a.wav", "role": role} for role in tracks]}}
+
+
+def no_models(*_):
+    raise models.ModelUnavailable("no model in this test")
+
+
+STORY = ("caption", "My grandmother kept every ticket stub from forty years of trains, and last winter we "
+                    "finally learned why she saved them")
 
 
 class Case(unittest.TestCase):
@@ -158,6 +192,73 @@ class Reuse(Case):
         self.history.write_text("[]", encoding="utf-8")
         result = self.result(self.make("any", [1]))
         self.assertEqual(result.status, "error", result.message)
+
+
+class Narrative(Case):
+    CHECK = "originality.narrative"
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(models, "fetch", no_models)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def show(self) -> Path:
+        path = self.folder / "show.mp4"
+        return path if path.is_file() else self.make("show", [1, 2, 3])
+
+    def test_a_silent_photo_slideshow_with_a_title_only(self):
+        meta = plan(["a.jpg", "b.jpg", "c.jpg"], [("hook", "My trip 2026"), ("cta", "Follow for more of these " * 4)],
+                    ["music"])
+        result = self.result(self.show(), meta=meta)
+        self.assertEqual((result.status, result.measured), ("warn", 2), result.message)
+        result = self.result(self.show(), meta=meta, platform="shorts")
+        self.assertEqual(result.status, "fail", result.message)
+
+    def test_story_text_or_a_voice_track_is_enough(self):
+        stills = ["a.jpg", "b.jpg", "c.jpg"]
+        told = self.result(self.show(), meta=plan(stills, [STORY]), platform="shorts")
+        self.assertEqual(told.status, "pass", told.message)
+        spoken = self.result(self.show(), meta=plan(stills, tracks=["music", "voice"]), platform="shorts")
+        self.assertEqual((spoken.status, spoken.message), ("pass", "a narrated slideshow"))
+
+    def test_a_script_nobody_speaks_is_not_narration(self):
+        meta = {**plan(["a.jpg", "b.jpg"], tracks=["music"]), "script": STORY[1]}
+        self.assertEqual(self.result(self.show(), meta=meta).status, "warn")
+
+    def test_a_plan_of_footage_is_not_a_slideshow(self):
+        result = self.result(self.show(), meta=plan(["a.mp4", "b.mp4", "c.jpg"]), platform="shorts")
+        self.assertEqual((result.status, result.message), ("pass", "not a slideshow"))
+
+    def test_pictures_held_and_zoomed_are_found_without_a_plan(self):
+        zoomed = self.folder / "zoomed.mp4"
+        inputs, chains = [], []
+        for i, seed in enumerate([1, 2, 3]):
+            inputs += ["-i", str(scene(self.folder, seed))]
+            chains.append(f"[{i}:v]scale={W * 4}:{H * 4},zoompan=z='1+0.004*on':x='iw/2-iw/zoom/2':"
+                          f"y='ih/2-ih/zoom/2':d=30:s={W}x{H}:fps=12,setsar=1[v{i}]")
+        ffmpeg(*inputs, "-filter_complex", ";".join(chains) + ";[v0][v1][v2]concat=n=3[out]", "-map", "[out]",
+               "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(zoomed))
+        with mock.patch.object(text, "find", return_value=[]):
+            for path in (zoomed, self.show()):
+                result = self.result(path, platform="shorts")
+                self.assertEqual(result.status, "fail", f"{path.name}: {result.message}")
+
+    def test_without_the_reading_model_it_is_skipped(self):
+        result = self.result(self.show(), platform="shorts")
+        self.assertEqual(result.status, "skip", result.message)
+
+    def test_words_read_off_the_picture_count(self):
+        sample = text.Sample(0.0, None, (object(),))
+        line = text.Line(STORY[1], 0.9)
+        with mock.patch.object(text, "find", return_value=[sample]), mock.patch.object(text, "Reader") as reader:
+            reader.return_value.read.return_value = line
+            result = self.result(self.show(), platform="shorts")
+        self.assertEqual(result.status, "pass", result.message)
+
+    def test_moving_footage_is_not_a_slideshow(self):
+        result = self.result(moving(self.folder / "moving.mp4"), platform="shorts")
+        self.assertEqual((result.status, result.message), ("pass", "not a slideshow"))
 
 
 if __name__ == "__main__":
