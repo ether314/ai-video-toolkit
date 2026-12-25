@@ -156,7 +156,8 @@ def _strongest(media, total: float, length: float):
     runs_on = len(sound) / SAMPLE_RATE > total + 0.05        # then the end of the picture is a join too
     for _, start in sorted(ranked):
         end = start + length
-        if clean(start) and clean(min(end, total)) if end < total - 0.05 or runs_on else clean(start):
+        joins_after = end < total - 0.05 or runs_on
+        if clean(start) and (not joins_after or clean(min(end, total))):
             return start
     return None
 
