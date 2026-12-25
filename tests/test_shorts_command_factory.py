@@ -273,7 +273,7 @@ class Factory(Base):
         scandir = os.scandir
 
         def refuse(path="."):               # chmod does not stop root
-            if Path(path) == locked:
+            if path == str(locked):      # rmtree hands it a file descriptor
                 raise PermissionError(13, "Permission denied", str(path))
             return scandir(path)
 
