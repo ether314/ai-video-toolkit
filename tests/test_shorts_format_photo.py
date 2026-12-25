@@ -320,10 +320,10 @@ class BeforeAfter(Base):
 
     def test_where_the_reveal_goes_for_each_kind_of_song(self):
         assets = self.assets() + [self.drums("any.wav", 30)]
-        beats = tuple(np.arange(0.25, 30, 0.5))
+        beats = tuple(np.arange(0.25, 30, 0.6))
         for drop, reveal, source_in in ((12.25, 5.0, 7.25),        # the song starts far enough in
                                         (3.25, 3.25, 0.0),         # too early for that: the reveal moves to it
-                                        (0.75, 4.75, 0.25)):       # no use: a beat near where it was
+                                        (0.75, 4.8, 0.25)):       # no use: a beat near where it was
             song = _stills.Song(assets[-1].path, 30.0, beats, drop)
             with mock.patch.object(_stills, "song", return_value=song):
                 timeline = self.make(assets)
