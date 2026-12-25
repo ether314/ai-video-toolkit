@@ -200,15 +200,15 @@ class PacingFixTest(unittest.TestCase):
         self.assertAlmostEqual(440, pitch(self.out), delta=3)
 
     def test_a_video_is_sped_up_only_once(self):
-        slow = film(self.tmp / "slow.mp4", [(MOVING, 3), (color("blue"), 7), (MOVING, 3), (color("red"), 3)], "1")
-        outcome = improve(slow, self.tmp / "once-work", meta={})
-        self.assertEqual(1, outcome.applied.count("pacing.speed_up"), outcome.rejected)
-        # both still stretches at 1.25x and no faster: 3 + 7/1.25 + 3 + 3/1.25
-        self.assertGreaterEqual(Media(outcome.path).duration, 14 - 0.2)
-        self.assertFalse(apply("pacing.speed_up", outcome.path, self.out))
+        slow = film(self.tmp / "slow.mp4", [(MOVING, 3), (color("blue"), 7)], "1")
+        self.assertTrue(apply("pacing.speed_up", slow, self.out))
+        self.assertEqual("warn", status(checks.static_stretch, self.out))        # still slow, but at its limit
+        self.assertAlmostEqual(3 + 7 / 1.25, Media(self.out).duration, delta=0.2)
+        again = self.tmp / "once-again.mp4"
+        self.assertFalse(apply("pacing.speed_up", self.out, again))
         reframed = self.tmp / "once-punched.mp4"
-        self.assertTrue(apply("pacing.punch_in", outcome.path, reframed))        # the mark survives a re-encode
-        self.assertFalse(apply("pacing.speed_up", reframed, self.out))
+        self.assertTrue(apply("pacing.punch_in", self.out, reframed))            # the mark survives a re-encode
+        self.assertFalse(apply("pacing.speed_up", reframed, again))
 
     def test_quiet_sound_is_still_something_to_hear(self):
         soft = film(self.tmp / "soft.mp4", [(MOVING, 5), (color("blue"), 3)], "if(lt(t,5),1,0.03)")  # 30 dB under
