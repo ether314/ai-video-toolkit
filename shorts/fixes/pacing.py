@@ -6,7 +6,9 @@
     pacing.punch_in    a still stretch or a long shot gets a tighter framing for every other piece of it. The sound
                        and the length stay as they are; each such stretch starts wide, and the video ends wide
     pacing.speed_up    plays still stretches, a lull in the middle and a dragging ending faster, up to
-                       max_rate_sound where there is something to hear. The pitch does not change (ffmpeg's atempo)
+                       max_rate_sound where there is something to hear, however quiet (anything over -60 dB). The
+                       pitch does not change (ffmpeg's atempo). Once per video, so the rates never multiply: the
+                       file it writes says so in its comment tag. Nothing is sped up below delivery.duration's min_s
 
 What the video's plan (the timeline in its meta) says is respected. A text of the plan is never reframed. Nothing is
 cut or sped up before the plan's last text has left the screen, so the plan's times stay true, and not at all when
@@ -19,7 +21,7 @@ All numbers are guesses to tune on real results, overridable in platforms.json:
                        the loud parts is quiet), max_share 0.5 (a video that would lose more is left alone: that is
                        not a video with pauses). Nothing is cut below delivery.duration's min_s
     pacing.punch_in    zoom 1.15
-    pacing.speed_up    max_rate 2.0 (quiet stretches), max_rate_sound 1.25
+    pacing.speed_up    max_rate 2.0 (stretches with nothing to hear), max_rate_sound 1.25
 """
 from __future__ import annotations
 
@@ -36,6 +38,8 @@ from vlogkit.media import run
 
 BLOCK_S = 0.02
 NO_SOUND_DB = -50.0              # a file whose loud parts are under this holds nothing to hear
+SILENCE_DB = -60.0               # a stretch with no block over this may be played at max_rate
+SPED_UP = "shorts-speed-up"      # in the comment tag of a video whose pace was already raised
 SHORTEST_CUT_S = 0.2
 FADE_S = 0.008                   # on each side of a join, against clicks
 HDR = ("smpte2084", "arib-std-b67")
@@ -73,23 +77,30 @@ def _retime_from(media) -> float | None:
 
 # --------------------------------------------------------------------------- the sound
 
-def _quiet(media):
-    """One flag for each BLOCK_S of sound, true where it is quiet; None when there is nothing to hear at all."""
+def _levels(media):
+    """The level in dB of each BLOCK_S of sound; empty when there is none."""
     def make():
         import numpy as np
 
         sound = media.samples()
         width = round(BLOCK_S * SAMPLE_RATE)
         count = len(sound) // width
-        if not count:
-            return None
         power = (sound[:count * width].astype(np.float64) ** 2).mean(axis=1).reshape(count, width).mean(axis=1)
-        level = 10 * np.log10(power + 1e-12)
-        loud = np.percentile(level, 95)
-        if loud < NO_SOUND_DB:
-            return None
-        return level < loud - media.spec.get("pacing.jump_cuts", "quiet_db", 25.0)
-    return media.cached("pacing.quiet", make)
+        return 10 * np.log10(power + 1e-12)
+    return media.cached("pacing.levels", make)
+
+
+def _quiet(media):
+    """One flag for each BLOCK_S of sound, true where it is quiet; None when there is nothing to hear at all."""
+    import numpy as np
+
+    level = _levels(media)
+    if not len(level):
+        return None
+    loud = np.percentile(level, 95)
+    if loud < NO_SOUND_DB:
+        return None
+    return level < loud - media.spec.get("pacing.jump_cuts", "quiet_db", 25.0)
 
 
 def _pauses(media, total: float) -> list[tuple]:
@@ -149,9 +160,9 @@ def _either(spans: list) -> str:
     return f"({_either(spans[:half])}+{_either(spans[half:])})"
 
 
-def _retime(media, out, parts: list[tuple]) -> None:
+def _retime(media, out, parts: list[tuple], comment: str | None = None) -> None:
     """Write the `parts` (start, end, rate) of the video one after another; end None runs to the end of the file.
-    Picture and sound are cut at the same frame boundaries."""
+    Picture and sound are cut at the same frame boundaries. `comment` replaces the file's comment tag."""
     fps = media.video.fps or 30.0
     width, height = _even(media)
     heard = media.audio is not None
@@ -181,7 +192,10 @@ def _retime(media, out, parts: list[tuple]) -> None:
     graph.append("".join(f"[p{i}]" + (f"[q{i}]" if heard else "") for i in range(count))
                  + f"concat=n={count}:v=1:a={int(heard)}[joined]" + ("[a]" if heard else ""))
     graph.append("[joined]format=yuv420p[v]")
-    _encode(media, out, ";".join(graph), ["-map", "[a]", *_sound_args("aac")] if heard else [])
+    extra = ["-map", "[a]", *_sound_args("aac")] if heard else []
+    if comment:
+        extra += ["-metadata", f"comment={comment}"]
+    _encode(media, out, ";".join(graph), extra)
 
 
 # --------------------------------------------------------------------------- the fixes
@@ -292,16 +306,18 @@ def punch_in(media, out):
      addresses=("pacing.static_stretch", "pacing.mid_lull", "pacing.dead_ending"))
 def speed_up(media, out):
     floor = _retime_from(media)
-    if floor is None:
+    tags = {key.lower(): value for key, value in media.probe.get("format", {}).get("tags", {}).items()}
+    comment = str(tags.get("comment") or "")
+    if floor is None or SPED_UP in comment:     # ffmpeg hands the tag on through later re-encodes
         return False
     total = shots.duration(media)
-    quiet = _quiet(media)
+    levels = _levels(media)
     wanted = []
     for stretch, most in _slow(media):
         start = max(stretch.start, floor)
         if start >= stretch.end:
             continue
-        silent = quiet is None or bool(quiet[int(start / BLOCK_S):int(stretch.end / BLOCK_S)].all())
+        silent = bool((levels[int(start / BLOCK_S):int(stretch.end / BLOCK_S)] <= SILENCE_DB).all())
         cap = media.spec.get("pacing.speed_up", "max_rate" if silent else "max_rate_sound", 2.0 if silent else 1.25)
         rate = min(cap, (stretch.end - start) / (most * 0.9))     # a little under: stretches are measured in steps
         if rate >= 1.05:
@@ -312,6 +328,9 @@ def speed_up(media, out):
     edges = sorted({0.0, total, *(edge for start, end, _ in wanted for edge in (start, end))})
     parts = [[start, end, max((rate for first, last, rate in wanted if first <= start and end <= last), default=1.0)]
              for start, end in zip(edges, edges[1:])]
+    saved = sum((end - start) * (1 - 1 / rate) for start, end, rate in parts)
+    if total - saved < media.spec.get("delivery.duration", "min_s", 6.0):
+        return False
     parts[-1][1] = None
-    _retime(media, out, [tuple(part) for part in parts])
+    _retime(media, out, [tuple(part) for part in parts], f"{comment} {SPED_UP}".strip())
     return True
