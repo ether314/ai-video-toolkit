@@ -24,6 +24,7 @@ except ImportError:
 
 from shorts import platforms, postkit
 from shorts.cli import main
+from shorts.report import run_checks
 from shorts.timeline import Clip, Text, Timeline
 
 if HAVE:
@@ -120,6 +121,54 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(post.credit_records, ["y.wav", "z.wav", "AC/DC, CC0", "https://example.com/a/b",
                                                {"file": "c.mp4", "url": "https://example.com/c"}])
         self.assertEqual(post.credits[:2], ["y.wav", "z.wav"])
+
+    def test_an_asset_record_or_an_ai_persona_marks_the_video_as_ai(self):
+        for meta in ({"assets": [{"path": "/a/b.mp4", "ai_generated": True}]}, {"ai_persona": True},
+                     {"ai_generated": False, "ai_persona": True},
+                     {"timeline": {"clips": [], "meta": {"assets": [{"path": "v.wav", "ai_generated": True}]}}}):
+            post = postkit.read_post(meta, ROOT, {"ai_generated": False})
+            self.assertTrue(post.ai_generated, meta)
+            self.assertIn("the video's own data says it is AI-made, so the AI label stays on", post.notes, meta)
+        self.assertTrue(postkit.read_post({"ai_persona": True}, ROOT).carried["ai_persona"])
+
+    def test_records_say_not_ai_only_together(self):
+        read = postkit.read_post
+        plan = {"clips": [{"src": "/a/one.mp4", "start": 0, "duration": 1},
+                          {"src": "/a/two.mp4", "start": 1, "duration": 1}]}
+        one, two = ({"path": f"/a/{name}.mp4", "ai_generated": False} for name in ("one", "two"))
+        self.assertIsNone(read({"ai_persona": False}, ROOT).ai_generated)
+        self.assertIsNone(read({"timeline": plan, "assets": [one]}, ROOT).ai_generated)
+        self.assertIsNone(read({"assets": [one, {"path": "/a/x.wav"}]}, ROOT).ai_generated)
+        self.assertIsNone(read({"credits": [one, {"path": "/a/x.wav"}]}, ROOT).ai_generated)
+        self.assertFalse(read({"timeline": plan, "assets": [one, two]}, ROOT).ai_generated)
+
+    def test_marks_that_cannot_be_read_are_said(self):
+        for meta in ({"ai_persona": "perhaps"}, {"assets": "a.mp4"}, {"assets": [{"ai_generated": "partly"}]}):
+            post = postkit.read_post(meta, ROOT, {"ai_generated": False})
+            self.assertTrue(post.ai_unread, meta)
+            self.assertTrue(any(n.startswith("SKIPPED") for n in post.notes), meta)
+
+    def test_files_sharing_a_name_stay_apart_in_the_kit(self):
+        plan = {"clips": [{"src": "/a/clip.mp4"}, {"src": "/b/clip.mp4"}], "tracks": [{"src": "C:\\me\\song.wav"}],
+                "texts": [{"text": "/r/cats"}]}
+        meta = {"timeline": plan, "assets": [{"path": "/b/clip.mp4"}, {"path": "/c/clip.mp4"}],
+                "credits": [{"filename": "song.wav", "url": "https://example.com/song.wav"}]}
+        post = postkit.read_post(meta, ROOT)
+        carried = post.carried["timeline"]
+        self.assertEqual([c["src"] for c in carried["clips"]], ["1/clip.mp4", "2/clip.mp4"])
+        self.assertEqual([a["path"] for a in post.carried["assets"]], ["2/clip.mp4", "3/clip.mp4"])
+        self.assertEqual(carried["tracks"], [{"src": "song.wav"}])
+        self.assertEqual(carried["texts"], [{"text": "/r/cats"}])
+        self.assertEqual(post.credit_records, [{"filename": "song.wav", "url": "https://example.com/song.wav"}])
+
+    def test_a_short_number_is_not_a_hashtag(self):
+        post = postkit.Post(caption="The #1 reason, since #2026", hashtags=["7", "a", "b", "c", "d"])
+        fitted = postkit.fit(post, "reels")
+        self.assertEqual(fitted.text, "The #1 reason, since #2026\n\n#a #b #c #d")
+        self.assertEqual(fitted.hashtags, ["2026", "a", "b", "c", "d"])
+        self.assertEqual(fitted.notes, ["#7 left off: a short number is not a hashtag"])
+        over = postkit.fit(postkit.Post(caption="#a #b #c #d #e #f then #1"), "reels")
+        self.assertEqual(over.text, "#a #b #c #d #e f then #1")
 
     def test_folder_names_are_safe(self):
         self.assertEqual(postkit.slug("../../Wait, WHAT?!  "), "wait-what")
@@ -297,6 +346,98 @@ class KitTest(unittest.TestCase):
         with mock.patch.object(postkit, "contact_sheet", side_effect=RuntimeError("boom")):
             self.assertEqual(self.kit()[0], 2)
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def compliance(self, **meta):
+        """Kits the video with `meta` as its sidecar. Returns the kit, its video.meta.json, and the compliance
+        answers of its report and of checking its video again, without post_limits."""
+        self.sidecar.write_text(json.dumps(meta), encoding="utf-8")
+        kit = postkit.build(self.good, self.out, day=date(2026, 12, 24))
+        again = run_checks(postkit.Media(kit.folder / "video.mp4"), only=["compliance"])
+        first, second = ({i: (r.status, r.message) for i, r in report.results.items()
+                          if i.startswith("compliance.") and i != "compliance.post_limits"}
+                         for report in (kit.report, again))
+        self.assertEqual(first, second, meta)
+        return kit, json.loads((kit.folder / "video.meta.json").read_text(encoding="utf-8")), second
+
+    def test_the_kits_video_checks_the_same_as_the_kit_said(self):
+        song = {"path": str(self.folder / "song.wav"), "source": "me", "license": "CC0", "ai_generated": True}
+        kit, known, checks = self.compliance(assets=[song])
+        self.assertEqual(known["assets"], [{**song, "path": "song.wav"}])
+        self.assertTrue(known["ai_generated"])
+        self.assertTrue(known["ai_disclosure"])
+        self.assertEqual((checks["compliance.ai_disclosure"][0], checks["compliance.rights"][0]), ("pass", "pass"))
+
+        _, known, checks = self.compliance(assets=[song], ai_disclosure=False)
+        self.assertIs(known["ai_disclosure"], False)
+        self.assertEqual(checks["compliance.ai_disclosure"][0], "fail")
+
+        _, known, checks = self.compliance(ai_persona=True, say="You should buy this stock.")
+        self.assertIs(known["ai_persona"], True)
+        self.assertEqual(checks["compliance.expert_advice"][0], "fail")
+
+        _, known, checks = self.compliance(script="This just in: it works.", say="Watch.", narration="Look.")
+        self.assertEqual(checks["compliance.deceptive_wording"][0], "warn")
+
+    def test_the_kit_keeps_the_timeline_without_local_paths(self):
+        # two different files of one name, only one of them on record: cut to bare names it would cover both
+        clips = [Clip(str(self.folder / side / "clip.mp4"), start=start, duration=3.5)
+                 for start, side in ((0, "a"), (3.5, "b"))]
+        timeline = Timeline(clips=clips).to_dict()
+        record = {"path": clips[0].src, "source": "me", "license": "CC0", "ai_generated": False}
+        saved = self.folder / "plan.json"
+        saved.write_text(json.dumps(timeline), encoding="utf-8")
+        for plan in (timeline, saved.name):
+            kit, known, checks = self.compliance(timeline=plan, assets=[record])
+            self.assertEqual([c["src"] for c in known["timeline"]["clips"]], ["1/clip.mp4", "2/clip.mp4"])
+            self.assertNotIn(str(self.folder), (kit.folder / "video.meta.json").read_text(encoding="utf-8"))
+            self.assertEqual(checks["compliance.rights"][0], "fail")
+            self.assertEqual(checks["compliance.ai_disclosure"][0], "skip")
+            self.assertNotIn("ai_generated", known)
+        # an unread plan or mark: it is left out, and no record's "no" travels on in its place
+        for unread in ({"timeline": "gone.json", "ai_generated": False}, {"ai_generated": ["voice"]}):
+            kit, known, checks = self.compliance(**unread, assets=[record], credits=[record])
+            self.assertNotIn("timeline", known, unread)
+            self.assertNotIn("ai_generated", known, unread)
+            self.assertNotIn("ai_generated", known["assets"][0], unread)
+            self.assertNotIn("ai_generated", known["credits"][0], unread)
+            self.assertEqual(checks["compliance.ai_disclosure"][0], "skip", unread)
+            self.assertEqual(checks["compliance.rights"][0], "pass", unread)
+
+    def test_a_kit_of_a_kit_never_makes_unread_data_a_plain_not_ai(self):
+        record = {"path": "v.wav", "ai_generated": False}
+        plan = {"clips": [], "meta": {"ai_generated": False, "assets": [record], "credits": [record]}}
+        (self.folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        for timeline in (plan, "plan.json"):
+            kit, known, _ = self.compliance(ai_generated="maybe", timeline=timeline)
+            self.assertEqual(known["timeline"]["meta"], {"assets": [{"path": "v.wav"}], "credits": [{"path": "v.wav"}]})
+            again = postkit.build(kit.folder / "video.mp4", self.out, day=date(2026, 12, 24))
+            self.assertIsNone(again.post.ai_generated, timeline)
+            self.assertNotIn("Declared as not AI-made", (again.folder / "post.md").read_text(encoding="utf-8"))
+
+    def test_a_script_is_still_checked_when_other_words_are_said(self):
+        advice = "You should buy this stock now."
+        planned = {"timeline": {"clips": [], "meta": {"say": "Watch."}}}
+        for given, meta in (({"say": "Watch."}, {}), (None, planned)):
+            self.sidecar.write_text(json.dumps({"script": advice, "ai_persona": True, **meta}), encoding="utf-8")
+            kit = postkit.build(self.good, self.out, given=given, day=date(2026, 12, 24))
+            known = json.loads((kit.folder / "video.meta.json").read_text(encoding="utf-8"))
+            self.assertEqual((known["say"], known["script"]), ("Watch.", advice), meta)
+            again = run_checks(postkit.Media(kit.folder / "video.mp4"), only=["compliance"])
+            for report in (kit.report, again):
+                self.assertEqual(report.results["compliance.expert_advice"].status, "fail", meta)
+
+    def test_post_limits_are_judged_on_the_text_that_is_posted(self):
+        caption = "word " * 500 + "#a #b #c #d #e #f #g"
+        kit, known, _ = self.compliance(title="Long title " * 20, caption=caption, ai_generated=False)
+        self.assertEqual(known["caption"], caption)
+        result = kit.report.results["compliance.post_limits"]
+        self.assertEqual(result.status, "pass", result.message)
+        self.assertEqual(result.measured["hashtags"], 5)
+        self.assertLessEqual(result.measured["caption_chars"], 2200)
+        self.assertTrue(kit.ready, kit.report.ids("fail", "error"))
+        self.assertNotIn("NOT READY", (kit.folder / "post.md").read_text(encoding="utf-8"))
+        for note in ("caption shortened to fit 2200 characters", "hashtags cut from 7 to 5"):
+            self.assertIn(f"TikTok: {note}", kit.notes)
 
     def test_the_command_line_wins_over_the_sidecar(self):
         code, out = self.kit("--title", "Another name", "--format", "loop", "--not-ai")

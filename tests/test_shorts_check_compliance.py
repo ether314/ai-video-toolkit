@@ -178,6 +178,7 @@ class PostLimitsTest(Case):
     def test_a_rank_is_not_a_hashtag(self):
         meta = {"caption": "The #1 pick of #2026 #a#b"}
         self.assertEqual(self.result("post_limits", meta).measured["hashtags"], 3)
+        self.assertEqual(self.result("post_limits", {"caption": "Yes", "hashtags": ["1", "a"]}).measured["hashtags"], 1)
 
     def test_caption_length_counts_emoji_twice_and_the_tags_posted_with_it(self):
         self.assertEqual(self.status("post_limits", {"caption": "x" * 2201}, "tiktok"), "fail")
