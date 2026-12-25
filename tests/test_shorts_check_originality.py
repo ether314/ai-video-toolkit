@@ -261,5 +261,69 @@ class Narrative(Case):
         self.assertEqual((result.status, result.message), ("pass", "not a slideshow"))
 
 
+def mark(path: Path, at: tuple, *, words: str = "@someone.else", alpha: int = 255) -> Path:
+    """A handle as another app would stamp it."""
+    image = Image.new("RGBA", (W, H))
+    ImageDraw.Draw(image).text(at, words, fill=(255, 255, 255, alpha), font_size=20, stroke_width=1,
+                               stroke_fill=(0, 0, 0, alpha))
+    image.save(path)
+    return path
+
+
+class Watermark(Case):
+    CHECK = "originality.watermark"
+
+    def marked(self, name: str, at: tuple, seeds: list = (1, 2, 3, 4), **options) -> Path:
+        stamp = {key: options.pop(key) for key in ("words", "alpha") if key in options}
+        return self.make(name, list(seeds), each=1.0, overlay=mark(self.folder / f"{name}.png", at, **stamp),
+                         **options)
+
+    def test_a_handle_that_stays_through_cuts_fails_and_is_placed(self):
+        for name, at, corner in (("top", (10, 22), "top left"), ("low", (135, 410), "bottom right")):
+            result = self.result(self.marked(name, at))
+            self.assertEqual((result.status, result.measured), ("fail", [corner]), result.message)
+
+    def test_a_see_through_mark_over_one_cut_and_a_reencode(self):
+        result = self.result(self.marked("faint", (10, 30), seeds=[5, 6], alpha=170, crf=32))
+        self.assertEqual(result.status, "fail", result.message)
+
+    def test_a_mark_that_changes_corner_halfway(self):
+        first = self.marked("hop-a", (10, 22), seeds=[1, 2, 3])
+        second = self.marked("hop-b", (135, 410), seeds=[4, 5, 6])
+        both = self.folder / "hop.mp4"
+        ffmpeg("-i", str(first), "-i", str(second), "-filter_complex", "[0:v][1:v]concat=n=2[out]", "-map", "[out]",
+               "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(both))
+        result = self.result(both)
+        self.assertEqual(result.measured, ["top left", "bottom right"], result.message)
+
+    def test_clean_cuts_pass(self):
+        result = self.result(self.make("clean", list(range(1, 9)), each=1.0))
+        self.assertEqual((result.status, result.measured), ("pass", []), result.message)
+
+    def test_busy_textures_do_not_add_up_to_a_mark(self):
+        pictures = []
+        for seed in (1, 2, 3):
+            rng = np.random.default_rng(seed)
+            noise = Image.fromarray(rng.integers(0, 255, (H // 4, W // 4), dtype=np.uint8))
+            pictures.append(self.folder / f"noise{seed}.png")
+            noise.resize((W, H), Image.BICUBIC).save(pictures[-1])
+        for count in (2, 3):
+            path = video(self.folder / f"noise{count}.mp4", pictures[:count], each=1.0)
+            result = self.result(path)
+            self.assertEqual(result.status, "pass", result.message)
+
+    def test_words_in_the_middle_and_letterbox_bars_are_not_marks(self):
+        caption = self.marked("caption", (60, 200), words="POV: you made it")
+        self.assertEqual(self.result(caption).status, "pass")
+        boxed = video(self.folder / "boxed.mp4", [scene(self.folder, s) for s in (1, 2, 3)], each=1.0,
+                      extra=f",crop={W}:200,pad={W}:{H}:0:140")
+        self.assertEqual(self.result(boxed).status, "pass", self.result(boxed).message)
+
+    def test_one_shot_cannot_be_judged(self):
+        for path in (self.marked("still", (10, 22), seeds=[1]), moving(self.folder / "one-take.mp4")):
+            result = self.result(path)
+            self.assertEqual(result.status, "skip", result.message)
+
+
 if __name__ == "__main__":
     unittest.main()

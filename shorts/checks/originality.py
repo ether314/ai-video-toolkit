@@ -7,6 +7,8 @@ results, overridable in platforms.json, except reuse's 50%, which is the figure 
     originality.narrative   min_words 12 (different words of on-screen text that count as a story)
                             min_speech_s 2.0 (speech that counts as narration), still_share 0.8 (this much of the
                             running time on still pictures makes a slideshow), level "fail" on shorts, else "warn"
+    originality.watermark   edge 30 (of 255: how sharp a mark's outline is), survive 0.35 (share of the cuts it
+                            has to stay through)
 
 `reuse` compares with the history of delivered videos (shorts/originality.py: `shorts.py delivered add`). It is
 skipped, never passed, when there is no earlier post to compare with. The share is of the frames that can be
@@ -19,9 +21,16 @@ most, filling the video, and the words are read off the picture. Narration is a 
 heard in the sound (singing too, where no plan says it is music). A script in the meta that nobody speaks does not
 count. Skipped, never passed, when a model needed to hear or read is missing. YouTube names slideshows with little
 narrative as not monetizable, so it fails for shorts and warns elsewhere.
+
+`watermark` looks in the four corners (outside where this pipeline draws its own words) for sharp outlines that are
+at the same place on both sides of cuts between different pictures. It cannot read whose mark it is: your own logo
+in a corner is found too (`--skip originality.watermark`). A mark that moves from corner to corner is found where it
+stays through a cut. Without such a cut it is skipped, never passed. It does not see a mark that is very faint, in
+the middle of the picture, or inside footage that was letterboxed into the frame.
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 
@@ -36,6 +45,13 @@ SHOT_FPS = 4.0
 MIN_WORDS = 12
 MIN_SPEECH_S = 2.0
 STILL_SHARE = 0.8
+MARK_WIDTH = 270        # frames are searched for a mark this wide
+MARK_EDGE = 30.0
+MARK_SURVIVE = 0.35
+MARK_PIXELS = 30        # of outline, at MARK_WIDTH
+# (name, left, top, right, bottom) as shares of the frame: above and below the strict safe zone, where text is drawn
+CORNERS = (("top left", 0.0, 0.0, 0.45, 0.14), ("top right", 0.55, 0.0, 1.0, 0.14),
+           ("bottom left", 0.0, 0.70, 0.45, 1.0), ("bottom right", 0.55, 0.70, 1.0, 1.0))
 # a word of two letters or more; Chinese, Japanese and Korean are written without spaces, so each sign counts
 _WORD = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[^\W\d_\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2,}")
 
@@ -212,3 +228,82 @@ def reuse(media):
     if found.share > limit:
         return failed(message, measured=share, expected=expected)
     return passed(message, measured=share, expected=expected)
+
+
+# ------------------------------------------------------------------ watermark
+def _outlines(picture, edge: float):
+    """(gradient, shape (2, h, w), and where it is sharp)."""
+    import numpy as np
+
+    gradient = np.stack([np.diff(picture, axis=1, prepend=picture[:, :1]),
+                         np.diff(picture, axis=0, prepend=picture[:1])])
+    return gradient, np.hypot(*gradient) > edge
+
+
+def _different(before, after) -> bool:
+    """Whether most of the lit picture changed: else it is one scene, and whatever stays may belong to it."""
+    import numpy as np
+
+    lit = np.maximum(before, after) > 24
+    return bool(lit.any()) and float((np.abs(before - after)[lit] < 12).mean()) < 0.5
+
+
+def _lasting(media, edge: float, survive: float):
+    """(the outlines that stay through cuts, or None without a cut to tell by)."""
+    import numpy as np
+
+    _, frames = media.frames(fps=SHOT_FPS, width=MARK_WIDTH)
+    weights = np.array([0.114, 0.587, 0.299], np.float32)
+    small = [frame[::2, ::2].astype(np.float32) @ weights for frame in frames]
+    # one picture per shot: what moves in it is blurred away, what is laid over it stays sharp
+    stills = [np.median(frames[first:end].astype(np.float32) @ weights, axis=0)
+              for first, end in shots(small) if end - first >= 2]
+    votes, cuts = 0, 0
+    for before, after in zip(stills, stills[1:]):
+        if not _different(before, after):
+            continue
+        (one, sharp), (two, also) = _outlines(before, edge), _outlines(after, edge)
+        # the same outline, not merely an outline in both: textures cross by chance
+        alike = np.hypot(*(one - two)) < 0.5 * np.maximum(np.hypot(*one), np.hypot(*two))
+        votes, cuts = votes + (sharp & also & alike).astype(np.int32), cuts + 1
+    return votes >= max(1, math.ceil(survive * cuts)) if cuts else None
+
+
+def _marked(lasting) -> list[str]:
+    """The corners that hold something the size of a mark."""
+    import cv2
+    import numpy as np
+
+    height, width = lasting.shape
+    mask = lasting.astype(np.uint8)
+    # letterbox edges, dividers and progress bars are long straight lines; letters are not
+    lines = (cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, width // 2), np.uint8))
+             | cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((height // 5, 1), np.uint8)))
+    mask &= 1 - cv2.dilate(lines, np.ones((3, 3), np.uint8))
+    found = []
+    for name, left, top, right, bottom in CORNERS:
+        part = mask[int(top * height):int(bottom * height), int(left * width):int(right * width)]
+        # letters of one word, and a logo beside it, count together
+        count, labels = cv2.connectedComponents(cv2.dilate(part, np.ones((7, 9), np.uint8)))
+        for label in range(1, count):
+            rows, columns = np.nonzero((labels == label) & (part > 0))
+            if (len(rows) >= MARK_PIXELS and np.ptp(columns) >= 0.05 * width
+                    and 0.01 * height <= np.ptp(rows) <= 0.12 * height):
+                found.append(name)
+                break
+    return found
+
+
+@check("originality.watermark", category="compliance", summary="No mark in a corner that stays through cuts")
+def watermark(media):
+    edge = media.spec.get("originality.watermark", "edge", MARK_EDGE)
+    survive = media.spec.get("originality.watermark", "survive", MARK_SURVIVE)
+    lasting = _lasting(media, edge, survive)
+    if lasting is None:
+        return skipped("no cut between different pictures: a mark cannot be told from the scene")
+    found = _marked(lasting)
+    expected = "nothing in a corner that stays through cuts"
+    if found:
+        return failed(f"a mark stays in the {' and '.join(found)} corner through cuts: another platform's "
+                      "watermark or handle keeps a video from being recommended", measured=found, expected=expected)
+    return passed(measured=[], expected=expected)
