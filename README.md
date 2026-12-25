@@ -17,6 +17,7 @@ python shorts.py fix clip.mp4 -o better.mp4
 | `fightflow/` | Checks an action scene's plan before you pay for a render, then measures whether the cuts in the finished clip flow | Node |
 | `vlogkit/` + `vlog.py` | Turns one photo and a cloned voice into a 30-second vlog: script, voice, render, captions, repair | Python |
 | `editkit/` + `edit.py` | Cuts beat-synced TikTok edits from a song and a folder of clips | Python |
+| [`remix/`](remix/README.md) | Takes a video apart and remixes it (new music, voices, captions, a restyled picture), or makes one from a prompt. Runs in Docker | Python |
 | `fitvideo.py` | Splits big videos so they fit on GitHub, automatically on every commit, and joins them back | Python |
 | `tests/` | Runs the vlog pipeline against a local mock server, and tests `edit.py` and `fitvideo.py`, at no cost | Python |
 
@@ -53,6 +54,15 @@ What the Python tests cover:
 
 The Node tests cover the fight plan rules and the cut checker. They include measurements from a real render that was
 rejected for choppy cuts, which must keep failing.
+
+## Remix a video
+
+```bash
+docker compose -f remix/compose.yaml build
+docker compose -f remix/compose.yaml run --rm remix decompose inbox/<file>   # after putting it in remix/inbox/
+```
+
+See [remix/README.md](remix/README.md). Each feature has a skill in [`.claude/skills/`](.claude/skills) that an agent follows: `remix-decompose`, `blueprint`, `remix-cost`, `remix-music`, `remix-voices`, `remix-captions`, `remix-restyle`, `remix-make`, `remix-verify` and `remix-web`.
 
 ## Check a fight scene
 

@@ -41,3 +41,11 @@ jobs:
 
       - name: Fightflow tests
         run: node fightflow/test/run.cjs
+
+      # Remix pins different packages than the toolkit (headless OpenCV, numpy < 2.3), so it gets its own virtualenv.
+      - name: Remix tests
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          python -m venv /tmp/remix-venv
+          /tmp/remix-venv/bin/python -m pip install -r remix/requirements-test.txt
+          cd remix && PYTHONPATH=src /tmp/remix-venv/bin/python -m pytest -q
