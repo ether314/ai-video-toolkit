@@ -7,7 +7,9 @@ Muse performs the dialogue itself, so the Cartesia track is its voice reference 
 
 A Muse submission may be paid for once OpenRouter accepts it, even if its reply never arrives. So
 <label>.unconfirmed.json is written before the POST and removed only when the job id is saved or the
-request is refused (HTTP 4xx). While it is there, the step submits again only with --resubmit.
+request is refused (HTTP 4xx). While it is there, the step submits again only with --resubmit, and a
+refused resubmission leaves it as it was. It also stops `run`, in any folder, until `run --resubmit`
+has acknowledged it once.
 """
 from __future__ import annotations
 
@@ -282,11 +284,11 @@ def _unconfirmed(marker: Path) -> bool:
     return marker.is_file() and not marker.with_name(f"{label}.job.json").is_file()
 
 
-def _maybe_bought(marker: Path) -> str:
+def _maybe_bought(marker: Path, advice: str = "run the command with --resubmit.") -> str:
     return (
         "\nThis job may already be bought: a submission went out and no usable reply came back."
         "\nCheck openrouter.ai/activity before trying again. If it is not there, or you accept paying again,"
-        f"\nrun the command with --resubmit.  (marker: {marker})"
+        f"\n{advice}  (marker: {marker})"
     )
 
 
@@ -301,9 +303,27 @@ def _guard_unconfirmed(marker: Path, resubmit: bool) -> None:
 
 
 def guard_new_run(*, resubmit: bool) -> None:
-    """`run` starts a new folder each time, so it looks for unconfirmed jobs in all of them."""
+    """`run` starts a new folder each time, so it looks for unconfirmed jobs in all of them.
+    --resubmit acknowledges the ones it passes, so they do not stop a later `run`. Each marker stays:
+    submitting that episode again still takes --resubmit in its own folder."""
     for marker in sorted(RUNS_DIR.glob("*/*.unconfirmed.json")):
-        _guard_unconfirmed(marker, resubmit)
+        if not _unconfirmed(marker):
+            continue
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8"))
+        except ValueError:      # half-written: still unconfirmed
+            record = {}
+        if record.get("acknowledged"):
+            continue
+        if not resubmit:
+            label = marker.name.removesuffix(".unconfirmed.json")
+            say(_maybe_bought(marker, (
+                f"retry that episode (vlog.py {label} --run \"{marker.parent}\" --resubmit), or make a new one"
+                "\nby adding --resubmit to `run`, which is needed only once for this job."
+            )))
+            raise SystemExit(5)
+        Run(marker.parent).write_json(marker.name, {**record, "acknowledged": True})
+        say(f"  note: --resubmit: {marker.name} in {marker.parent.name} was never confirmed; it will not stop `run` again.")
 
 
 def _kept_note(run: Run, name: str) -> str:
@@ -333,6 +353,8 @@ def _generate(
         run.write_json(f"{label}.request.json", _redacted(payload))
         say(f"Submitting {duration}s to {st.muse_model} (voice reference: {mode})...")
         st.openrouter()     # a missing key must stop here, before anything counts as sent
+        # A refusal of this request says nothing about an earlier unconfirmed one, so keep that record.
+        earlier = marker.read_text(encoding="utf-8") if marker.is_file() else None
         attempt = {"at": datetime.now().isoformat(timespec="seconds"), "seconds": duration}
         run.write_json(marker.name, attempt)    # before the POST: a killed process leaves it behind too
         try:
@@ -342,7 +364,12 @@ def _generate(
                 run.write_json(marker.name, {**attempt, "error": str(err)})
                 say(f"\n{err}{_maybe_bought(marker)}")
                 raise SystemExit(5) from None
-            marker.unlink()                     # refused, so nothing was bought
+            if earlier is None:
+                marker.unlink()                 # refused, so nothing was bought
+            else:
+                marker.write_text(earlier, encoding="utf-8")
+                say("  note: an earlier submission of this step is still unconfirmed and may be bought "
+                    "(openrouter.ai/activity).\n  Submitting it again still takes --resubmit.")
             if err.status != 402:
                 raise
             say(f"\n{err}{GUIDE_CREDITS}")
@@ -439,9 +466,14 @@ def step_video(
             raise SystemExit(3) from None
         say(f"\n{err}\nContinuing without the voice reference, as requested (Muse will voice the speaker itself).")
         # No Claude call and no new prompt: nobody asked for either. video_prompt.txt stays as it is.
-        prompt = pb.without_audio_ref(prompt)
-        run.p("video_prompt.native_voice.txt").write_text(prompt, encoding="utf-8")
-        say("  sending your prompt with only the voice-reference wording changed (video_prompt.native_voice.txt).")
+        native = pb.without_audio_ref(prompt)
+        run.p("video_prompt.native_voice.txt").write_text(native, encoding="utf-8")
+        if native == prompt:
+            say("  no @Audio1 wording found, so your prompt is sent unchanged (video_prompt.native_voice.txt)."
+                "\n  Check it for mentions of an attached voice: none is attached.")
+        else:
+            say("  sending your prompt with only the voice-reference wording changed (video_prompt.native_voice.txt).")
+        prompt = native
         _generate(
             st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=None, audio_url=None,
             out_name="muse_raw.mp4", label="video",

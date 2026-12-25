@@ -111,7 +111,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--allow-native-voice", action="store_true")
     p.add_argument("--yes", action="store_true", help="skip spend confirmations")
     p.add_argument("--resubmit", action="store_true",
-                   help="go ahead although an earlier run has a render that may already be bought")
+                   help="go ahead although an earlier run has a render that may already be bought "
+                        "(needed once per such job)")
     return ap
 
 

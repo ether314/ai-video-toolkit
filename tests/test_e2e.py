@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -272,6 +273,50 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(len(self.state.video_payloads), 2)
         self.assertFalse(marker.exists())
 
+    def test_a_refused_resubmit_keeps_the_earlier_unconfirmed_record(self):
+        run = self.prepare()
+        marker = run / "video.unconfirmed.json"
+        self.state.lose_reply = "drop"
+        self.assertEqual(self.cli("video", "--yes").returncode, 5)
+        record = marker.read_text(encoding="utf-8")
+        self.state.lose_reply = None
+        for flag, code in (("refuse_credits", 4), ("reject_audio", 3)):
+            setattr(self.state, flag, True)
+            out = self.cli("video", "--yes", "--resubmit")
+            self.assertEqual(out.returncode, code, flag + out.stdout + out.stderr)
+            self.assertIn("still unconfirmed", out.stdout, flag)
+            setattr(self.state, flag, False)
+            self.assertEqual(marker.read_text(encoding="utf-8"), record, flag)
+            self.assertEqual(self.cli("video", "--yes").returncode, 5, flag)
+            self.assertEqual(len(self.state.video_payloads), 1, flag)
+
+        # The native-voice second submit still goes through after the audio refusal.
+        self.state.reject_audio = True
+        out = self.cli("video", "--yes", "--resubmit", "--allow-native-voice")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 2)
+        self.assertFalse(marker.exists())
+
+    def test_run_needs_resubmit_only_once_per_unconfirmed_job(self):
+        run = self.prepare()
+        self.state.lose_reply = "drop"
+        self.assertEqual(self.cli("video", "--yes").returncode, 5)
+        self.state.lose_reply = None
+        episode = ("run", "--face", str(self.face), "--sample", "--no-claude", "--yes")
+        out = self.cli(*episode)
+        self.assertEqual(out.returncode, 5, out.stdout + out.stderr)
+        self.assertIn(f'vlog.py video --run "{run}" --resubmit', out.stdout)
+        for args in ((*episode, "--resubmit"), episode):
+            time.sleep(1.1)      # run folders are named to the second
+            out = self.cli(*args)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 3)
+
+        # Acknowledging it for `run` does not let that episode be submitted again unasked.
+        out = self.cli("video", "--run", str(run), "--yes")
+        self.assertEqual(out.returncode, 5, out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 3)
+
     def test_a_lost_probe_reply_is_not_bought_again_without_resubmit(self):
         run = self.prepare()
         self.state.lose_reply = "drop"
@@ -313,6 +358,15 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual((run / "video_prompt.txt").read_text(encoding="utf-8"), edited)
         self.assertEqual((run / "video_prompt.native_voice.txt").read_text(encoding="utf-8"), payload["prompt"])
         self.assertFalse((run / "video.unconfirmed.json").exists())    # a refusal leaves no marker
+
+        # Nothing to strip: the CLI says so and does not claim it changed the wording.
+        untagged = "Lip-sync to the attached voice reference."
+        (run / "video_prompt.txt").write_text(untagged, encoding="utf-8")
+        out = self.cli("video", "--yes", "--allow-native-voice")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("sent unchanged", out.stdout)
+        self.assertNotIn("wording changed", out.stdout)
+        self.assertEqual(self.state.video_payloads[-1]["prompt"], untagged)
 
         out = self.cli("run", "--face", str(self.face), "--sample", "--no-claude", "--allow-native-voice", "--yes")
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
