@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run it replaces. Every other run gets a group of its own, so pushes to
+# main are never cancelled or queued behind each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   ci-tests:
     name: ci-tests
@@ -19,18 +25,38 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-edit.txt
+            constraints-ci.txt
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Install ffmpeg and the libraries the packages load
+      # The cache key is the exact list of package files this run needs, so a new Ubuntu build of one refreshes it.
+      - name: List the ffmpeg packages
+        id: apt
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg libgl1 libatomic1
+          mkdir -p "$HOME/apt-archives/partial"
+          files="$(apt-get install --print-uris -qq --no-install-recommends ffmpeg libgl1 libatomic1)"
+          echo "key=$(printf '%s' "$files" | sha256sum | cut -c1-32)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the ffmpeg packages
+        uses: actions/cache@v4
+        with:
+          path: ~/apt-archives/*.deb
+          key: apt-ubuntu-24.04-${{ steps.apt.outputs.key }}
+
+      - name: Install ffmpeg and the libraries the packages load
+        run: |
+          sudo apt-get install -y --no-install-recommends -o Dir::Cache::Archives="$HOME/apt-archives" \
+            ffmpeg libgl1 libatomic1
 
       - name: Install Python packages
-        run: python -m pip install -r requirements.txt -r requirements-edit.txt
+        run: python -m pip install -r requirements.txt -r requirements-edit.txt -c constraints-ci.txt
 
       # The tests skip themselves when one of these will not import, and the run would still pass.
       - name: Check that the test packages import
