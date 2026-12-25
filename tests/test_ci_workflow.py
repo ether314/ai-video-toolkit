@@ -50,7 +50,9 @@ class Workflow(unittest.TestCase):
         self.text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
     def test_the_install_uses_the_constraints(self):
-        installs = [line for line in self.text.splitlines() if "pip install" in line]
+        # Only the toolkit's installs: the remix tests have a virtualenv of their own, with other versions.
+        installs = [line for line in self.text.splitlines()
+                    if "pip install" in line and any(f"-r {name}" in line for name in INSTALLED_BY_CI)]
         self.assertTrue(installs)
         for line in installs:
             self.assertIn("-c constraints-ci.txt", line)

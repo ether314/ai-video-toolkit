@@ -42,9 +42,10 @@ node fightflow/test/run.cjs
 The tests need no API keys and spend nothing. `tests/mock_server.py` stands in for OpenRouter and Cartesia, the
 keys in it are fake, and the test videos are generated with ffmpeg.
 
-CI installs the exact package versions in [constraints-ci.txt](constraints-ci.txt), so a new release upstream cannot
-turn it red on its own. The requirements files keep their minimum versions, and your own installs are not pinned. To
-move CI to newer versions, or after you add a package, use a new virtual environment on Linux with Python 3.11:
+CI installs the toolkit's Python packages at the exact versions in [constraints-ci.txt](constraints-ci.txt), so a new
+release of one of them cannot turn it red on its own. The remix tests' packages are not pinned. The requirements files
+keep their minimum versions, and your own installs are not pinned. To move CI to newer versions, or after you add a
+package, use a new virtual environment on Linux with Python 3.11:
 
 ```
 python -m venv /tmp/ci-env && . /tmp/ci-env/bin/activate
