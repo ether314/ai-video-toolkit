@@ -169,6 +169,20 @@ class AudioDefects(unittest.TestCase):
         result = self.assert_status("audio.late_start", delayed, "fail")
         self.assertAlmostEqual(result.measured, 1.0, delta=0.1)
 
+    def test_a_hole_in_the_sound_of_a_joined_file_stays_where_it_is(self):
+        part = self.video(self.wav(tone(2)), seconds=4)
+        listing = self.folder / "parts.txt"
+        listing.write_text(f"file '{part.name}'\nfile '{part.name}'\n", encoding="utf-8")
+        joined = self.folder / "joined.mp4"
+        ffmpeg("-f", "concat", "-i", str(listing), "-c", "copy", str(joined))
+        message = self.run_check("audio.dead_air", joined).message
+        self.assertRegex(message, r"at (1\.9|2\.0)-(3\.9|4\.0)s, (5\.9|6\.0)-8\.0s")
+
+    def test_a_platform_may_override_the_guesses(self):
+        media = Media(self.wav(bursts() + 0.02 * np.sin(2 * np.pi * 50 * times(4))))
+        media.spec.values["audio.hum"] = {"min_level_db": -20.0}
+        self.assertEqual(run_checks(media, only=["audio.hum"]).results["audio.hum"].status, "pass")
+
     # -------------------------------------------------------------- clicks
     def test_clicks_at_the_ends(self):
         wave_ = 0.4 * np.cos(2 * np.pi * 440 * times(2) + 0.3)                    # cut mid-swing at both ends
