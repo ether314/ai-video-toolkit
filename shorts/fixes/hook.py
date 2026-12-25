@@ -7,10 +7,12 @@
                      zone, for the first 2.5 s. Needs Pillow, as the renderer does
 
 What is left alone. A cold open changes when things happen, so it is not made when the video's plan (the timeline in
-its meta) has any text, a music track or more than one clip (the plan's times would no longer be true), for a
-seamless loop, for HDR, once a hook line is burned in, or a second time. Its two new joins fall only where nobody is
-cut off: outside the speech the model in shorts/speech/vad.py hears or, without that model, where the sound is quiet
-or the picture cuts anyway. Writing and order that are in the footage itself are not known here.
+its meta) has any text, a sound track of its own (music, voice, effects) or more than one clip (the plan's times would
+no longer be true), for a seamless loop, for HDR, once a hook line is burned in, or a second time. Its joins fall only
+where nobody is cut off: outside the speech the model in shorts/speech/vad.py hears or, without that model, where the
+sound is quiet around the join, or the picture cuts and one side of the cut is quiet. Writing and order that are in the
+footage itself are not known here. When the moved second is the last one, sound running on past the picture is left
+out, so that the picture does not freeze in the middle.
 
 The hook line is not drawn when the plan already has a text in those 2.5 s, when the video is not 9:16 (the safe
 zones are for that shape), for a seamless loop, for HDR, or a second time. The comment tag of the file says it is
@@ -24,7 +26,7 @@ All numbers are guesses to tune on real results, overridable in platforms.json:
     hook.cold_open   seconds 1.0, min_gain 0.5 (how much higher the moved second must score than the opening, on a
                      scale of 0 to 2.5: motion 0..1 and loudness 0..1 against the video's own most, and 0..0.5 for
                      the first frame)
-    hook.burn_text   seconds 2.5, max_chars 60 (read by 3 s at 20 characters a second)
+    hook.burn_text   seconds 2.5, max_chars 50 (read while it is up, at 20 characters a second)
 """
 from __future__ import annotations
 
@@ -44,10 +46,11 @@ COLD_OPEN = "shorts-cold-open"   # in the comment tag of a video that already ha
 SECONDS = 1.0
 MIN_GAIN = 0.5
 TEXT_S = 2.5
-MAX_CHARS = 60
+MAX_CHARS = 50
 FPS, WIDTH = 5.0, 270            # frames looked at; the width hook.first_frame's thresholds are for
 STILL = 1.0                      # mean change (of 255) between samples under which nothing moves
 _EDGE = 0.04                     # how far either side of a join is listened to
+_SIDE = 0.2                      # quiet this long on one side of a picture cut: the sound changes there too
 
 
 # --------------------------------------------------------------------------- the cold open
@@ -58,10 +61,21 @@ def _may_move(media) -> bool:
         return False
     if pacing._retime_from(media) is None:          # HDR, a seamless loop or a music track
         return False
-    return not pacing._records(media, "texts") and len(pacing._records(media, "clips")) <= 1
+    if pacing._records(media, "texts") or pacing._records(media, "tracks"):
+        return False
+    return len(pacing._records(media, "clips")) <= 1
 
 
-def _clean(media, total: float):
+def _picture_end(media) -> float:
+    """Seconds of picture, in whole frames as pacing._retime counts them."""
+    fps = media.video.fps or 30.0
+    raw = media._decode(["-i", str(media.path), "-map", "0:v:0", "-vf",
+                         f"fps={fps:.6f}:start_time=0,scale=16:16,format=gray", "-fps_mode", "passthrough",
+                         "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+    return len(raw) // (16 * 16) / fps
+
+
+def _clean(media):
     """A function that says whether the video may be cut at a time."""
     if media.audio is None:
         return lambda time: True
@@ -70,13 +84,15 @@ def _clean(media, total: float):
     except models.ModelUnavailable:
         quiet, cuts = pacing._quiet(media), shots.cuts(media)
 
+        def silent(begin, end):
+            return bool(quiet[max(0, round(begin / pacing.BLOCK_S)):round(end / pacing.BLOCK_S)].all())
+
         def clean(time):
-            if any(abs(time - cut) <= 0.05 for cut in cuts):
+            if quiet is None or silent(time - _EDGE, time + _EDGE):
                 return True
-            if quiet is None:
-                return True
-            near = quiet[max(0, int((time - _EDGE) / pacing.BLOCK_S)):int((time + _EDGE) / pacing.BLOCK_S) + 1]
-            return bool(near.all())
+            # a picture cut alone says nothing about the sound: a voice may run on over it
+            return (any(abs(time - cut) <= 0.05 for cut in cuts)
+                    and (silent(time - _SIDE, time) or silent(time, time + _SIDE)))
         return clean
     return lambda time: not any(begin + _EDGE < time < end - _EDGE for begin, end in spoken)
 
@@ -136,10 +152,11 @@ def _strongest(media, total: float, length: float):
             value, strong = score(start)
             if strong and value >= least:
                 ranked.append((-value, start))
-    clean = _clean(media, total)
+    clean = _clean(media)
+    runs_on = len(sound) / SAMPLE_RATE > total + 0.05        # then the end of the picture is a join too
     for _, start in sorted(ranked):
         end = start + length
-        if clean(start) and (end >= total - 0.05 or clean(end)):
+        if clean(start) and clean(min(end, total)) if end < total - 0.05 or runs_on else clean(start):
             return start
     return None
 
@@ -149,7 +166,7 @@ def _strongest(media, total: float, length: float):
 def cold_open(media, out):
     if media.video is None or not _may_move(media):
         return False
-    total = shots.duration(media)
+    total = _picture_end(media)
     length = media.spec.get("hook.cold_open", "seconds", SECONDS)
     if total < 3 * length:
         return False
@@ -157,11 +174,11 @@ def cold_open(media, out):
     if start is None:
         return False
     end = start + length
-    parts = [(start, end, 1.0), (0.0, start, 1.0)]
+    # only the last part may be open-ended: elsewhere it would take all the sound that runs on past the picture
     if end < total - 0.05:
-        parts.append((end, None, 1.0))
+        parts = [(start, end, 1.0), (0.0, start, 1.0), (end, None, 1.0)]
     else:
-        parts[0] = (start, None, 1.0)
+        parts = [(start, total, 1.0), (0.0, start, 1.0)]
     pacing._retime(media, out, parts, f"{pacing._comment(media)} {COLD_OPEN}".strip())
     return True
 

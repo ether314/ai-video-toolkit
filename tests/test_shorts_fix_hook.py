@@ -110,6 +110,8 @@ class ColdOpenTest(unittest.TestCase):
         clip = {"src": "a.mp4", "start": 0, "duration": 4}
         for plan in ({"texts": [{"text": "LATER", "start": 6, "duration": 1}]},
                      {"tracks": [{"src": "a.wav", "role": "music"}]},
+                     {"tracks": [{"src": "a.wav", "role": "voice", "start": 0}]},
+                     {"tracks": [{"src": "a.wav", "role": "sfx", "start": 5}]},
                      {"clips": [clip, {**clip, "start": 4}]}):
             self.assertFalse(apply("hook.cold_open", self.weak, self.out, {"timeline": plan}), plan)
         self.assertFalse(apply("hook.cold_open", self.weak, self.out, {"format": "seamless_loop"}))
@@ -124,8 +126,27 @@ class ColdOpenTest(unittest.TestCase):
         # loud all the way through and one picture: no place to cut
         drone = film(self.dir / "drone.mp4", [(MOVING, 6, 0.5)])
         media = Media(drone, meta={})
-        self.assertFalse(hook._clean(media, 6.0)(2.5))
-        self.assertTrue(hook._clean(Media(self.weak, meta={}), 7.0)(2.0))
+        self.assertFalse(hook._clean(media)(2.5))
+        self.assertTrue(hook._clean(Media(self.weak, meta={}))(2.0))
+
+    def test_a_picture_cut_under_running_sound_is_no_place_to_join(self):
+        # one loud sound over three shots, as a voice-over would be; the middle one is the one that moves
+        over = film(self.dir / "over.mp4", [(STILL, 3, 0.5), (MOVING, 1, 0.5), (STILL, 3, 0.5)])
+        self.assertFalse(apply("hook.cold_open", over, self.out))
+
+    def test_the_last_second_moved_when_the_sound_runs_on_past_the_picture(self):
+        base = film(self.dir / "last.mp4", [(STILL, 6, 0.02), (MOVING, 1, 0.6)])
+        longer = self.dir / "longer.mp4"
+        ffmpeg("-i", str(base), "-f", "lavfi", "-t", "8.5", "-i", "aevalsrc='0.02*sin(2*PI*440*t)':s=48000",
+               "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=longest:normalize=0[a]", "-map", "0:v",
+               "-map", "[a]", "-c:v", "copy", "-c:a", "aac", str(longer))
+        self.assertTrue(apply("hook.cold_open", longer, self.out))
+        after = Media(self.out, meta={})
+        times, _ = after.frames(fps=0, width=270)
+        self.assertEqual(len(times), 7 * FPS)
+        self.assertAlmostEqual(after.duration, 7.0, delta=0.15)         # no frozen picture stretching it
+        self.assertGreater(loud(self.out, 0.1, 0.9), 0.3)
+        self.assertLess(loud(self.out, 0.999, 1.001), 0.1)              # faded out into the join
 
     def test_improve_keeps_the_cold_open(self):
         outcome = improve(self.weak, self.dir / "work", meta={})
@@ -170,8 +191,8 @@ class BurnTextTest(unittest.TestCase):
             self.assertFalse(apply("hook.burn_text", self.plain, self.out, meta), meta)
         wide = film(self.dir / "wide.mp4", [("color=c=gray:size=480x270:rate=24", 6, 0.3)])
         self.assertFalse(apply("hook.burn_text", wide, self.out, self.META))
-        with self.assertRaisesRegex(ValueError, "at most 60"):
-            apply("hook.burn_text", self.plain, self.out, {"hook": "word " * 20})
+        with self.assertRaisesRegex(ValueError, "at most 50"):
+            apply("hook.burn_text", self.plain, self.out, {"hook": "x" * 51})
 
     def test_pacing_does_not_touch_the_burned_line(self):
         self.assertTrue(apply("hook.burn_text", self.plain, self.out, self.META))
