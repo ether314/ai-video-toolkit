@@ -315,6 +315,12 @@ class ReadText(Base):
     def test_text_that_cannot_be_read_is_not_judged(self):
         self.assertEqual(self.judge(0.0, score=0.1).status, "skip")
 
+    def test_something_unreadable_that_shows_only_later_is_not_said_to_be_at_the_start(self):
+        result = self.judge(2.5, score=0.1)
+        self.assertEqual(result.status, "skip", result.message)
+        self.assertIn("shows later", result.message)
+        self.assertNotIn("at the start", result.message)
+
     def test_a_plan_without_text_still_has_the_picture_read(self):
         result = self.judge(0.0, meta=plan())
         self.assertEqual(result.status, "pass", result.message)

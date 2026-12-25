@@ -231,8 +231,10 @@ def _from_picture(media):
                 break
             return _verdict(media, sample.time, " ".join(words))
         unread.append(sample.time)
-    if unread:
+    if any(time <= latest + _SLACK for time in unread):
         return skipped("something like text is on screen at the start, but it cannot be read")
+    if unread:
+        return skipped(f"no text was read by {latest:g} s; something like text shows later, but it cannot be read")
     return warned(f"no legible text in the first {read_by:g} s", expected=f"text by {latest:g} s")
 
 
