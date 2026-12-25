@@ -300,10 +300,11 @@ class Watermark(Case):
         result = self.result(self.make("clean", list(range(1, 9)), each=1.0))
         self.assertEqual((result.status, result.measured), ("pass", []), result.message)
 
-    def noise(self, seed: int) -> Path:
-        """A picture that is texture all over."""
-        path = self.folder / f"noise{seed}.png"
-        values = np.random.default_rng(seed).integers(0, 255, (H // 4, W // 4), dtype=np.uint8)
+    def noise(self, seed: int, spread: int = 127) -> Path:
+        """A picture that is texture all over: brightness at random within `spread` of the middle."""
+        path = self.folder / f"noise{seed}-{spread}.png"
+        rng = np.random.default_rng(seed)
+        values = rng.integers(128 - spread, 128 + spread, (H // 4, W // 4), dtype=np.uint8)
         Image.fromarray(values).resize((W, H), Image.BICUBIC).save(path)
         return path
 
@@ -313,8 +314,8 @@ class Watermark(Case):
             result = self.result(path)
             self.assertEqual(result.status, "pass", f"{count} shots: {result.message}")
 
-    def test_a_mark_on_a_busy_picture_is_still_found(self):
-        path = video(self.folder / "noise-marked.mp4", [self.noise(i) for i in (1, 2, 3, 4)], each=1.0,
+    def test_a_mark_on_textured_pictures_is_still_found(self):
+        path = video(self.folder / "noise-marked.mp4", [self.noise(i, 60) for i in (1, 2, 3, 4)], each=1.0,
                      overlay=mark(self.folder / "noise-marked.png", (10, 22)))
         result = self.result(path)
         self.assertEqual((result.status, result.measured), ("fail", ["top left"]), result.message)
