@@ -4,7 +4,7 @@
                        model is there (shorts/speech/vad.py), nobody speaks: without it the level alone decides. So
                        music or effects between two sentences are kept. A file with no sound has no pauses
     pacing.punch_in    a still stretch or a long shot gets a tighter framing for every other piece of it. The sound
-                       and the length stay as they are; every shot starts wide, and the video ends wide
+                       and the length stay as they are; each such stretch starts wide, and the video ends wide
     pacing.speed_up    plays still stretches, a lull in the middle and a dragging ending faster, up to
                        max_rate_sound where there is something to hear. The pitch does not change (ffmpeg's atempo)
 
@@ -24,6 +24,7 @@ All numbers are guesses to tune on real results, overridable in platforms.json:
 from __future__ import annotations
 
 import math
+from statistics import median
 
 from shorts import models
 from shorts.checks import pacing as checks
@@ -211,7 +212,7 @@ def _lull(media, found: list):
 
 def _no_drag(media, ident: str, others: list) -> float:
     """The length under which a shot no longer drags among `others`."""
-    typical = sorted(shot.length for shot in others)[len(others) // 2]
+    typical = median(shot.length for shot in others)
     return max(checks._limit(media, ident, "min_s", 4.0), checks._limit(media, ident, "ratio", 2.5) * typical)
 
 

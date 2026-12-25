@@ -29,7 +29,7 @@ from shorts.vision import shots
 if HAVE:
     from tests.shorts_media import ffmpeg
 
-SIZE, FPS = "540x960", 24
+SIZE, FPS = "270x480", 24
 MOVING = f"testsrc2=size={SIZE}:rate={FPS}"
 FROZEN = f"{MOVING},trim=end_frame=1,loop=loop=-1:size=1,setpts=N/{FPS}/TB"
 
