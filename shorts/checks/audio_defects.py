@@ -18,8 +18,9 @@ The dead air numbers (-50 dBFS, 1 s, 0.5 s) come from docs/research/platforms.md
 as heuristics. EVERY OTHER NUMBER HERE IS A GUESS, to be tuned on real results. A platform may override them in
 data/platforms.json under the check's id.
 
-What these do not do. Clipping that was both turned down and then re-encoded with a lossy codec leaves no flat tops,
-so it is not found. Hum is only found when it is steady through nearly the whole video: a bass note that holds one
+What these do not do. A lossy codec removes flat tops: in an AAC file clipping is only found where samples still
+decode at full scale (dense, loud sound does), so a clipped plain tone, or clipping turned down before the
+encode, can be missed. Hum is only found when it is steady through nearly the whole video: a bass note that holds one
 pitch at 50, 60, 100 or 120 Hz for that long would be taken for hum. Noise is told from music by how even the
 spectrum of the quietest parts is; dull rumble is not seen, and a video that never gets quiet is `skipped`, because
 its noise floor cannot be heard on its own. Hum, noise and clicks only warn.

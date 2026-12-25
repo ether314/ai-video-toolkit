@@ -132,7 +132,8 @@ class AudioDefects(unittest.TestCase):
     def test_clipping(self):
         driven = fade(np.clip(2.0 * np.sin(2 * np.pi * 440 * times(3)), -1, 1))
         self.assert_status("audio.clipping", driven, "fail")
-        self.assert_status("audio.clipping", self.aac(driven), "fail")
+        dense = fade(np.clip(noise(3, 0.6), -1, 1))     # a lossy codec keeps overs in dense sound, not in a tone
+        self.assert_status("audio.clipping", self.aac(dense), "fail")
         result = self.assert_status("audio.clipping", driven * 0.5, "warn")        # clipped, then turned down
         self.assertIn("flat tops", result.message)
         self.assert_status("audio.clipping", tone(3, 40, 0.9), "pass")           # slow waves are not flat
