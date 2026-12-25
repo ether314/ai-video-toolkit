@@ -223,6 +223,18 @@ class Factory(Base):
         self.assertEqual(code, 1, printed)
         self.assertEqual(self.why()["the inbox"], "no usable video, photo or sound file")
 
+    def test_an_earlier_post_kit_in_the_inbox_is_not_material(self):
+        code, printed = self.factory("--count", "1", "--variants", "1", out=self.home / "earlier")
+        self.assertEqual(code, 0, printed)
+        folder, = self.folders(self.home / "earlier")
+        shutil.copytree(self.home / "earlier" / folder, self.inbox / "posted")
+
+        code, printed = self.factory("--count", "1", "--variants", "1")
+
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.summary()["material"], ["a.png", "b.png", "song.wav"])
+        self.assertEqual(self.why()["posted"], "a post kit, not raw material")
+
     def test_a_second_run_writes_over_nothing(self):
         for _ in range(2):
             code, printed = self.factory("--count", "1", "--variants", "1")

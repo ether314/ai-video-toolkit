@@ -14,7 +14,7 @@ One command from raw material to ready-to-post kits:
 The material is the inbox only, not the rest of the library, and is handed to the formats in file-name order (many
 open on the first file, so a name like 01-... chooses it). Of files that are one asset (copies, re-encodes) the
 largest picture, then the longest, is used. Finished videos (with a .report.json, or a "timeline" in the
-.meta.json beside them) are left out.
+.meta.json beside them) and whole post kits (a folder with post.md and video.mp4) are left out.
 
 "Best" is a convention, not a measurement of how a video will do: the higher quality score, then fewer render
 warnings, then more checks that gave an answer; and every format's best comes before any format's second, so that
@@ -77,8 +77,14 @@ def register(sub):
 # --------------------------------------------------------------------------- the material
 def _sort_inbox(inbox: Path, rejected: list) -> list[Path]:
     """The media files of the inbox, in name order. What is left out is added to `rejected`."""
-    files = []
+    files, kits = [], set()
     for path in _inside(inbox):
+        folder = path.parent
+        if (folder / "post.md").is_file() and (folder / "video.mp4").is_file():     # its pictures too
+            if folder not in kits:
+                kits.add(folder)
+                rejected.append((folder.relative_to(inbox).as_posix(), "a post kit, not raw material"))
+            continue
         if not path.is_file():
             why = "not a file that can be read (a broken link?)"
         elif _finished(path) or _finished(Path(os.path.realpath(path))):
