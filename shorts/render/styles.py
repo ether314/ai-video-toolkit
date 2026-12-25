@@ -5,7 +5,7 @@
 word_pop    one word at a time, big and outlined, popping in as it is said
 karaoke     a short phrase, outlined; the color sweeps through each word as it is said and said words stay colored
 hook_card   a light card as wide as the safe zone, with an accent bar and dark lettering
-rank_badge  a round badge (a pill for longer text) in the accent color: "#3", "TOP 5"
+rank_badge  a badge in the accent color, round for up to three letters ("#3") and a pill for more ("TOP 5")
 timer       a dark disc holding the seconds left, inside a ring that empties over the text's time. A whole number
             as the text is where the count starts ("3" over three seconds, or "3", "2", "1" of a second each); any
             other text is written on a chip under the disc and the count is the seconds the text has left
@@ -304,7 +304,7 @@ class RankBadge(Style):
         pad, border = round(size * 0.55), max(2, round(size / 11))
         text, _ = _block(self.job.words, load_font(self.job.font, size), size, self.limit[0] - 2 * pad, INK)
         width, height = text.width + 2 * pad, text.height + 2 * pad
-        if width <= height * 1.3:                        # a short rank is round, not a stubby pill
+        if len(" ".join(self.job.words)) <= 3:           # "#1" or "10" is round, not a stubby pill
             width = height = max(width, height)
         badge = _pill((max(width, height), height), HIGHLIGHT, WHITE, border)
         _center(badge, text)
