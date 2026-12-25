@@ -10,7 +10,8 @@
                        pitch does not change (ffmpeg's atempo). Once per video, so the rates never multiply: the
                        file it writes says so in its comment tag. Nothing is sped up below delivery.duration's min_s
 
-What the video's plan (the timeline in its meta) says is respected. A text of the plan is never reframed. Nothing is
+What the video's plan (the timeline in its meta) says is respected. A text of the plan is never reframed, nor is a
+hook line that shorts/fixes/hook.py burned in (the file says for how long in its comment tag). Nothing is
 cut or sped up before the plan's last text has left the screen, so the plan's times stay true, and not at all when
 the plan has a music track: the beat would jump. A seamless loop is not cut or sped up either: its end is its seam.
 Writing burned into a video with no plan is not known here: a punch-in enlarges it with the picture.
@@ -26,6 +27,7 @@ All numbers are guesses to tune on real results, overridable in platforms.json:
 from __future__ import annotations
 
 import math
+import re
 from statistics import median
 
 from shorts import models
@@ -40,6 +42,7 @@ BLOCK_S = 0.02
 NO_SOUND_DB = -50.0              # a file whose loud parts are under this holds nothing to hear
 SILENCE_DB = -60.0               # a stretch with no block over this may be played at max_rate
 SPED_UP = "shorts-speed-up"      # in the comment tag of a video whose pace was already raised
+HOOK_TEXT = "shorts-hook-text"  # "<tag>=<seconds>" in the comment tag of a video with a hook line burned into its start
 SHORTEST_CUT_S = 0.2
 FADE_S = 0.008                   # on each side of a join, against clicks
 HDR = ("smpte2084", "arib-std-b67")
@@ -58,12 +61,17 @@ def _records(media, key: str) -> list:
 
 
 def _planned_texts(media) -> list[tuple]:
-    """(start, end) of each text of the plan."""
-    found = []
+    """(start, end) of each text of the plan, and of a hook line burned in since."""
+    found = [(0.0, float(seconds)) for seconds in re.findall(rf"{HOOK_TEXT}=(\d+(?:\.\d+)?)", _comment(media))]
     for text in _records(media, "texts"):
         start = float(text.get("start") or 0)
         found.append((start, start + float(text.get("duration") or 0)))
     return found
+
+
+def _comment(media) -> str:
+    tags = {key.lower(): value for key, value in media.probe.get("format", {}).get("tags", {}).items()}
+    return str(tags.get("comment") or "")
 
 
 def _retime_from(media) -> float | None:
@@ -306,8 +314,7 @@ def punch_in(media, out):
      addresses=("pacing.static_stretch", "pacing.mid_lull", "pacing.dead_ending"))
 def speed_up(media, out):
     floor = _retime_from(media)
-    tags = {key.lower(): value for key, value in media.probe.get("format", {}).get("tags", {}).items()}
-    comment = str(tags.get("comment") or "")
+    comment = _comment(media)
     if floor is None or SPED_UP in comment:     # ffmpeg hands the tag on through later re-encodes
         return False
     total = shots.duration(media)
