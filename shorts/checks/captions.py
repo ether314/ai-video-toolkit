@@ -75,7 +75,8 @@ def _key(value: str) -> str:
 
 def _tidy(value: str) -> str:
     """The words as drawn: single spaces, and no emoji (the renderer leaves them out)."""
-    kept = "".join(c for c in value if unicodedata.category(c) != "So" and not "\ufe00" <= c <= "\ufe0f")
+    kept = "".join(c for c in value if not "\ufe00" <= c <= "\ufe0f"
+                   and not (c >= "\u2600" and c != "\ufffd" and unicodedata.category(c) == "So"))
     return " ".join(kept.split())
 
 
@@ -402,10 +403,11 @@ def _on_screen(media):
             if not _readable(_best(track)):
                 continue
             box, shown = _best(track).box, _stretch(media, samples, track)
-            # a misread sample splits a track in two that then stretch over the same time: one caption
+            # One place shows one text at a time: two tracks that stretch over the same time there are one caption,
+            # split by a sample that was read wrong.
             twin = next((i for i, (other, was) in enumerate(found)
-                         if _iou(box, other) >= 0.5 and min(shown.end, was.end) > max(shown.start, was.start)
-                         and _alike(shown.text, was.text)), None)
+                         if _iou(box, other) >= 0.5 and min(shown.end, was.end) - max(shown.start, was.start)
+                         > 0.5 * min(shown.end - shown.start, was.end - was.start)), None)
             if twin is None:
                 found.append((box, shown))
             elif shown.end - shown.start > found[twin][1].end - found[twin][1].start:
