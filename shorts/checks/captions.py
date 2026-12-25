@@ -12,7 +12,8 @@ in a row, in a box at least 1.5% of the frame high.
 
 How things are measured, all of it estimates:
 - Letter height (px on a 1080 wide frame): the height of the separate shapes of ink in a text's box, the tall ones
-  (capitals and ascenders) counting. Joined letters count as one shape.
+  (capitals and ascenders) counting. Joined letters count as one shape, and where the picture behind is as light as
+  light letters, their outline is what is measured, a little larger than they are.
 - Contrast (the WCAG ratio): the ink against the ring of pixels just around it, which is the outline or the box
   where there is one.
 - Time on screen without a plan: frames are compared 8 times a second against the letters as they were read. Text
@@ -63,6 +64,8 @@ READABLE = 0.5              # the reader's confidence below which what it read i
 LEAST_HEIGHT = 0.008        # of the frame height: smaller boxes are specks, not writing
 UNPLANNED_HEIGHT = 0.015    # the same without a plan, where smaller writing is taken to be part of the footage
 TIME_FPS, TIME_WIDTH = 8.0, 270
+CLEAN_EDGE = 0.05           # the most of a box's edge that letters cover
+EXTREME = 0.15              # how near the lightest or darkest pixel still counts as it, of the range between them
 SAME_GRAY = 48              # how far a pixel of a letter may move and still be the letter
 PLAN_SLACK = 0.25           # seconds a sample may fall outside a planned text's time and still show it
 WORD_SLACK = 0.5            # seconds a caption may lead or lag the word it shows
@@ -207,9 +210,25 @@ def _best(track: list) -> Hit:
 
 # --------------------------------------------------------------------------- ink
 
+def _border(mask) -> float:
+    """The share of the box's edge that a mask covers: letters stay off it, what is behind them does not."""
+    import numpy as np
+
+    return float(np.concatenate((mask[0], mask[-1], mask[:, 0], mask[:, -1])).mean())
+
+
+def _extent(mask) -> int:
+    import numpy as np
+
+    rows, columns = np.nonzero(mask)
+    return int((rows.max() - rows.min() + 1) * (columns.max() - columns.min() + 1))
+
+
 def _ink(crop):
     """Which pixels of a text's box are the letters (or their outline), or None when the box is all one color. The
-    pixels are split in two along the color axis they differ most on; the side that owns the border is behind."""
+    pixels are split in two along the color axis they differ most on; the side that owns the edge is behind. Over a
+    busy picture neither side keeps off the edge, so there the lightest or the darkest pixels are taken instead,
+    whichever do, and of two that do, the one lying inside the other: the fill inside its outline."""
     import cv2
     import numpy as np
 
@@ -217,17 +236,24 @@ def _ink(crop):
     if height < 4 or width < 4:
         return None
     pixels = crop.reshape(height * width, -1).astype(np.float64)
-    pixels -= pixels.mean(axis=0)
-    _, axes = np.linalg.eigh(pixels.T @ pixels)
-    along = pixels @ axes[:, -1]
+    centered = pixels - pixels.mean(axis=0)
+    _, axes = np.linalg.eigh(centered.T @ centered)
+    along = centered @ axes[:, -1]
     low, high = float(along.min()), float(along.max())
     if high - low < 16:
         return None
     scaled = ((along - low) * 255 / (high - low)).astype(np.uint8).reshape(height, width)
     _, split = cv2.threshold(scaled, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     mask = split.astype(bool)
-    border = np.concatenate((mask[0], mask[-1], mask[:, 0], mask[:, -1]))
-    return ~mask if border.mean() > 0.5 else mask
+    if _border(mask) > 0.5:
+        mask = ~mask
+    if _border(mask) <= CLEAN_EDGE:
+        return mask
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float64)
+    reach = EXTREME * (gray.max() - gray.min())
+    ends = [end for end in (gray >= gray.max() - reach, gray <= gray.min() + reach)
+            if end.sum() >= 0.03 * gray.size and _border(end) <= CLEAN_EDGE]
+    return min(ends, key=_extent) if ends else mask
 
 
 def _crop(image, box: tuple):

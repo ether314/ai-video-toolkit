@@ -217,7 +217,10 @@ class SizeAndContrastTest(Base):
             self.assertEqual(result.status, "skip", result)
 
     def test_without_a_plan_numbers_and_specks_are_not_captions(self):
-        for writing in (Writing("00:07.733", points=23), Writing("HELLO", points=9)):
+        speck = Writing("HELLO", points=12, stroke=None)
+        speck.box = (speck.x / W, speck.y / H, (speck.x + speck.art.width) / W, (speck.y + speck.art.height) / H)
+        self.assertTrue(0.008 < speck.box[3] - speck.box[1] < 0.015, speck.box)
+        for writing in (Writing("00:07.733", points=23), speck):
             video = self.video(writing)
             for ident in (SIZE, CONTRAST):
                 result = self.result(ident, video)
@@ -237,6 +240,23 @@ class SizeAndContrastTest(Base):
             result = self.result(ident, video, {})
             self.assertEqual(result.status, "skip", ident)
             self.assertIn("ppocr-det", result.message)
+
+    def test_a_busy_picture_behind_does_not_shrink_the_letters(self):
+        picture = self.tmp / "busy.png"
+        noise = np.random.RandomState(1).randint(0, 200, (24, 14, 3), np.uint8)
+        cv2.imwrite(str(picture), cv2.resize(noise, (W, H)))
+        writing = Writing("HELLO WORLD")
+        self.stand.writings = [writing]
+        art = self.tmp / "0.png"
+        writing.art.save(art)
+        video = self.tmp / "v.mp4"
+        ffmpeg("-loop", "1", "-i", str(picture), "-i", str(art), "-filter_complex",
+               f"[0:v][1:v]overlay=x={writing.x}:y={writing.y}", "-t", "3", "-r", "16", "-c:v", "libx264", "-preset",
+               "ultrafast", "-crf", "15", "-pix_fmt", "yuv420p", str(video))
+        size, contrast = self.result(SIZE, video), self.result(CONTRAST, video)
+        self.assertEqual((size.status, contrast.status), ("pass", "pass"), (size, contrast))
+        cap = font(40).getbbox("H")
+        self.assertAlmostEqual(size.measured, 2 * (cap[3] - cap[1]), delta=12)
 
     def test_the_renderers_own_captions_pass(self):
         picture = self.tmp / "gray.png"
