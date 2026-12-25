@@ -96,6 +96,12 @@ class CountdownTest(Base):
         self.assertEqual({record["path"] for record in plan.meta["assets"]},
                          {self.a.path, self.wide.path, self.song.path})
 
+    def test_a_wide_winner_ends_on_the_whole_picture(self):
+        plan = make("countdown", [self.wide, self.a], {})
+        self.assertEqual((plan.clips[-1].fit, plan.clips[-1].motion), ("blur", "zoom_out"))
+        plan = make("countdown", [self.a, self.wide], {})
+        self.assertEqual((plan.clips[-1].fit, plan.clips[-1].motion), ("cover", "zoom_in"))
+
     def test_refuses_what_it_cannot_do(self):
         for assets, options, message in (([self.a, self.song], {}, "at least 2"),
                                          ([self.a, self.b], {"text": "only one"}, "one line per item"),
@@ -138,6 +144,10 @@ class ScaleComparisonTest(Base):
                          [["5 mm", "Ant"], ["460 mm", "Cat"], ["3,200 mm", "Elephant"]])
         self.assertEqual({(clip.motion, clip.duration, clip.fit) for clip in plan.clips}, {("zoom_out", 3.0, "blur")})
         self.assertEqual(plan.meta["order"], "sorted by sizes")
+
+    def test_tiny_sizes_are_written_out_in_full(self):
+        plan = make("scale_comparison", [self.a, self.b], {"text": "atom | ant", "sizes": [1e-7, 0.005], "unit": "m"})
+        self.assertEqual([t.text for t in plan.texts if t.role == "title"], ["0.0000001 m", "0.005 m"])
 
     def test_without_sizes_the_order_given_is_kept_and_no_badge_is_made_up(self):
         plan = make("scale_comparison", [self.a, self.b], {"text": "small | big", "seconds": 4})

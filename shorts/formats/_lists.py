@@ -20,7 +20,9 @@ from shorts.media import Media
 from shorts.timeline import FITS, Clip, Track
 
 PHOTO_MOVES = ("zoom_in", "zoom_out", "pan_up", "pan_down")
-WHOLE_MOVES = ("zoom_in", "zoom_out")      # for a picture shown whole: a pan would push its sides out of the frame
+# For a picture framed whole. The renderer moves over the framed picture, so a pan would push a wide one's sides far
+# out of the frame; a zoom still trims them, by up to about 6.5% each side at its closest.
+WHOLE_MOVES = ("zoom_in", "zoom_out")
 WIDEST_COVER = 0.8                         # a wider picture (width / height) loses too much to a 9:16 crop
 LEAST_S = 1.5
 HOOK_S = 1.2                               # how long a hook has the screen before the first item's words

@@ -7,7 +7,8 @@ The files and the lines are in rank order, #1 first, as a list is written (a fol
 plays them the other way round. Every item carries its rank badge. The lines are optional, one per file when given:
 names are never made up. The first item opens with the hook (--title, or "TOP n") before its badge appears. An item
 stays up 2.5 to 3.5 s, longer for a longer line, and #1 stays longest, 1.6 times the longest of the others; with
---seconds they all stretch or shrink together. #1 comes in with a flash. --seed picks the motions, the transition
+--seconds they all stretch or shrink together. #1 comes in with a flash and is closed in on; one framed whole is pulled back
+from instead, so its longest hold ends with nothing trimmed. --seed picks the motions, the transition
 and which song. --option fit=cover|contain|blur overrides how every picture fills the frame. See
 shorts/formats/_lists.py for the song and the pictures.
 
@@ -45,7 +46,7 @@ def build(assets, options):
 
     fits = [_lists.fit(asset, options) for asset in shown]
     motions = _lists.moves(rng, shown, fits, [length * factor for length in lengths])
-    motions[-1] = "zoom_in"                                     # closing in on the winner
+    motions[-1] = "zoom_in" if fits[-1] == "cover" else "zoom_out"   # a zoom_in would end with a wide one trimmed
     change = rng.choice(CHANGES)
     changes = ["cut", *[change] * (count - 2), "flash"]
     clips = _lists.clips(shown, at, fits, motions, changes)

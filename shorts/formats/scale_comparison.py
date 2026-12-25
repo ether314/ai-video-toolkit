@@ -8,15 +8,17 @@ per file, in the order of the files, all in the same unit) puts them smallest fi
 to be given smallest first, and meta["order"] says which it was. With --option unit=... every item also carries its
 size as a badge. Every item stays up the same time (3 s, or an equal share of --seconds) and is pulled back from in
 the same way, so the zoom keeps one direction and pace; the renderer eases each pull at its start and end. Pictures
-are shown whole over a blurred copy, never cropped to 9:16, unless --option fit=cover|contain says otherwise. The
-first item opens with the hook (--title, or "SMALLEST TO LARGEST") before its line. --seed picks which song. See
-shorts/formats/_lists.py for the song.
+are framed whole over a blurred copy, not cropped to 9:16, unless --option fit=cover|contain says otherwise. The
+renderer zooms the framed picture, so each pull starts with about 6.5% of a wide picture cut off each side and ends
+on all of it. The first item opens with the hook (--title, or "SMALLEST TO LARGEST") before its line. --seed picks
+which song. See shorts/formats/_lists.py for the song.
 
 The timings are design guesses from the research notes, not measurements.
 """
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 
 from shorts.formats import _lists, video_format
 from shorts.timeline import Text, Timeline
@@ -37,7 +39,8 @@ def _sizes(options: dict, count: int) -> list | None:
 
 
 def _number(value) -> str:
-    return f"{int(value):,}" if value == int(value) else f"{value:,}"
+    """Written out in full: never 1e-07."""
+    return f"{int(value):,}" if value == int(value) else format(Decimal(repr(float(value))), ",f")
 
 
 @video_format("scale_comparison", summary="Smallest to largest, with a steady zoom")
