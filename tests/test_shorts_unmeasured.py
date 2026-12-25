@@ -35,6 +35,15 @@ def report(**statuses) -> Report:
     return Report("v.mp4", "default", results, {i: 1.0 for i in results}, {i: "audio" for i in results})
 
 
+class Spec:
+    def get(self, check, key, default):
+        return default
+
+
+class Video:
+    spec = Spec()
+
+
 class EmptyPicture:
     """Stands in for a video whose frames could not be decoded at all."""
     path = Path("empty.mp4")
@@ -46,22 +55,15 @@ class EmptyPicture:
 class Unmeasured(unittest.TestCase):
     def test_a_missing_true_peak_is_not_a_pass(self):
         with mock.patch.object(loudness, "measure", return_value={"lufs": -14.0, "true_peak": None}):
-            result = loudness.true_peak(object())
+            result = loudness.true_peak(Video())
         self.assertEqual(result.status, "fail")
         self.assertIn("not measured", result.message)
 
     def test_a_measured_true_peak_still_passes_and_fails_as_before(self):
-        class Spec:
-            def get(self, check, key, default):
-                return default
-
-        class Fake:
-            spec = Spec()
-
         with mock.patch.object(loudness, "measure", return_value={"lufs": -14.0, "true_peak": -3.0}):
-            self.assertEqual(loudness.true_peak(Fake()).status, "pass")
+            self.assertEqual(loudness.true_peak(Video()).status, "pass")
         with mock.patch.object(loudness, "measure", return_value={"lufs": -14.0, "true_peak": 1.5}):
-            self.assertEqual(loudness.true_peak(Fake()).status, "fail")
+            self.assertEqual(loudness.true_peak(Video()).status, "fail")
 
     def test_a_picture_with_no_decoded_frames_is_not_a_pass(self):
         result = blank.blank(EmptyPicture())
