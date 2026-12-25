@@ -10,10 +10,13 @@ Builds the format's Timeline, renders it, runs the quality checks, tries the fix
 
 <name> is the title (or the format) and the seed. "timeline" in the meta is the plan before any fix changed the file.
 
---assets takes files and folders (searched recursively, linked folders too, hidden ones left out). What is known
+--assets takes files and folders (searched recursively, linked folders too, hidden ones left out, and so are
+finished videos found in a folder: an .mp4 with a .report.json beside it, or a "timeline" in its .meta.json; name
+one to use it). What is known
 about each comes from its <name>.meta.json and credits.json, as `ingest` reads them (beside the name given and, for
 a link, beside the file it leads to), from --ai / --not-ai, and, for a file with the same bytes as one in the catalog
-of --library (default ./library, when it has one), from that record. An AI flag that is true anywhere stays true.
+of --library (default ./library, when it has one), from that record. Files given with the same bytes share a
+credit, license or url that one of them lacks. An AI flag that is true anywhere stays true.
 "ai_generated" in the output's meta is true when anything used is, false only when everything used is known not to
 be, and null otherwise.
 
@@ -105,6 +108,19 @@ def _inside(folder: Path) -> list[Path]:
     return sorted(found)
 
 
+def _finished(video: Path) -> bool:
+    """Whether this is a video that `make` or the renderer wrote: not material for the next one."""
+    if video.suffix.lower() != ".mp4":
+        return False
+    if video.with_suffix(".report.json").is_file():
+        return True
+    try:
+        details = json.loads(video.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):       # no details, or ones that are refused when they are read
+        return False
+    return isinstance(details, dict) and "timeline" in details
+
+
 def _files(paths: list[Path]) -> dict[Path, list[Path]]:
     """The media files named, folders expanded, in the order given: each file once, with the names it was found
     under. Links are not followed in those names: a link's name says what it is and may have the details beside it."""
@@ -116,7 +132,9 @@ def _files(paths: list[Path]) -> dict[Path, list[Path]]:
             for inside in _inside(path):
                 if not inside.is_file():
                     continue
-                if kind_of(inside):
+                if _finished(inside) or _finished(Path(os.path.realpath(inside))):
+                    print(f"left out: {inside}: a finished video, name it in --assets to use it")
+                elif kind_of(inside):
                     files.append(inside)
                 elif inside.suffix.lower() in (".heic", ".heif"):
                     print(f"left out: {inside}: HEIC photos are not supported, export it as JPEG")
@@ -157,6 +175,21 @@ def _catalog(folder: Path | None) -> dict:
     return found
 
 
+def _share(assets: list[Asset]) -> None:
+    """Files with the same bytes are one thing: what is said about one of them holds for the others."""
+    same: dict[str, list[Asset]] = {}
+    for asset in assets:
+        same.setdefault(asset.sha256, []).append(asset)
+    for group in same.values():
+        ai = any(asset.ai_generated is True for asset in group)
+        terms = {key: next((getattr(a, key) for a in group if getattr(a, key)), "") for key in PROVENANCE}
+        for asset in group:
+            if ai:
+                asset.ai_generated = True
+            for key, value in terms.items():
+                setattr(asset, key, getattr(asset, key) or value)
+
+
 def load_assets(paths: list[Path], *, library: Path | None = None, ai_generated: bool | None = None,
                 sidecars: set | None = None) -> list[Asset]:
     """The files as formats take them, with what is known about each. `sidecars`, when given, is filled with
@@ -180,6 +213,7 @@ def load_assets(paths: list[Path], *, library: Path | None = None, ai_generated:
             info["tags"] = sorted({*info["tags"], *record.tags})
         info["source"] = info["source"] or "local"
         assets.append(Asset(str(names[0]), kind_of(names[0]), sha256=digest, **info))
+    _share(assets)
     return assets
 
 
@@ -203,8 +237,8 @@ def _describe(timeline: Timeline, assets: list[Asset], options: dict) -> None:
     for asset in used:
         terms = {key: getattr(asset, key) for key in PROVENANCE if getattr(asset, key)}
         if terms:                                       # "path" is what the rights check and post kits read
-            if asset.ai_generated is not None:
-                terms["ai_generated"] = asset.ai_generated
+            if asset.ai_generated is True:             # never False: a post kit takes one record's "no" for
+                terms["ai_generated"] = True            # the whole video, whose flag may be unknown
             credits.append({"path": asset.path, "source": asset.source, **terms})
     if credits:
         meta["credits"] = credits
@@ -251,7 +285,9 @@ def _finish(timeline: Timeline, dest: Path, platform: str) -> dict:
         for suffix, content in staged.items():
             (work / f"final{suffix}").write_text(content, encoding="utf-8")
         keep(outcome, work / "final.mp4")
-        os.replace(work / "final.mp4", dest)          # everything is ready before anything old is replaced
+        for suffix in staged:       # everything is ready: old details go first, so they never describe the new video
+            dest.with_suffix(suffix).unlink(missing_ok=True)
+        os.replace(work / "final.mp4", dest)
         for suffix in staged:
             os.replace(work / f"final{suffix}", dest.with_suffix(suffix))
     return data

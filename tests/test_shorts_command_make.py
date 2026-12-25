@@ -25,11 +25,13 @@ if READY:
     from shorts import cli
     from shorts.checks import Check, failed, passed, skipped
     from shorts.checks import registry as checks
+    from shorts.commands.make import load_assets
     from shorts.fixes import Fix
     from shorts.fixes import registry as fixes
     from shorts.formats import Format
     from shorts.formats import registry as formats
     from shorts.library import locked
+    from shorts.render import render
     from shorts.timeline import Clip, Text, Timeline, Track
     from shorts_media import ffmpeg
 
@@ -160,6 +162,43 @@ class Command(Base):
         self.assertIn("catalog.json", printed)
 
 
+    def test_no_credit_record_says_not_ai_when_the_video_is_unknown(self):
+        self.stand_ins([_check("test.ok", lambda media: passed())])
+        folder = self.out / "mixed"
+        folder.mkdir(parents=True)
+        for name in ("a.png", "c.png"):
+            shutil.copy(self.media / name, folder / name)
+        (folder / "a.meta.json").write_text('{"ai_generated": false, "license": "CC0"}', encoding="utf-8")
+        code, printed = self.make("--title", "mixed", assets=[folder])
+        self.assertEqual(code, 0, printed)
+        meta = self.read("mixed-s0.meta.json")
+        self.assertIsNone(meta["ai_generated"])
+        self.assertEqual([c["license"] for c in meta["credits"]], ["CC0"])
+        self.assertNotIn("ai_generated", meta["credits"][0])
+
+    def test_files_with_the_same_bytes_share_what_is_known(self):
+        self.out.mkdir()
+        for name in ("a.png", "b.png"):
+            shutil.copy(self.media / "a.png", self.out / name)
+        (self.out / "a.meta.json").write_text('{"ai_generated": true, "credit": "X", "license": "CC-BY"}',
+                                              encoding="utf-8")
+        assets = load_assets([self.out / "b.png", self.out / "a.png"], ai_generated=False)
+        self.assertEqual([(a.ai_generated, a.credit, a.license) for a in assets], [(True, "X", "CC-BY")] * 2)
+
+    def test_the_same_command_twice_leaves_its_own_video_out(self):
+        self.stand_ins([_check("test.ok", lambda media: passed())])
+        project = self.out / "project"
+        project.mkdir(parents=True)
+        shutil.copy(self.media / "a.png", project / "a.png")
+        for turn in range(2):
+            code, printed = self.make("--title", "again", assets=[project], out=project / "shorts-out")
+            self.assertEqual(code, 0, printed)
+        self.assertIn("again-s0.mp4: a finished video", printed)
+        video = project / "shorts-out" / "again-s0.mp4"
+        video.with_suffix(".report.json").unlink()                  # the plan in its details is enough
+        self.assertEqual([Path(a.path).name for a in load_assets([project])], ["a.png"])
+        self.assertIn("again-s0.mp4", [Path(a.path).name for a in load_assets([project, video])])
+
     def test_ai_disclosure_is_recorded_only_when_asked_for(self):
         self.stand_ins([_check("test.told", lambda media: passed() if media.meta.get("ai_disclosure") is True
                                else failed("not disclosed"))])
@@ -195,6 +234,12 @@ class Links(Base):
         self.assertEqual(meta["credits"], [{"path": str(self.given / "x.png"), "source": "local", "license": "CC-BY",
                                             "credit": "A. Maker", "url": "https://example.org/x",
                                             "ai_generated": True}])
+
+    def test_a_link_without_an_extension_to_a_picture_is_drawn_as_a_still(self):
+        (self.given / "nameless").symlink_to(self.media / "a.png")
+        clip = Clip(str(self.given / "nameless"), 0, 0.5)
+        video = render(Timeline(clips=[clip], width=270, height=480, fps=10), self.made / "still.mp4")
+        self.assertTrue(video.is_file())
 
     def test_linked_folders_are_searched_once(self):
         shutil.copy(self.media / "a.png", self.store / "z.png")
