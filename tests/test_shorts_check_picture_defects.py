@@ -71,6 +71,15 @@ class PictureDefectsTest(unittest.TestCase):
         slow = self.draw("slow", source="testsrc2=size=540x960:rate=15", filters="fps=30", seconds=4)
         self.assert_status(slow, JUDDER, "warn")
 
+    def test_a_very_low_frame_rate_is_judder(self):
+        video = self.draw("five", source="testsrc2=size=540x960:rate=5", filters="fps=30", seconds=4)
+        result = self.assert_status(video, JUDDER, "warn")
+        self.assertIn("5 new pictures a second", result.message)
+
+    def test_a_short_slow_stretch_is_not_judder(self):
+        video = self.draw("slow_start", filters="select='gte(t,1)+not(mod(n,2))',fps=30", seconds=10)
+        self.assert_status(video, JUDDER, "pass")
+
     def test_an_even_double_frame_rate_is_smooth(self):
         video = self.draw("double", filters="fps=60", seconds=3)
         self.assert_status(video, JUDDER, "pass")
@@ -85,6 +94,16 @@ class PictureDefectsTest(unittest.TestCase):
                                               "hue=h=120:enable='between(t,3,4.5)'", seconds=8)
         result = self.assert_status(video, BLUR, "warn")
         self.assertIn("soft picture at 3.0", result.message)
+
+    def test_edges_in_one_direction_are_not_soft(self):
+        across = ",".join(f"drawbox=x={x}:w=30:h=960:c=white:t=fill" for x in range(0, 540, 60))
+        down = ",".join(f"drawbox=y={y}:w=540:h=30:c=white:t=fill" for y in range(0, 960, 60))
+        panel = "drawbox=x=100:y=200:w=340:h=500:c=white:t=fill"
+        for name, ground, filters in (("across", "black", across), ("down", "black", down), ("panel", "gray", panel)):
+            source = f"color=c={ground}:size=540x960:rate=30"
+            self.assert_status(self.draw(name, source=source, filters=filters), BLUR, "pass")
+            soft = self.draw(f"soft_{name}", source=source, filters=f"{filters},gblur=sigma=5")
+            self.assert_status(soft, BLUR, "fail")
 
     def test_compression_blocks_are_found(self):
         video = self.draw("blocky", source="gradients=size=540x960:rate=30:speed=0.05:c0=0x202040:c1=0xc0a080",
@@ -109,6 +128,13 @@ class PictureDefectsTest(unittest.TestCase):
         pillar = self.draw("pillar", source="testsrc2=size=480x960:rate=30", filters="pad=540:960:30:0:black")
         self.assertIn("pillarbox", self.assert_status(pillar, BARS, "warn").message)
 
+    def test_a_full_frame_opening_does_not_hide_bars(self):
+        video = self.draw("late_bars", filters="drawbox=w=540:h=250:c=black:t=fill:enable='gte(t,1)',"
+                                               "drawbox=y=710:w=540:h=250:c=black:t=fill:enable='gte(t,1)'", seconds=8)
+        result = self.assert_status(video, BARS, "fail")
+        self.assertIn("letterbox", result.message)
+        self.assertAlmostEqual(result.measured, 0.52, delta=0.03)
+
     def test_words_on_a_black_ground_are_not_bars(self):
         video = self.draw("card", source="color=c=black:size=540x960:rate=30",
                           filters="drawbox=x=170:y=400:w=200:h=120:c=white:t=fill,"
@@ -125,8 +151,19 @@ class PictureDefectsTest(unittest.TestCase):
         self.assertGreater(result.measured, 3)
 
     def test_fast_red_flashing_fails(self):
-        result = self.assert_status(self.strobe("red", 6, "red", "0x000000"), FLASHING, "fail")
-        self.assertIn("flashes", result.message)
+        # a gray as light as pure red, so only the red rule can see it
+        result = self.assert_status(self.strobe("red", 6, "red", "0x7f7f7f"), FLASHING, "fail")
+        self.assertIn("red flashes", result.message)
+
+    def test_a_fifth_of_the_picture_flashing_fails(self):
+        video = self.draw("band", source="color=c=black:size=270x480:rate=30",
+                          filters="drawbox=w=270:h=96:c=white:t=fill:enable='lt(mod(t*10+0.01,1),0.5)'")
+        self.assert_status(video, FLASHING, "fail")
+
+    def test_a_moving_bar_is_not_flashing(self):
+        video = self.draw("sweep", source="color=c=black:size=540x480:rate=30",
+                          filters="drawbox=x=200:w=60:h=480:c=white:t=fill,crop=270:480:x='mod(t*270,270)':y=0")
+        self.assert_status(video, FLASHING, "pass")
 
     def test_two_flashes_a_second_pass(self):
         self.assert_status(self.strobe("slow_strobe", 2), FLASHING, "pass")

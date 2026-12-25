@@ -12,22 +12,28 @@ bars, or flashes fast enough to be a danger to people with photosensitive epilep
                         washed 130 and the mean above bright 190 (in the pixel's weakest color, so a flat yellow is
                         not "over"). Warns over warn_share 0.1 of the video, fails over fail_share 0.8
     picture.letterbox   no black or white bars baked in, top and bottom or left and right: each at least min_bar
-                        0.03 of the picture. Fails when together they take over fail_share 0.25
-    picture.flashing    at most max_flashes 3 in any second, over at least area 0.25 of the picture, general or
-                        saturated red (the WCAG 2.3.1 limits). Fails
+                        0.03 of the picture, in over warn_share 0.25 of the video. Warns, and fails when together
+                        they take over fail_share 0.25 of the picture
+    picture.flashing    at most max_flashes 3 in any second, over at least area 0.05 of the picture, general or
+                        saturated red. Fails
 
-Every threshold except the flash limits is a guess to tune on real results, and platforms.json may override each
-under the check's id, by the names above.
+The 3 flashes, what counts as a general flash (a swing of 0.1 in relative luminance, the darker side below 0.8) and
+as a red one are WCAG 2.3.1's. Its area is not: WCAG says 25% of any 10 degree visual field, and area 0.05 is a guess
+at what that is on a phone which fills the view. That and every other threshold is a guess to tune on real results,
+and platforms.json may override each under the check's id, by the names above.
 
 What these do not do. A still picture that is meant to be still warns as frozen: the two look the same. Blocking is
 only seen on an 8 pixel grid at the file's own size, so footage that was scaled after it was compressed is missed.
-Bars of another color, or with anything written in them, are not seen. The flash test treats the whole frame as the
-area a viewer looks at and reads pictures 135 px wide: it is a screen, not a certified Harding test.
+Bars of another color, or with anything written in them, are not seen. The flash test adds up the area anywhere in
+the frame, whether or not the flashes are close together or in step, and reads pictures 135 px wide: it is a screen,
+not a certified Harding test.
 """
 from __future__ import annotations
 
+import math
 import subprocess
 import tempfile
+from collections import deque
 
 from shorts.checks import check, failed, passed, skipped, warned
 from shorts.vision import shots
@@ -71,11 +77,14 @@ def _not_decoded():
 
 # ------------------------------------------------------------------ flashing
 class _Swings:
-    """Opposing changes of at least `step` that enough of the picture makes together."""
+    """Opposing changes of at least `step`, counted cell by cell over one second (`second` frames).
 
-    def __init__(self, step: float, area: float, window: int, ceiling: float | None = None):
-        self.step, self.area, self.window, self.ceiling = step, area, window, ceiling
-        self.times: list[float] = []
+    A flash is the same place changing and changing back. Were any cells' rise answered by any others' fall, every
+    moving edge would flash."""
+
+    def __init__(self, step: float, area: float, second: int, ceiling: float | None = None):
+        self.step, self.area, self.second, self.ceiling = step, area, second, ceiling
+        self.most, self.at = 0, 0.0
         self.low = None
 
     def add(self, value, time: float) -> None:
@@ -84,8 +93,8 @@ class _Swings:
         if self.low is None:
             self.low, self.high = value.copy(), value.copy()
             self.way = np.zeros(value.shape, np.int8)
-            self.recent: list = []
-            self.last = 0
+            self.count = np.zeros(value.shape, np.int32)
+            self.recent: deque = deque()
             return
         self.low = np.minimum(self.low, value)
         self.high = np.maximum(self.high, value)
@@ -97,23 +106,19 @@ class _Swings:
         moved = up | down
         self.way[up], self.way[down] = 1, -1
         self.low[moved], self.high[moved] = value[moved], value[moved]
-        self.recent = [*self.recent, (up, down)][-self.window:]
-        for way, index in ((1, 0), (-1, 1)):
-            together = np.logical_or.reduce([pair[index] for pair in self.recent])
-            if way != self.last and together.mean() >= self.area:
-                self.times.append(time)
-                self.last, self.recent = way, []
-                break
+        self.recent.append((time, moved))
+        self.count += moved
+        if len(self.recent) > self.second:
+            self.count -= self.recent.popleft()[1]
+        cells = max(1, math.ceil(self.area * value.size))
+        changes = int(np.partition(self.count, -cells, axis=None)[-cells])     # made by each of that many cells
+        if changes > self.most:
+            self.most = changes
+            self.at = next(when for when, cell in self.recent if cell.any())
 
     def worst(self) -> tuple[int, float]:
-        """(the most changes within one second, the time that second starts)."""
-        most, at, first = 0, 0.0, 0
-        for end, time in enumerate(self.times):
-            while time - self.times[first] >= 1.0 - 1e-6:
-                first += 1
-            if end - first + 1 > most:
-                most, at = end - first + 1, self.times[first]
-        return most, at
+        """(the most changes within one second, the time of the first change in that second)."""
+        return self.most, self.at
 
 
 def _cells(frame, table):
@@ -136,10 +141,10 @@ def _motion(media) -> dict:
         height = max(10, round(info.height * width / info.width / 2) * 2)
         levels = np.arange(256) / 255
         table = np.where(levels <= 0.04045, levels / 12.92, ((levels + 0.055) / 1.055) ** 2.4).astype(np.float32)
-        area = media.spec.get("picture.flashing", "area", 0.25)
-        window = max(1, round(rate * 0.1))
-        light = _Swings(0.1, area, window, ceiling=0.8)
-        red = _Swings(20.0, area, window)
+        area = media.spec.get("picture.flashing", "area", 0.05)
+        second = max(1, round(rate))
+        light = _Swings(0.1, area, second, ceiling=0.8)
+        red = _Swings(20.0, area, second)
         changed, stills = [], []
         previous = anchor = None
         start = count = 0
@@ -192,13 +197,14 @@ def judder(media):
         return _not_decoded()
     changed, rate = found["changed"], found["rate"]
     runs, gaps = [], []          # repeats between two moving frames, and the frames from one such run to the next
+    longest = max(3, round(rate / 4))       # held a quarter second is still a stutter (4 pictures a second)
     moving = sum(share >= MOVING_SHARE for share in changed)
     i, after = 0, None
     while i < len(changed):
         end = i
         while end < len(changed) and changed[end] < SAME_SHARE:
             end += 1
-        if end > i and end - i <= 3 and i and end < len(changed) \
+        if end > i and end - i <= longest and i and end < len(changed) \
                 and changed[i - 1] >= MOVING_SHARE and changed[end] >= MOVING_SHARE:
             runs.append(end - i)
             if after is not None:
@@ -210,19 +216,15 @@ def judder(media):
     least = media.spec.get("picture.judder", "min_fps", 20.0)
     most = media.spec.get("picture.judder", "max_share", 0.1)
     expected = f"repeats in at most {most:.0%} of the moving frames, or an even {least:g} pictures a second"
-    if repeats < media.spec.get("picture.judder", "min_repeats", 10):
+    if repeats < media.spec.get("picture.judder", "min_repeats", 10) or share <= most:
         return passed(measured=share, expected=expected)
+    message = f"the motion stutters: {share:.0%} of the moving frames repeat the one before"
     held = max(set(runs), key=runs.count)
-    even = runs.count(held) >= 0.9 * len(runs) and gaps.count(1) >= 0.9 * len(gaps)
-    if even and rate / (held + 1) >= least:
-        return passed(measured=share, expected=expected)
-    if even:
-        return warned(f"the motion stutters: only {rate / (held + 1):.0f} new pictures a second", measured=share,
-                      expected=expected)
-    if share > most:
-        return warned(f"the motion stutters: {share:.0%} of the moving frames repeat the one before",
-                      measured=share, expected=expected)
-    return passed(measured=share, expected=expected)
+    if runs.count(held) >= 0.9 * len(runs) and gaps.count(1) >= 0.9 * len(gaps):        # an even, lower frame rate
+        if rate / (held + 1) >= least:
+            return passed(measured=share, expected=expected)
+        message += f", at {rate / (held + 1):.0f} new pictures a second"
+    return warned(message, measured=share, expected=expected)
 
 
 @check("picture.flashing", category="picture", summary="No more than three flashes a second (photosensitivity)",
@@ -245,7 +247,7 @@ def flashing(media):
 
 # ------------------------------------------------------------------ sharpness and compression, on full pictures
 def _blur(gray) -> float | None:
-    """0 (sharp) to 1 (soft) for the sharpest tiles with something in them; None when no tile has.
+    """0 (sharp) to 1 (soft) for the sharpest tiles with an edge in them; None when no tile has.
 
     How much of the difference between neighbors survives blurring the tile again (Crete and others, 2007): a soft
     picture loses little."""
@@ -256,16 +258,21 @@ def _blur(gray) -> float | None:
         size = tile.shape[axis]
         again = (summed.take(range(9, size + 1), axis) - summed.take(range(0, size - 8), axis)) / 9
         sharp = np.abs(np.diff(tile.take(range(4, size - 4), axis), axis=axis))
-        total = sharp.sum()
-        kept = np.maximum(sharp - np.abs(np.diff(again, axis=axis)), 0).sum()
-        return (total - kept) / total if total else 1.0
+        total = float(sharp.sum())
+        kept = float(np.maximum(sharp - np.abs(np.diff(again, axis=axis)), 0).sum())
+        return total, (total - kept) / total if total else 1.0
 
     scores = []
     for y in range(0, gray.shape[0] - 63, 64):
         for x in range(0, gray.shape[1] - 63, 64):
             tile = gray[y:y + 64, x:x + 64]
             if tile.max() - tile.min() >= 40:
-                scores.append(max(lost(tile, 0), lost(tile, 1)))
+                both = lost(tile, 0), lost(tile, 1)
+                most = max(total for total, _ in both)
+                # a direction with next to no differences (along a stripe, the side of a panel) says nothing
+                values = [value for total, value in both if total and total >= 0.25 * most]
+                if values:
+                    scores.append(max(values))
     return float(np.percentile(scores, 20)) if scores else None
 
 
@@ -390,25 +397,22 @@ def _leading(mask) -> int:
     return len(mask) if mask.all() else int((~mask).argmax())
 
 
-def _bars(pictures: list, least: float) -> tuple[float, str]:
+def _bars(picture, least: float) -> tuple[float, str]:
     """(share of the picture the bars take, "letterbox" or "pillarbox"); (0, "") when there are none."""
     import numpy as np
 
     found = (0.0, "")
-    for name, rows_first in (("letterbox", True), ("pillarbox", False)):
-        views = [frame if rows_first else frame.transpose(1, 0, 2) for frame in pictures]
-        length = views[0].shape[0]
-        for plain in (lambda view: view.max(axis=2) <= 32, lambda view: view.min(axis=2) >= 235):
-            masks = [plain(view) for view in views]
-            lines = [mask.mean(axis=1) >= 0.995 for mask in masks]
-            first = min(_leading(line) for line in lines)
-            last = min(_leading(line[::-1]) for line in lines)
+    for name, view in (("letterbox", picture), ("pillarbox", picture.transpose(1, 0, 2))):
+        length = view.shape[0]
+        for mask in (view.max(axis=2) <= 32, view.min(axis=2) >= 235):
+            line = mask.mean(axis=1) >= 0.995
+            first, last = _leading(line), _leading(line[::-1])
             if min(first, last) < max(2, least * length) or first + last >= length - 2:
                 continue
             if abs(first - last) > 0.3 * max(first, last):         # bars sit evenly on both sides
                 continue
             # where the bar ends the picture starts across most of its width: words on black do not
-            edges = [np.mean([1 - mask[at].mean() for at in (index, index + step)]) for mask in masks
+            edges = [np.mean([1 - mask[at].mean() for at in (index, index + step)])
                      for index, step in ((first + 1, 1), (length - last - 2, -1))]
             share = (first + last) / length
             if np.percentile(edges, 75) >= 0.5 and share > found[0]:
@@ -418,15 +422,21 @@ def _bars(pictures: list, least: float) -> tuple[float, str]:
 
 @check("picture.letterbox", category="picture", summary="No bars baked into the picture")
 def letterbox(media):
+    import numpy as np
+
     total, pictures = _pictures(media)
     if not total:
         return _not_decoded()
     if not pictures:
         return skipped("every picture is black or flat: see picture.blank")
     least = media.spec.get("picture.letterbox", "min_bar", 0.03)
-    share, kind = _bars(pictures, least)
+    # picture by picture, so that one full-frame picture does not hide the bars in all the others
+    barred = [found for found in (_bars(picture, least) for picture in pictures) if found[1]]
     expected = "the picture filling the frame"
-    if not kind:
+    if len(barred) <= media.spec.get("picture.letterbox", "warn_share", 0.25) * total:
         return passed(measured=0.0, expected=expected)
+    names = [name for _, name in barred]
+    kind = max(sorted(set(names)), key=names.count)
+    share = float(np.median([size for size, name in barred if name == kind]))
     result = failed if share > media.spec.get("picture.letterbox", "fail_share", 0.25) else warned
     return result(f"{kind} bars take {share:.0%} of the picture", measured=round(share, 3), expected=expected)
