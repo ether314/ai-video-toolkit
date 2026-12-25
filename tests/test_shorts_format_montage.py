@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -25,7 +26,7 @@ if READY:
     import numpy as np
 
     from shorts.assets import Asset, kind_of
-    from shorts.formats import make, registry
+    from shorts.formats import _montage, make, registry
     from shorts.media import Media
     from shorts.render import render, sound
     from shorts_media import make_video
@@ -189,6 +190,26 @@ class SeamlessLoop(Base):
                                 ([self.clip], {"text": "a | b | c"})):
             with self.assertRaises(ValueError):
                 make("seamless_loop", assets, options)
+
+    def test_short_clips_without_a_song_say_nothing_about_bars_or_are_refused(self):
+        timeline = make("seamless_loop", [self.short], {"seconds": 3})    # two laps of 1.5 s
+        self.assertEqual(timeline.validate(), [])
+        self.assertNotIn("audio_loop", timeline.meta)
+        tiny = asset(make_video(self.dir / "tiny.mp4", size="270x480", seconds=2.3, sound=None))
+        with self.assertRaisesRegex(ValueError, "cannot be met by this short clip"):
+            make("seamless_loop", [tiny], {"seconds": 2.02})
+
+    def test_a_webm_is_as_long_as_its_picture_not_its_sound(self):
+        path = self.dir / "long_sound.webm"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=270x480:rate=30:duration=4",
+                        "-f", "lavfi", "-i", "sine=duration=7", "-c:v", "libvpx", "-c:a", "libopus", str(path)],
+                       check=True)
+        self.assertAlmostEqual(_montage.footage(asset(path)).length, 4, delta=0.1)
+
+    @unittest.skipUnless(BEATS, "needs requirements-edit.txt")
+    def test_seconds_with_a_song_does_not_claim_the_bars_do_not_fit(self):
+        timeline = make("seamless_loop", [self.photos[0], self.song], {"seconds": 8})     # exactly 4 bars
+        self.assertEqual(timeline.meta["audio_loop"], "length set by --seconds, not fitted to bars")
 
     @unittest.skipUnless(BEATS, "needs requirements-edit.txt")
     def test_with_a_song_the_length_is_whole_bars(self):

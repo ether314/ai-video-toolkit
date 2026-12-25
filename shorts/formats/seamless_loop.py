@@ -17,7 +17,7 @@ shown all the way through, or "opening | closing": the closing words should lead
 video comes round, and are the one thing that differs between the last frame and the first.
 
 With a song, the song replaces the clip's sound and, unless --seconds is given, the length moves to a whole number
-of 4-beat bars so the music comes round too: meta["audio_loop"] says how many, or why it does not. Without one, the
+of 4-beat bars so the music comes round too: meta["audio_loop"] says how many, or why it was not fitted. Without one, the
 clip's own sound is used and runs on across the end. --option fit=cover|contain|blur overrides the framing.
 
 The lengths are design guesses from the research notes, not measurements.
@@ -50,7 +50,7 @@ def _bars(found: _montage.Song | None, total: float, most: float, asked: bool) -
     phase = found.beats.index(found.drop) % 4 if found.drop is not None else 0
     start = found.beats[phase] if phase < len(found.beats) else found.beats[0]
     if asked:
-        return total, start, "not a whole number of bars: --seconds set the length"
+        return total, start, "length set by --seconds, not fitted to bars"
     count = min(max(1, round(total / bar)), math.floor(min(most, found.length - start) / bar + 1e-6))
     if count < 1:
         return total, start, "not a whole number of bars: a bar does not fit"
@@ -121,8 +121,13 @@ def _video(source, found, asked, fit, seed, options) -> Timeline:
         wanted = laps * lap
     total, start, note = _bars(found, wanted, laps * usable, asked is not None)
     frames = math.floor(total / laps * _montage.FPS + 1e-6)
-    if frames < 2 * closing * _montage.FPS:          # the bars came out too short for this source
-        frames, note = math.floor(wanted / laps * _montage.FPS + 1e-6), "not a whole number of bars: a bar does not fit"
+    if frames < 2 * closing * _montage.FPS:          # short laps: keep the wanted length, not the bars
+        frames = math.floor(wanted / laps * _montage.FPS + 1e-6)
+        if asked is None and found is not None and not found.skipped:
+            note = "not a whole number of bars: a bar does not fit"
+    if frames <= round(closing * _montage.FPS):      # nothing would be left to play before the closing piece
+        raise ValueError(f"--seconds {wanted:g} cannot be met by this short clip: "
+                         f"ask for at most {math.floor(usable * 10 + 1e-6) / 10:g}")
     lap = frames / _montage.FPS
     loop = laps * lap
     _check_song(found, start, loop)

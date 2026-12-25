@@ -78,8 +78,10 @@ def footage(asset) -> Footage:
     info = media.video
     if info is None:
         raise ValueError(f"{Path(asset.path).name} has no picture")
+    from shorts.render.draw import _stated_seconds
+
     stream = next(s for s in media.probe["streams"] if s.get("codec_type") == "video")
-    length = float(stream.get("duration") or media.duration)    # the sound may run on after the picture
+    length = _stated_seconds(stream, media)     # as the renderer reads it: the sound may run on after the picture
     if length <= 0:
         raise ValueError(f"{Path(asset.path).name} does not say how long it is")
     return Footage(asset.path, False, info.width, info.height, length, media.audio is not None)
