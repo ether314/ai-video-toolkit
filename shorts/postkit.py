@@ -603,8 +603,18 @@ def build(video: Path, out: Path, *, platform: str = "default", given: dict | No
         if post.say_from == "script":
             known["say"] = post.say
         known = {k: v for k, v in known.items() if v not in ("", [], None)}
+        if post.ai_generated and "ai_disclosure" not in meta:
+            known["ai_disclosure"] = True         # post.md says to turn the AI label on
+        judged = {**meta, **known}
+        if "ai_generated" not in known:
+            judged.pop("ai_generated", None)      # unknown or not understood: judge what is recorded
+        if isinstance(judged.get("timeline"), str):     # the checks want the plan itself, not the path to it
+            try:
+                judged["timeline"] = _timeline(judged["timeline"], source.path.parent).to_dict()
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                del judged["timeline"]                  # post.md already says it could not be read
         (staging / "video.meta.json").write_text(json.dumps(known, indent=1, ensure_ascii=False), encoding="utf-8")
-        media = Media(target, platform, {**meta, **known})
+        media = Media(target, platform, judged)
         report = run_checks(media)
         report.path = "video.mp4"                 # the folder travels; this computer's paths stay here
         at, why, changed = thumbnail(media, staging / "thumbnail.jpg", post.title, thumb_at)

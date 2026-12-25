@@ -30,6 +30,7 @@ class Model:
     license: str
     does: str
     notes: str = ""
+    suffix: str = ".onnx"
 
 
 _HF = "https://huggingface.co"
@@ -48,7 +49,10 @@ CATALOG = {m.name: m for m in (
           "where text is on screen", "DB detector: threshold the probability map, then contours"),
     Model("ppocr-rec", f"{_HF}/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.onnx",
           "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6", 4462639, "Apache-2.0",
-          "what the text says", "CTC over lines 48 px high; the character list is in the repo's inference.yml"),
+          "what the text says", "CTC over lines 48 px high; the character list is ppocr-rec-chars"),
+    Model("ppocr-rec-chars", f"{_HF}/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.yml",
+          "66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1", 55571, "Apache-2.0",
+          "the characters ppocr-rec can read", "character_dict, in the order of the model's outputs", ".yml"),
     Model("dnsmos", "https://raw.githubusercontent.com/microsoft/DNS-Challenge/master/DNSMOS/DNSMOS/sig_bak_ovr.onnx",
           "269fbebdb513aa23cddfbb593542ecc540284a91849ac50516870e1ac78f6edd", 1157965, "CC-BY-4.0 (Microsoft)",
           "speech quality score", "input: 144160 samples of 16 kHz speech; outputs sig, bak, ovr"),
@@ -67,7 +71,7 @@ def folder() -> Path:
 
 
 def path_of(name: str) -> Path:
-    return folder() / f"{name}.onnx"
+    return folder() / f"{name}{CATALOG[name].suffix}"
 
 
 def have(name: str) -> bool:

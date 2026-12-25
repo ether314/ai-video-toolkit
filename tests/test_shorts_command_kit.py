@@ -164,6 +164,7 @@ class KitTest(unittest.TestCase):
                          ["contact_sheet.jpg", "post.md", "report.md", "thumbnail.jpg", "video.meta.json", "video.mp4"])
         self.assertEqual((folder / "video.mp4").read_bytes(), self.good.read_bytes())
         self.assertTrue(json.loads((folder / "video.meta.json").read_text())["ai_generated"])
+        self.assertTrue(json.loads((folder / "video.meta.json").read_text())["ai_disclosure"])
         self.assertEqual(cv2.imread(str(folder / "thumbnail.jpg")).shape, (1920, 1080, 3))
         self.assertLessEqual((folder / "thumbnail.jpg").stat().st_size, 2_000_000)
         self.assertGreater(cv2.imread(str(folder / "contact_sheet.jpg")).shape[1], 1000)
@@ -177,6 +178,12 @@ class KitTest(unittest.TestCase):
         self.assertIn("# Quality report: PASS", report)
         self.assertIn("title drawn on the thumbnail", report)
         self.assertNotIn(str(self.folder), report + post)
+
+    def test_ai_footage_that_will_not_be_disclosed_is_not_ready(self):
+        self.sidecar.write_text(json.dumps({"ai_generated": True, "ai_disclosure": False}), encoding="utf-8")
+        code, out = self.kit()
+        self.assertEqual(code, 1, out)
+        self.assertIn("compliance.ai_disclosure", (next(self.out.iterdir()) / "post.md").read_text(encoding="utf-8"))
 
     def test_a_second_kit_never_writes_over_the_first(self):
         self.assertEqual(self.kit()[0], 0)
