@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -265,6 +266,48 @@ class Factory(Base):
         self.assertEqual((meta["title"], meta["caption"], meta["hashtags"]),
                          ("Two colors", "Which one", ["red", "green", "color"]))
         self.assertIn("CC0", (folder / "post.md").read_text(encoding="utf-8"))
+
+    def test_a_folder_that_cannot_be_read_is_named(self):
+        locked = self.inbox / "day2"
+        locked.mkdir()
+        scandir = os.scandir
+
+        def refuse(path="."):               # chmod does not stop root
+            if Path(path) == locked:
+                raise PermissionError(13, "Permission denied", str(path))
+            return scandir(path)
+
+        with mock.patch("os.scandir", refuse):
+            code, printed = self.factory("--count", "1", "--variants", "1")
+
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.why()["day2"], "a folder that cannot be read: Permission denied")
+        self.assertIn("`day2`", printed)
+
+    def test_what_a_changed_file_no_longer_carries_is_warned_of(self):
+        one = ("--count", "1", "--variants", "1")
+        code, printed = self.factory(*one, "--ai", "--credit", "A Maker")
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.summary()["warnings"], [])
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=size=270x480", "-frames:v", "1", str(self.inbox / "a.png"))
+
+        code, printed = self.factory(*one)
+
+        self.assertEqual(code, 0, printed)
+        warning, = self.summary(number="-2")["warnings"]
+        self.assertEqual(warning["what"], "a.png")
+        self.assertIn('credit "A Maker"', warning["why"])
+        self.assertIn("AI flag", warning["why"])
+        self.assertIn("## Warnings", printed)
+
+    def test_a_format_that_did_not_load_says_why(self):
+        formats.broken["shorts.formats.countdown"] = "ImportError: boom"
+
+        code, printed = self.factory("--format", "countdown")
+
+        self.assertEqual(code, 2, printed)
+        self.assertIn("shorts.formats.countdown did not load: ImportError: boom", printed)
+        self.assertFalse(self.out.exists())
 
     def test_wrong_requests_write_nothing(self):
         for extra, where in ((("--count", "0"), {}), (("--variants", "0"), {}), (("--format", "nope"), {}),

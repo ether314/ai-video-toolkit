@@ -9,7 +9,8 @@ One command from raw material to ready-to-post kits:
 4. check     each is rendered, checked and fixed as `make` does it. One that fails a check, or on which nothing
              could be checked, is dropped
 5. keep      the --count best become post kits in --out (shorts/postkit.py lists what is in one)
-6. summary   --out/factory-<date>.md and .json name the kits and everything that was rejected, with the reason
+6. summary   --out/factory-<date>.md and .json name the kits and everything that was rejected, with the reason,
+             and warn of what an accepted file that has changed since an earlier run no longer carries
 
 The material is the inbox only, not the rest of the library, and is handed to the formats in file-name order (many
 open on the first file, so a name like 01-... chooses it). Of files that are one asset (copies, re-encodes) the
@@ -78,7 +79,12 @@ def register(sub):
 def _sort_inbox(inbox: Path, rejected: list) -> list[Path]:
     """The media files of the inbox, in name order. What is left out is added to `rejected`."""
     files, kits = [], set()
-    for path in _inside(inbox):
+
+    def unlisted(error: OSError):
+        rejected.append((Path(error.filename).relative_to(inbox).as_posix(),
+                         f"a folder that cannot be read: {error.strerror}"))
+
+    for path in _inside(inbox, unlisted):
         folder = path.parent
         if (folder / "post.md").is_file() and (folder / "video.mp4").is_file():     # its pictures too
             if folder not in kits:
@@ -102,8 +108,9 @@ def _sort_inbox(inbox: Path, rejected: list) -> list[Path]:
     return files
 
 
-def _ingest(files: list[Path], inbox: Path, args, rejected: list) -> list[Path]:
-    """Add the files to the library. Returns one file per asset, the others named in `rejected`."""
+def _ingest(files: list[Path], inbox: Path, args, rejected: list, warnings: list) -> list[Path]:
+    """Add the files to the library. Returns one file per asset, the others named in `rejected`; what the library
+    says about a file it took is added to `warnings`."""
     def short(path) -> str:
         return Path(path).relative_to(inbox).as_posix()
 
@@ -114,6 +121,7 @@ def _ingest(files: list[Path], inbox: Path, args, rejected: list) -> list[Path]:
         finally:
             library.save()                  # an interrupted run keeps what it has measured
         bad = {o.path: o.reason for o in outcomes if o.status == "rejected"}
+        warnings += [(short(o.path), o.reason) for o in outcomes if o.status != "rejected" and o.reason]
         same: dict[int, list] = {}          # one asset of the library -> [(size, file)]
         for file in files:
             path = os.path.abspath(file)
@@ -259,6 +267,9 @@ def _markdown(data: dict) -> str:
         lines += [f"   - not checked (skipped): {why}" for why in kit["not_checked"]]
     if not data["kits"]:
         lines.append("None.")
+    if data["warnings"]:
+        lines += ["", "## Warnings", ""]
+        lines += [f"- `{item['what']}`: {item['why']}" for item in data["warnings"]]
     lines += ["", "## Rejected", ""]
     lines += [f"- `{item['what']}`: {item['why']}" for item in data["rejected"]] or ["Nothing."]
     return "\n".join(lines) + "\n"
@@ -291,6 +302,9 @@ def run(args) -> int:
     broken = [(f"format module {module}", f"did not load: {why}") for module, why in formats.broken.items()]
     if not wanted:
         raise ValueError("; ".join(["no formats are installed", *(f"{what} {why}" for what, why in broken)]))
+    if broken and any(ident not in installed for ident in wanted):     # it may be in a module that did not load
+        missing = ", ".join(repr(ident) for ident in wanted if ident not in installed)
+        raise ValueError("; ".join([f"no format called {missing}", *(f"{what} {why}" for what, why in broken)]))
     for ident in wanted:
         formats.get(ident)                             # a wrong name is told before any file is read
     inbox = args.inbox.expanduser().resolve()
@@ -303,8 +317,8 @@ def run(args) -> int:
     if out.exists() and not out.is_dir():
         raise ValueError(f"--out is not a folder: {args.out}")
 
-    rejected = list(broken)
-    files = _ingest(_sort_inbox(inbox, rejected), inbox, args, rejected)
+    rejected, warnings = list(broken), []
+    files = _ingest(_sort_inbox(inbox, rejected), inbox, args, rejected, warnings)
     assets = _assets(files, inbox, args, rejected)
     kits = []
     with tempfile.TemporaryDirectory(prefix="factory-") as folder:     # candidates never appear in --out
@@ -315,6 +329,7 @@ def run(args) -> int:
             rejected.append(("the inbox", "no usable video, photo or sound file"))
         data = {"wanted": args.count, "platform": args.platform,
                 "material": [str(asset.path) for asset in assets], "kits": kits,
+                "warnings": [{"what": what, "why": why} for what, why in warnings],
                 "rejected": [{"what": what, "why": why} for what, why in rejected]}
         data = _without_folders(data, [(work, ""), (inbox, ""), (out, ""), (args.library, "library/"),
                                        (Path.home(), "~/")])
