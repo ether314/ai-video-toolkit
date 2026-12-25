@@ -21,6 +21,9 @@ class Report:
 
     @property
     def verdict(self) -> str:
+        """"unchecked" when no check gave an answer: none was selected, or every one was skipped."""
+        if not self.ids("pass", "warn", "fail", "error"):
+            return "unchecked"
         if self.ids("fail", "error"):
             return "fail"
         return "warn" if self.ids("warn") else "pass"
@@ -37,7 +40,8 @@ class Report:
                 "results": {i: {**asdict(r), "category": self.categories[i]} for i, r in self.results.items()}}
 
     def to_markdown(self) -> str:
-        lines = [f"# Quality report: {self.verdict.upper()} {self.score:g}/100", "",
+        headline = "nothing was checked" if self.verdict == "unchecked" else f"{self.verdict.upper()} {self.score:g}/100"
+        lines = [f"# Quality report: {headline}", "",
                  f"`{self.path}` for **{self.platform}**", ""]
         order = {"fail": 0, "error": 1, "warn": 2, "pass": 3, "skip": 4}
         for ident, r in sorted(self.results.items(), key=lambda item: (order[item[1].status], item[0])):
