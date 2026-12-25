@@ -90,10 +90,14 @@ def _options(args) -> dict:
     return options
 
 
-def _inside(folder: Path) -> list[Path]:
-    """Everything under a folder that is not hidden, linked folders followed, as `ingest` walks it."""
+def _inside(folder: Path, on_error=None) -> list[Path]:
+    """Everything under a folder that is not hidden, linked folders followed, as `ingest` walks it.
+    `on_error` is given the OSError of each folder that cannot be listed; without it, that is printed."""
     def unlisted(error: OSError):       # os.walk would skip the folder without a word
-        print(f"left out: {error.filename}: {error.strerror}")
+        if on_error:
+            on_error(error)
+        else:
+            print(f"left out: {error.filename}: {error.strerror}")
 
     found, walked = [], set()           # real folders: a link back up must not loop
     for here, subfolders, names in os.walk(folder, onerror=unlisted, followlinks=True):
