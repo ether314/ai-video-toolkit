@@ -112,7 +112,7 @@ class Base(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def hear(self, *words, fails=None):
+    def hear(self, *words, fails=None, probability=0.9):
         """A stand-in faster-whisper that hears `words`, (word, start, end) each."""
         asked = self.heard = []
 
@@ -123,7 +123,8 @@ class Base(unittest.TestCase):
                     raise fails
 
             def transcribe(self, sound, **options):
-                found = [SimpleNamespace(word=f" {word}", start=start, end=end) for word, start, end in words]
+                found = [SimpleNamespace(word=f" {word}", start=start, end=end, probability=probability)
+                         for word, start, end in words]
                 return iter([SimpleNamespace(words=found, no_speech_prob=0.0)]), None
 
         self.patch_modules(SimpleNamespace(WhisperModel=WhisperModel))
@@ -215,6 +216,27 @@ class SizeAndContrastTest(Base):
     def test_a_plan_whose_texts_are_not_found_is_skipped(self):
         result = self.result(SIZE, self.video(Writing("SHOP SIGN")), plan(("HELLO WORLD", 0, 3)))
         self.assertEqual(result.status, "skip", result)
+
+    def test_a_short_label_in_the_footage_is_not_taken_for_a_planned_caption(self):
+        for label, words in (("ON", "BEANS TONIGHT"), ("AT", "WHAT A DAY")):
+            video = self.video(Writing(words), Writing(label, points=14, y=700))
+            result = self.result(SIZE, video, plan((words, 0, 3)))
+            self.assertEqual(result.status, "pass", (label, result))
+
+    def test_a_short_line_of_whole_words_is_still_a_planned_caption(self):
+        video = self.video(Writing("SO"), Writing("GOOD", points=14, y=700))
+        result = self.result(SIZE, video, plan(("SO GOOD", 0, 3)))
+        self.assertEqual(result.status, "fail", result)
+
+    def test_a_planned_text_that_was_never_measured_is_not_passed_over(self):
+        video = self.video(Writing("HELLO WORLD"))
+        for ident in (SIZE, CONTRAST):
+            result = self.result(ident, video, plan(("HELLO WORLD", 0, 3), ("FAINT WORDS", 1, 2)))
+            self.assertEqual(result.status, "warn", result)
+            self.assertIn("'FAINT WORDS'", result.message)
+        # too short for a sample to be sure to show it, or a single character, which is never judged
+        result = self.result(CONTRAST, video, plan(("HELLO WORLD", 0, 3), ("BLINK", 1.1, 0.3), ("3", 0, 3)))
+        self.assertEqual(result.status, "pass", result)
 
     def test_text_seen_once_is_not_judged_without_a_plan(self):
         for ident in (SIZE, CONTRAST):
@@ -371,10 +393,43 @@ class CoverageTest(Base):
         result = self.result(COVERAGE, video)
         self.assertEqual((result.status, result.measured), ("warn", 0.833), result)
 
-    def test_speech_without_captions_fails(self):
+    def test_without_a_plan_speech_without_captions_only_warns(self):
         self.hear(*self.SAID)
         result = self.result(COVERAGE, self.video(sound=True))
-        self.assertEqual((result.status, result.measured), ("fail", 0), result)
+        self.assertEqual((result.status, result.measured), ("warn", 0), result)
+
+    def test_without_a_plan_short_word_by_word_captions_never_fail(self):
+        words = ("alpha", "bravo", "delta", "echo", "golf", "hotel", "kilo", "lima", "oscar", "tango")
+        said = [(word, round(n * 0.3, 1), round(n * 0.3 + 0.3, 1)) for n, word in enumerate(words)]
+        self.hear(*said)
+        video = self.video(*(Writing(word.upper(), start, end) for word, start, end in said), sound=True)
+        result = self.result(COVERAGE, video)
+        self.assertEqual(result.status, "warn", result)
+        self.assertLess(result.measured, 0.7)
+        self.assertIn("short ones may be missed", result.message)
+
+    def test_words_the_reader_ran_together_count(self):
+        self.hear(*self.SAID)
+        video = self.video(Writing("WE COOK RICE AND BEANS TONIGHT", points=24, read="WECOOKRICEANDBEANSTONIGHT"),
+                           sound=True)
+        result = self.result(COVERAGE, video)
+        self.assertEqual((result.status, result.measured), ("pass", 1), result)
+
+    def test_words_heard_with_little_confidence_only_warn(self):
+        self.hear(*self.SAID, probability=0.2)
+        result = self.result(COVERAGE, self.video(sound=True), plan(("We cook rice", 0, 1)))
+        self.assertEqual((result.status, result.measured), ("warn", 0.5), result)
+        self.assertIn("little confidence", result.message)
+
+    def test_other_languages_are_not_judged_as_english(self):
+        self.hear(*self.SAID)
+        video = self.video(sound=True)
+        for meta in (plan(("Cocinamos arroz", 0, 1), language="es"), plan(("\u4eca\u5929\u5403\u4ec0\u4e48", 0, 1))):
+            result = self.result(COVERAGE, video, meta)
+            self.assertEqual(result.status, "skip", result)
+        self.assertEqual(self.heard, [])
+        result = self.result(COVERAGE, video, plan(("We cook rice", 0, 1), language="en-US"))
+        self.assertEqual(result.status, "fail", result)
 
     def test_noise_and_music_are_not_judged(self):
         self.hear(("you", 0, 1))
@@ -393,6 +448,7 @@ class CoverageTest(Base):
         result = self.result(COVERAGE, video, plan(("hello", 0, 1)))
         self.assertEqual(result.status, "skip", result)
         self.assertIn("tiny.en model is not on this computer", result.message)
+        self.assertIn("WhisperModel('tiny.en')", result.message)
 
     def test_without_the_speech_model_a_voice_is_held_against_its_script(self):
         video = self.video(sound=True)
@@ -417,6 +473,15 @@ class GarbledTest(Base):
             result = self.result(GARBLED, video, plan((words, 0, 1)))
             self.assertEqual(result.status, "fail", (words, result))
         self.assertEqual(self.stand.asked, 0)
+
+    def test_portuguese_capitals_before_punctuation_are_not_broken(self):
+        video = self.video()
+        for words in ("AMANH\u00c3\u2026", "\u201cMA\u00c7\u00c3\u201d", "IRM\u00c3\u2014 SIM", "MA\u00c7\u00c3\u00bb"):
+            result = self.result(GARBLED, video, plan((words, 0, 1)))
+            self.assertNotEqual(result.status, "fail", (words, result))
+        for words in ("P\u00c3\u201cS", "SCH\u00c3\u2013N", "CAF\u00c3\u2030"):
+            result = self.result(GARBLED, video, plan((words, 0, 1)))
+            self.assertEqual(result.status, "fail", (words, result))
 
     def test_readable_words_pass(self):
         for words in ("THE BEST LUNCHES", "S\u00c3O PAULO", "Brrrr, strengths"):

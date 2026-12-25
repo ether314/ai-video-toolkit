@@ -5,15 +5,17 @@ Where the words come from. When the video's meta has a timeline with texts, thos
 and when is taken from the plan, and only reading speed and time on screen need no model. Otherwise, and for
 everything that is measured in the picture, the text is found and read by shorts/vision/text.py (skipped, never
 passed, when a model is missing). With a plan, size and contrast judge only the writing in the frames that reads
-as one of its texts, so a sign in the footage is not judged. Without one, the checks cannot tell a caption from
+as one of its texts, so a sign in the footage is not judged; when one of those texts is up for a sample or more
+and was measured in none, they warn instead of passing. Without one, the checks cannot tell a caption from
 writing in the footage, so size, contrast, reading speed and time on screen only warn, and only judge writing
 with at least two letters (a clock or a counter is not a caption); size and contrast also need it in two samples
 in a row, in a box at least 1.5% of the frame high.
 
 How things are measured, all of it estimates:
 - Letter height (px on a 1080 wide frame): the height of the separate shapes of ink in a text's box, the tall ones
-  (capitals and ascenders) counting; writing made of small letters only is scaled up to the capitals it implies. Joined letters count as one shape, and where the picture behind is as light as
-  light letters, their outline is what is measured, a little larger than they are.
+  (capitals and ascenders) counting; writing made of small letters only is scaled up to the capitals it implies.
+  Joined letters count as one shape, and where the picture behind is as light as light letters, their outline is
+  what is measured, up to about 30% larger than they are, so small text on a light background can pass.
 - Contrast (the WCAG ratio): the ink against the ring of pixels just around it, which is the outline or the box
   where there is one.
 - Time on screen without a plan: frames are compared 8 times a second against the letters as they were read. Text
@@ -22,9 +24,14 @@ How things are measured, all of it estimates:
 
 Coverage compares the words heard in the sound, transcribed by faster-whisper tiny.en (English only, word
 timestamps), with the captions on screen at that moment. Only a model already on this computer is used: nothing is
-downloaded from here. Without it, a video with a "voice" track is held against the script in its meta (script,
-narration or say); that can warn or fail, but never pass, since the sound itself was not read. A plan with only
-music and effects tracks is skipped: words heard there are a song's.
+downloaded from here. To fetch it once:
+    python3 -c "from faster_whisper import WhisperModel; WhisperModel('tiny.en')"
+Without it, a video with a "voice" track is held against the script in its meta (script, narration or say); that
+can warn or fail, but never pass, since the sound itself was not read. A plan with only music and effects tracks is
+skipped: words heard there are a song's. A video whose meta names another language ("language" or "lang") is not
+transcribed, and one whose captions or script are mostly not in Latin letters is skipped. Coverage only fails
+against a plan's texts, and only on words heard with some confidence: captions read in the frames are sampled twice
+a second, so short ones are missed, and it only warns.
 
 Garbled writing fails for broken encoding (a replacement character, "Ã©") in the plan's texts. In the frames, text
 that the reader cannot make out, or words no language would spell, only warn: the reader knows Latin, Chinese and
@@ -71,6 +78,8 @@ SAME_GRAY = 48              # how far a pixel of a letter may move and still be 
 PLAN_SLACK = 0.25           # seconds a sample may fall outside a planned text's time and still show it
 WORD_SLACK = 0.5            # seconds a caption may lead or lag the word it shows
 STT_MODEL = "tiny.en"
+STT_FETCH = f"python3 -c \"from faster_whisper import WhisperModel; WhisperModel('{STT_MODEL}')\""
+UNSURE_HEARD = 0.5          # mean word probability below which what was heard does not fail a video
 MIN_HEARD = 3               # fewer words than this are as likely noise as speech
 
 
@@ -92,10 +101,15 @@ def _holds(whole: str, part: str) -> bool:
     wanted, have = _key(part), _key(whole)
     if not wanted or not have:
         return False
+    if len(wanted) < 4:
+        # two letters are inside many words: a short line has to be whole words of the text (run together when the
+        # reader lost a space), except in writing that puts no spaces between words
+        words = [_key(word) for word in whole.split()]
+        if any("".join(words[i:j]) == wanted for i in range(len(words)) for j in range(i + 1, len(words) + 1)):
+            return True
+        return wanted in have and all(unicodedata.east_asian_width(c) in ("W", "F") for c in wanted)
     if wanted in have:
         return True
-    if len(wanted) < 4:
-        return False
     matcher = difflib.SequenceMatcher(None, wanted, have, autojunk=False)
     return sum(block.size for block in matcher.get_matching_blocks() if block.size >= 2) >= 0.75 * len(wanted)
 
@@ -317,6 +331,27 @@ def _with_models(function):
     return run
 
 
+def _says(shown: Shown, hit: Hit) -> bool:
+    """Whether a line read in a sample is writing of this planned text, at its time."""
+    return shown.start - PLAN_SLACK <= hit.time <= shown.end + PLAN_SLACK and _holds(shown.text, hit.text)
+
+
+def _unmeasured(media, read: list) -> list:
+    """The plan's texts that are up long enough for a sample to show them and were measured in none. A text of one
+    character is never judged, so it is not expected."""
+    def up(shown: Shown) -> float:
+        return min(shown.end, media.duration or shown.end) - shown.start
+
+    return [shown for shown in _planned(media)
+            if len(_key(shown.text)) >= 2 and up(shown) >= 1 / text.FPS - 1e-6
+            and not any(_says(shown, hit) for hit in read)]
+
+
+def _unread(missed: list, measured: float, expected: str):
+    return warned(f"{len(missed)} of the plan's texts could not be measured in the frames, the first at "
+                  f"{missed[0].start:.1f}s: {missed[0].text[:40]!r}", measured=measured, expected=expected)
+
+
 def _captions(media):
     """(samples, hit lists) to measure, or a string: why there is nothing to measure."""
     samples, tracks = _read(media)
@@ -325,9 +360,7 @@ def _captions(media):
     for track in tracks:
         hits = [hit for hit in track if _readable(hit)]
         if planned:
-            hits = [hit for hit in hits
-                    if any(shown.start - PLAN_SLACK <= hit.time <= shown.end + PLAN_SLACK
-                           and _holds(shown.text, hit.text) for shown in planned)]
+            hits = [hit for hit in hits if any(_says(shown, hit) for shown in planned)]
         else:
             hits = [hit for hit in hits if _wordy(hit.text) and hit.box[3] - hit.box[1] >= UNPLANNED_HEIGHT]
             if len(hits) < 2:
@@ -342,13 +375,14 @@ def _captions(media):
 
 
 def _measured(media, measure):
-    """[(value, words, time)] of each caption: the middle value over the samples that show it, so that one frame
-    caught in a transition does not decide. Or a string: why nothing was measured."""
+    """([(value, words, time)] of each caption, the plan's texts that were not measured). A value is the middle one
+    over the samples that show the caption, so that one frame caught in a transition does not decide. Or a string:
+    why nothing was measured."""
     captions = _captions(media)
     if isinstance(captions, str):
         return captions
     samples, found = captions
-    results = []
+    results, read = [], []
     for hits in found:
         values = []
         for hit in hits:
@@ -358,9 +392,12 @@ def _measured(media, measure):
             value = None if ink is None else measure(hit, image, crop, ink)
             if value is not None:
                 values.append(value)
+                read.append(hit)
         if values:
             results.append((sorted(values)[len(values) // 2], _best(hits).text, hits[0].time))
-    return results or "the text found could not be told apart from what is behind it"
+    if not results:
+        return "the text found could not be told apart from what is behind it"
+    return results, _unmeasured(media, read)
 
 
 @check("text.size", category="text", summary="Caption letters are large enough to read on a phone")
@@ -375,9 +412,12 @@ def size(media):
         return skipped(found)
     least = media.spec.get("text.size", "min_px", MIN_PX)
     bad = media.spec.get("text.size", "fail_below_px", FAIL_PX)
-    pixels, words, time = min(found)
+    results, missed = found
+    pixels, words, time = min(results)
     expected = f"letters at least {least:g} px high on a 1080 wide frame"
     if pixels >= least:
+        if missed:
+            return _unread(missed, round(pixels), expected)
         return passed(measured=round(pixels), expected=expected)
     result = failed if pixels < bad and _planned(media) else warned
     return result(f"letters are about {pixels:.0f} px high at {time:.1f}s: {words[:40]!r}", measured=round(pixels),
@@ -392,9 +432,12 @@ def contrast(media):
         return skipped(found)
     least = media.spec.get("text.contrast", "min_ratio", MIN_RATIO)
     bad = media.spec.get("text.contrast", "fail_below_ratio", FAIL_RATIO)
-    ratio, words, time = min(found)
+    results, missed = found
+    ratio, words, time = min(results)
     expected = f"a contrast of at least {least:g}:1 with the outline, box or background"
     if ratio >= least:
+        if missed:
+            return _unread(missed, round(ratio, 2), expected)
         return passed(measured=round(ratio, 2), expected=expected)
     result = failed if ratio < bad and _planned(media) else warned
     return result(f"text has a contrast of only {ratio:.1f}:1 at {time:.1f}s: {words[:40]!r}",
@@ -533,7 +576,7 @@ def on_screen_time(media):
 # --------------------------------------------------------------------------- coverage
 
 def _transcribe(media) -> list:
-    """[(word, start, end)] heard in the sound."""
+    """[(word, start, end, probability)] heard in the sound."""
     try:
         from faster_whisper import WhisperModel
     except ImportError as error:
@@ -542,13 +585,14 @@ def _transcribe(media) -> list:
     try:
         model = WhisperModel(STT_MODEL, device="cpu", compute_type="int8", local_files_only=True)
     except Exception as error:      # it raises whatever the download library and CTranslate2 raise
-        raise models.ModelUnavailable(f"the faster-whisper {STT_MODEL} model is not on this computer") from error
+        raise models.ModelUnavailable(f"the faster-whisper {STT_MODEL} model is not on this computer; fetch it once "
+                                      f"with: {STT_FETCH}") from error
     sound = media.samples(16000).mean(axis=1)
     if not len(sound):
         return []
     try:
         segments, _ = model.transcribe(sound, language="en", word_timestamps=True, vad_filter=True)
-        return [(word.word.strip(), float(word.start), float(word.end))
+        return [(word.word.strip(), float(word.start), float(word.end), float(getattr(word, "probability", 1.0)))
                 for segment in segments if getattr(segment, "no_speech_prob", 0.0) <= 0.6
                 for word in segment.words or ()]
     except Exception as error:
@@ -567,6 +611,33 @@ def _word_shown(word: str, near: list) -> bool:
         if len(wanted) >= 4 and wanted in _key(shown.text):
             return True
     return False
+
+
+def _run_together(said: list, index: int, captions: list) -> bool:
+    """Whether word `index` of `said` (keys, in order) stands with its neighbors as one unbroken run in a word of the
+    captions: the reader can lose spaces, and short words are too common to look for on their own."""
+    tokens = [_key(other) for shown in captions for other in shown.text.split()]
+    for first in range(max(0, index - 2), index + 1):
+        for last in range(max(index, first + 1), min(len(said), index + 3)):
+            run = "".join(said[first:last + 1])
+            if any(run == token or (len(run) >= 4 and run in token) for token in tokens):
+                return True
+    return False
+
+
+def _other_language(media) -> str:
+    """Why the sound is not to be transcribed by an English-only model, or ""."""
+    for name in ("language", "lang"):
+        value = media.meta.get(name)
+        if isinstance(value, str) and value.strip() and not value.strip().casefold().startswith("en"):
+            return f"the meta says the language is {value.strip()[:20]!r}, and {STT_MODEL} only knows English"
+    return ""
+
+
+def _latin(words: list) -> bool:
+    """False for writing mostly in other letters, which is not speech an English-only model can be held against."""
+    letters = [c for word in words for c in word if c.isalpha()]
+    return 2 * sum("LATIN" in unicodedata.name(c, "") for c in letters) >= len(letters)
 
 
 def _script(media) -> list:
@@ -590,39 +661,58 @@ def caption_coverage(media):
     least = media.spec.get("text.caption_coverage", "min_share", MIN_SHARE)
     bad = media.spec.get("text.caption_coverage", "fail_below_share", FAIL_SHARE)
     expected = f"at least {least:.0%} of the spoken words captioned"
-    try:
-        heard = [item for item in _transcribe(media) if _key(item[0])]
-        unheard = ""
-    except models.ModelUnavailable as error:
-        heard, unheard = [], str(error)
+    foreign = "the captions or script are mostly not in Latin letters: speech is only transcribed in English"
+    script = _script(media)
+    if not _latin([shown.text for shown in _planned(media)] + script):
+        return skipped(foreign)
+    heard, unheard = [], _other_language(media)
+    if not unheard:
+        try:
+            heard = [item for item in _transcribe(media) if _key(item[0])]
+        except models.ModelUnavailable as error:
+            unheard = str(error)
+    if unheard and not script:
+        return skipped(unheard)
+    if not unheard and len(heard) < MIN_HEARD:
+        return skipped("too few spoken words were heard to judge")
+    captions, planned = _timed(media)
+    if not _latin([shown.text for shown in captions]):
+        return skipped(foreign)
+    # captions read in the frames are sampled, so one that is missing may only have been up between two samples
+    seen = "" if planned else f"; captions were read {text.FPS:g} times a second, so short ones may be missed"
 
     if unheard:
-        script = _script(media)
-        if not script:
-            return skipped(unheard)
-        captions, _ = _timed(media)
         written = Counter(_key(word) for shown in captions for word in shown.text.split())
-        share = sum((Counter(script) & written).values()) / len(script)
+        found = 0
+        for index, word in enumerate(script):
+            if written[word] > 0:
+                written[word] -= 1
+                found += 1
+            elif _run_together(script, index, captions):
+                found += 1
+        share = found / len(script)
         how = f"the sound was not transcribed: {unheard}"
         if share >= least:
             return skipped(f"the captions have {share:.0%} of the script's words, but {how}")
-        result = failed if share < bad else warned
-        return result(f"the captions have only {share:.0%} of the script's words ({how})", measured=round(share, 3),
-                      expected=expected)
+        result = failed if share < bad and planned else warned
+        return result(f"the captions have only {share:.0%} of the script's words ({how}){seen}",
+                      measured=round(share, 3), expected=expected)
 
-    if len(heard) < MIN_HEARD:
-        return skipped("too few spoken words were heard to judge")
-    captions, _ = _timed(media)
-    missed = [(word, start) for word, start, end in heard
-              if not _word_shown(word, [c for c in captions
-                                        if c.start - WORD_SLACK < end and start < c.end + WORD_SLACK])]
+    said = [_key(item[0]) for item in heard]
+    missed = []
+    for index, (word, start, end, _) in enumerate(heard):
+        near = [c for c in captions if c.start - WORD_SLACK < end and start < c.end + WORD_SLACK]
+        if not (_word_shown(word, near) or _run_together(said, index, near)):
+            missed.append((word, start))
     share = 1 - len(missed) / len(heard)
     if share >= least:
         return passed(measured=round(share, 3), expected=expected)
-    result = failed if share < bad else warned
+    sure = sum(item[3] for item in heard) / len(heard) >= UNSURE_HEARD
+    result = failed if share < bad and planned and sure else warned
     words = " ".join(word for word, _ in missed[:6])
-    return result(f"only {share:.0%} of the spoken words are captioned; missing from {missed[0][1]:.1f}s: "
-                  f"{words[:60]!r}", measured=round(share, 3), expected=expected)
+    doubt = "" if sure else "; the words were heard with little confidence"
+    return result(f"only {share:.0%} of the words heard (transcribed as English) are captioned; missing from "
+                  f"{missed[0][1]:.1f}s: {words[:60]!r}{doubt}{seen}", measured=round(share, 3), expected=expected)
 
 
 # --------------------------------------------------------------------------- garbled
@@ -633,7 +723,12 @@ _MOJIBAKE = re.compile("\ufffd|\u00c3[\u0080-\u00bf\u20ac\u201a\u0192\u201e\u202
                        "\u017e\u0178]|\u00c2[\u00a0-\u00bf]|\u00e2\u20ac|\u00f0\u0178")
 
 
+# a capital Ã before closing punctuation is how Portuguese in capitals ends a word ("MAÇÃ…"), not broken encoding
+_FINAL_A = re.compile("\u00c3(?=[\u00bb\u2013\u2014\u2018\u2019\u201c\u201d\u2026]+(?![^\\W\\d_]))")
+
+
 def _broken(value: str) -> bool:
+    value = _FINAL_A.sub(lambda found: "A" if found.string[:found.start()][-1:].isupper() else found[0], value)
     return bool(_MOJIBAKE.search(value)) or any(unicodedata.category(c) in ("Cc", "Co", "Cn") and not c.isspace()
                                                 for c in value)
 
