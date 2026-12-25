@@ -11,9 +11,11 @@ seed, puts a hook text or a moving picture in its first second, and sets timelin
 
 make() then adds to timeline.meta what the compliance checks read, so a format does not have to: "assets", one
 record (Asset.to_dict) per given asset that a clip or track draws or plays, with "path" as the timeline spells it;
-and "ai_generated" and "ai_disclosure" true when anything used is AI-made. A format that draws a file of its own (a
-card it painted, or a file derived from an asset) adds that file's record to meta["assets"] itself, AI flag
-included; make() keeps it.
+and "ai_generated" true when anything used is AI-made. A format that draws a file of its own (a card it painted, or
+a file derived from an asset) adds that file's record to meta["assets"] itself, AI flag included; make() keeps it.
+
+make() never sets "ai_disclosure": it says that the post will be labeled as AI-made, which only whoever posts can
+promise. Until it is set, compliance.ai_disclosure fails a video that uses AI-made material.
 """
 from __future__ import annotations
 
@@ -42,7 +44,7 @@ def video_format(ident: str, *, summary: str, needs: tuple = ()):
 
 
 def _record_assets(timeline, assets: list) -> None:
-    """Add to timeline.meta the records of the assets used, and the AI flags that follow from them."""
+    """Add to timeline.meta the records of the assets used, and the AI flag that follows from them."""
     by_file: dict[str, list] = {}
     for asset in assets:
         by_file.setdefault(os.path.realpath(asset.path), []).append(asset)
@@ -58,7 +60,7 @@ def _record_assets(timeline, assets: list) -> None:
     marked = [*records, *(c for c in meta.get("credits") or () if isinstance(c, dict))]
     if (meta.get("ai_generated") is True or meta.get("ai_persona") is True
             or any(record.get("ai_generated") is True for record in marked)):
-        meta["ai_generated"] = meta["ai_disclosure"] = True
+        meta["ai_generated"] = True
 
 
 def make(ident: str, assets: list, options: dict | None = None):
