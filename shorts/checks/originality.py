@@ -8,8 +8,8 @@ results, overridable in platforms.json, except reuse's 50%, which is the figure 
                             min_speech_s 2.0 (speech that counts as narration), still_share 0.8 (this much of the
                             running time on still pictures makes a slideshow), level "fail" on shorts, else "warn"
     originality.watermark   edge 30 (of 255: how sharp a mark's outline is), survive 0.35 (share of the cuts it
-                            has to stay through), share 0.2 (of the outlines where it is, those that stay: the
-                            rest is picture, and a few of its outlines stay by chance)
+                            has to stay through, and two where there are two or more), share 0.45 (of the outlines
+                            where it is, those that stay: a busy picture keeps a few of its own by chance)
 
 `reuse` compares with the history of delivered videos (shorts/originality.py: `shorts.py delivered add`). It is
 skipped, never passed, when there is no earlier post to compare with. The share is of the frames that can be
@@ -50,7 +50,7 @@ MARK_WIDTH = 270        # frames are searched for a mark this wide
 MARK_EDGE = 30.0
 MARK_SURVIVE = 0.35
 MARK_PIXELS = 30        # of outline, at MARK_WIDTH
-MARK_SHARE = 0.2
+MARK_SHARE = 0.45
 MARK_ALIKE = 0.35       # two outlines are one when their gradients differ by less than this share of the steeper
 MARK_SHADE = 48.0       # of 255, and their brightness by less than this
 # (name, left, top, right, bottom) as shares of the frame: above and below the strict safe zone, where text is drawn
@@ -275,7 +275,7 @@ def _lasting(media, edge: float, survive: float):
         votes, cuts = votes + (sharp & also & alike).astype(np.int32), cuts + 1
     if not cuts:
         return None
-    return votes >= max(1, math.ceil(survive * cuts)), np.mean([sharp for _, sharp in outlines], axis=0)
+    return votes >= max(min(2, cuts), math.ceil(survive * cuts)), np.mean([sharp for _, sharp in outlines], axis=0)
 
 
 def _marked(lasting, seen, share: float) -> list[str]:

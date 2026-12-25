@@ -300,17 +300,24 @@ class Watermark(Case):
         result = self.result(self.make("clean", list(range(1, 9)), each=1.0))
         self.assertEqual((result.status, result.measured), ("pass", []), result.message)
 
+    def noise(self, seed: int) -> Path:
+        """A picture that is texture all over."""
+        path = self.folder / f"noise{seed}.png"
+        values = np.random.default_rng(seed).integers(0, 255, (H // 4, W // 4), dtype=np.uint8)
+        Image.fromarray(values).resize((W, H), Image.BICUBIC).save(path)
+        return path
+
     def test_busy_textures_do_not_add_up_to_a_mark(self):
-        pictures = []
-        for seed in (1, 2, 3):
-            rng = np.random.default_rng(seed)
-            noise = Image.fromarray(rng.integers(0, 255, (H // 4, W // 4), dtype=np.uint8))
-            pictures.append(self.folder / f"noise{seed}.png")
-            noise.resize((W, H), Image.BICUBIC).save(pictures[-1])
-        for count in (2, 3):
-            path = video(self.folder / f"noise{count}.mp4", pictures[:count], each=1.0)
+        for count in (2, 3, 6):
+            path = video(self.folder / f"noise{count}.mp4", [self.noise(i) for i in range(count)], each=1.0)
             result = self.result(path)
-            self.assertEqual(result.status, "pass", result.message)
+            self.assertEqual(result.status, "pass", f"{count} shots: {result.message}")
+
+    def test_a_mark_on_a_busy_picture_is_still_found(self):
+        path = video(self.folder / "noise-marked.mp4", [self.noise(i) for i in (1, 2, 3, 4)], each=1.0,
+                     overlay=mark(self.folder / "noise-marked.png", (10, 22)))
+        result = self.result(path)
+        self.assertEqual((result.status, result.measured), ("fail", ["top left"]), result.message)
 
     def test_words_in_the_middle_and_letterbox_bars_are_not_marks(self):
         caption = self.marked("caption", (60, 200), words="POV: you made it")
