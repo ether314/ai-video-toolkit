@@ -15,7 +15,7 @@ zoom adds up to a change and a frozen or motionless picture does not. A change o
 (a lit word in a caption, a blinking cursor) stays under that.
 
 All numbers are guesses, overridable in platforms.json under "pacing.shots": threshold 10 (scdet's score),
-gradual 25 (mean pixel change over half a second), pixel 12 (change that makes a pixel differ), min_changed 0.02
+gradual 35 (mean pixel change over half a second), pixel 12 (change that makes a pixel differ), min_changed 0.02
 (share of differing pixels that makes a different picture).
 """
 from __future__ import annotations
@@ -79,7 +79,7 @@ def _transitions(media) -> list[tuple]:
     import numpy as np
 
     frames = _frames(media)
-    least = _setting(media, "gradual", 25.0)
+    least = _setting(media, "gradual", 35.0)
     runs, run = [], []
     for i in range(BACK, len(frames) + 1):
         if i < len(frames) and np.abs(frames[i].astype(np.int16) - frames[i - BACK]).mean() > least:
