@@ -7,9 +7,9 @@ The files and the lines are in rank order, #1 first, as a list is written (a fol
 plays them the other way round. Every item carries its rank badge. The lines are optional, one per file when given:
 names are never made up. The first item opens with the hook (--title, or "TOP n") before its badge appears. An item
 stays up 2.5 to 3.5 s, longer for a longer line, and #1 stays longest, 1.6 times the longest of the others; with
---seconds they all stretch or shrink together. #1 comes in with a flash and is closed in on; one framed whole is pulled back
-back from instead, so its longest hold ends with nothing trimmed. --seed picks the motions, the transition
-and which song. --option fit=cover|contain|blur overrides how every picture fills the frame. See
+--seconds they all stretch or shrink together. #1 comes in with a flash and is closed in on; one framed whole is
+pulled back from instead, so its longest hold ends with nothing trimmed. --seed picks the motions, the transition and
+which song. --option fit=cover|contain|blur overrides how every picture fills the frame. See
 shorts/formats/_lists.py for the song and the pictures.
 
 The timings are design guesses from the research notes, not measurements.
