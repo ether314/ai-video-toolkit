@@ -172,7 +172,7 @@ def _narrated(media, least: float) -> bool:
     return vad.find(media).seconds >= least
 
 
-@check("originality.narrative", category="compliance", summary="A slideshow tells something: narration or story text")
+@check("originality.narrative", category="content", summary="A slideshow tells something: narration or story text")
 def narrative(media):
     spec = media.spec
     share = spec.get("originality.narrative", "still_share", STILL_SHARE)
@@ -210,7 +210,7 @@ def narrative(media):
                   "as mass-produced", measured=len(written), expected=expected)
 
 
-@check("originality.reuse", category="compliance", summary="Mostly footage you have not posted before", weight=1.5)
+@check("originality.reuse", category="content", summary="Mostly footage you have not posted before", weight=1.5)
 def reuse(media):
     posts = originality.earlier(media)
     if not posts:
@@ -307,7 +307,7 @@ def _marked(lasting, seen, share: float) -> list[str]:
     return found
 
 
-@check("originality.watermark", category="compliance", summary="No mark in a corner that stays through cuts")
+@check("originality.watermark", category="content", summary="No mark in a corner that stays through cuts")
 def watermark(media):
     edge = media.spec.get("originality.watermark", "edge", MARK_EDGE)
     survive = media.spec.get("originality.watermark", "survive", MARK_SURVIVE)
