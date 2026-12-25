@@ -256,6 +256,27 @@ class Narrative(Case):
             result = self.result(self.show(), platform="shorts")
         self.assertEqual(result.status, "pass", result.message)
 
+    def test_text_that_cannot_be_read_is_skipped_not_failed(self):
+        sample = text.Sample(0.0, None, (object(), object()))
+        with mock.patch.object(text, "find", return_value=[sample]), mock.patch.object(text, "Reader") as reader:
+            reader.return_value.read.return_value = text.Line("??", 0.2)
+            result = self.result(self.show(), platform="shorts")
+        self.assertEqual(result.status, "skip", result.message)
+        self.assertIn("could not be read", result.message)
+
+    def test_vowel_signs_do_not_break_words(self):
+        hindi = ("मेरी दादी ने चालीस साल तक रेलगाड़ी के हर टिकट को संभालकर रखा और पिछली सर्दियों में हमें "
+                 "आखिर पता चला")
+        meta = plan(["a.jpg", "b.jpg", "c.jpg"], [("caption", hindi)], ["music"])
+        result = self.result(self.show(), meta=meta, platform="shorts")
+        self.assertEqual(result.status, "pass", result.message)
+        self.assertGreaterEqual(result.measured, 18)
+
+    def test_writing_without_spaces_is_skipped(self):
+        meta = plan(["a.jpg", "b.jpg"], [("caption", "คุณยายของฉันเก็บตั๋วรถไฟทุกใบไว้")], ["music"])
+        result = self.result(self.show(), meta=meta, platform="shorts")
+        self.assertEqual(result.status, "skip", result.message)
+
     def test_moving_footage_is_not_a_slideshow(self):
         result = self.result(moving(self.folder / "moving.mp4"), platform="shorts")
         self.assertEqual((result.status, result.message), ("pass", "not a slideshow"))
@@ -326,6 +347,27 @@ class Watermark(Case):
         boxed = video(self.folder / "boxed.mp4", [scene(self.folder, s) for s in (1, 2, 3)], each=1.0,
                       extra=f",crop={W}:200,pad={W}:{H}:0:140")
         self.assertEqual(self.result(boxed).status, "pass", self.result(boxed).message)
+
+    def room(self, name: str, thing: int, light: int) -> Path:
+        """One fixed viewpoint: framed things in two corners and a window stay, what is in the middle changes."""
+        image = Image.new("RGB", (W, H), (110, 100, 90))
+        draw = ImageDraw.Draw(image)
+        for left, top in ((12, 14), (190, 390)):
+            draw.rectangle([left, top, left + 60, top + 40], outline=(230, 230, 230), width=4)
+            draw.ellipse([left + 15, top + 8, left + 45, top + 32], fill=(20, 20, 20))
+        draw.rectangle([20, 120, 80, 200], outline=(235, 235, 235), width=4)
+        rng = np.random.default_rng(thing)
+        for _ in range(4):
+            x, y = int(rng.integers(90, 170)), int(rng.integers(150, 290))
+            draw.rectangle([x, y, x + 60, y + 60], fill=tuple(int(v) for v in rng.integers(0, 255, 3)))
+        path = self.folder / f"{name}.png"
+        image.point(lambda value: min(255, max(0, value + light))).save(path)
+        return path
+
+    def test_a_fixed_camera_under_changing_light_is_not_a_mark(self):
+        rooms = [self.room(f"room{i}", i, light) for i, light in enumerate((0, 28, -10))]
+        result = self.result(video(self.folder / "rooms.mp4", rooms))
+        self.assertEqual(result.status, "skip", result.message)
 
     def test_one_shot_cannot_be_judged(self):
         for path in (self.marked("still", (10, 22), seeds=[1]), moving(self.folder / "one-take.mp4")):

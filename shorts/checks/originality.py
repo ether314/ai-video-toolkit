@@ -20,13 +20,19 @@ still pictures; its words are the plan's texts (not the call to action), and are
 format painted a card itself (meta "generated"). Without a plan it is two or more held pictures, zoomed or panned at
 most, filling the video, and the words are read off the picture. Narration is a voice track in the plan, or speech
 heard in the sound (singing too, where no plan says it is music). A script in the meta that nobody speaks does not
-count. Skipped, never passed, when a model needed to hear or read is missing. YouTube names slideshows with little
+count. A word is a run of letters and their marks, so vowel signs do not break it. Skipped, never passed, when a
+model needed to hear or read is missing, when most of the lines on screen are read with little certainty (writing
+the reader does not know), or when the plan's text is in a script written without spaces (Thai, Lao, Khmer,
+Burmese) and too few words are counted. YouTube names slideshows with little
 narrative as not monetizable, so it fails for shorts and warns elsewhere.
 
 `watermark` looks in the four corners (outside where this pipeline draws its own words) for sharp outlines that are
 at the same place on both sides of cuts between different pictures. It cannot read whose mark it is: your own logo
 in a corner is found too (`--skip originality.watermark`). A mark that moves from corner to corner is found where it
-stays through a cut. Without such a cut it is skipped, never passed. It does not see a mark that is very faint, in
+stays through a cut. A cut is not counted when the light alone changed, or when outlines stay in more than the one
+corner that keeps the most (`SAME_VIEW` of what could stay): that is one fixed viewpoint, so a video with a held
+caption or marks in two corners at once may be skipped. Things that stay in one corner only, with nothing else of
+the background staying, look like a mark. Without a countable cut it is skipped, never passed. It does not see a mark that is very faint, in
 the middle of the picture, on a very busy background, or inside footage that was letterboxed into the frame.
 """
 from __future__ import annotations
@@ -34,6 +40,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import unicodedata
 
 from shorts import models, originality
 from shorts.assets import kind_of
@@ -53,11 +60,14 @@ MARK_PIXELS = 30        # of outline, at MARK_WIDTH
 MARK_SHARE = 0.45
 MARK_ALIKE = 0.35       # two outlines are one when their gradients differ by less than this share of the steeper
 MARK_SHADE = 48.0       # of 255, and their brightness by less than this
+SAME_VIEW = 0.25        # of the outlines beyond one corner, those that stay through a cut at one viewpoint
 # (name, left, top, right, bottom) as shares of the frame: above and below the strict safe zone, where text is drawn
 CORNERS = (("top left", 0.0, 0.0, 0.45, 0.14), ("top right", 0.55, 0.0, 1.0, 0.14),
            ("bottom left", 0.0, 0.70, 0.45, 1.0), ("bottom right", 0.55, 0.70, 1.0, 1.0))
-# a word of two letters or more; Chinese, Japanese and Korean are written without spaces, so each sign counts
-_WORD = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[^\W\d_\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2,}")
+# Chinese, Japanese and Korean are written without spaces, so each sign counts as a word
+_SIGN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+# Thai, Lao, Burmese and Khmer are too, but their signs are letters: the words in them cannot be counted here
+_UNSPACED = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]")
 
 
 # ------------------------------------------------------------------ shots
@@ -137,7 +147,15 @@ def _slideshow(media, share: float) -> tuple[bool, float]:
 
 
 def words(texts) -> set:
-    return {word.casefold() for line in texts for word in _WORD.findall(str(line))}
+    """The different words: signs of Chinese, Japanese and Korean, else runs of two or more letters and marks."""
+    found: set = set()
+    for line in map(str, texts):
+        found.update(_SIGN.findall(line))
+        # \w leaves out combining marks, which would cut Hindi or Tamil words to pieces; U+200C/D join letters
+        runs = "".join(c if c in "\u200c\u200d" or unicodedata.category(c)[0] in "LM" else " "
+                       for c in _SIGN.sub(" ", line))
+        found.update(word.casefold() for word in runs.split() if len(word) >= 2)
+    return found
 
 
 def _painted(media) -> bool:
@@ -146,21 +164,25 @@ def _painted(media) -> bool:
     return any(os.path.basename(str(c.get("src"))) in made for c in _items(_plan(media), "clips"))
 
 
-def _read(media, enough: int) -> set:
-    """The words on screen, read until there are enough of them."""
+def _read(media, enough: int) -> tuple[set, bool]:
+    """(the words on screen, read until there are enough of them; whether most lines could not be read)."""
     found: set = set()
     samples = text.find(media)
     if not any(sample.boxes for sample in samples):
-        return found
+        return found, False
     reader = text.Reader()
+    sure, unsure = 0, 0
     for sample in samples:
         for box in sample.boxes:
             line = reader.read(sample.image, box)
             if line.score >= 0.5:
+                sure += 1
                 found |= words([line.text])
+            else:
+                unsure += 1
             if len(found) >= enough:
-                return found
-    return found
+                return found, False
+    return found, unsure > sure
 
 
 def _narrated(media, least: float) -> bool:
@@ -185,7 +207,8 @@ def narrative(media):
         return passed("not a slideshow", measured=round(still, 2))
 
     plan = _plan(media)
-    written = words(item.get("text", "") for item in _items(plan, "texts") if item.get("role") != "cta")
+    planned = [str(item.get("text", "")) for item in _items(plan, "texts") if item.get("role") != "cta"]
+    written = words(planned)
     expected = f"at least {enough} different words of on-screen text, or a spoken voice"
     if len(written) >= enough:
         return passed(f"a slideshow with {len(written)} words of text", measured=len(written), expected=expected)
@@ -197,11 +220,16 @@ def narrative(media):
         unknown.append(str(error))
     if not _items(plan, "clips") or _painted(media):
         try:
-            written |= _read(media, enough)
+            read, unread = _read(media, enough)
+            written |= read
+            if unread:
+                unknown.append("text is on screen but could not be read")
         except models.ModelUnavailable as error:
             unknown.append(str(error))
         if len(written) >= enough:
             return passed(f"a slideshow with {len(written)} words of text", measured=len(written), expected=expected)
+    if any(_UNSPACED.search(line) for line in planned):
+        unknown.append("the words of writing without spaces cannot be counted")
     if unknown:
         return skipped(f"a slideshow, but whether it is narrated or captioned cannot be told: {unknown[0]}")
     level = spec.get("originality.narrative", "level", "fail" if spec.name == "shorts" else "warn")
@@ -245,11 +273,47 @@ def _outlines(picture, edge: float):
 
 
 def _different(before, after) -> bool:
-    """Whether most of the lit picture changed: else it is one scene, and whatever stays may belong to it."""
+    """Whether most of the lit picture changed by more than the light did: else it is one scene, and whatever
+    stays may belong to it."""
     import numpy as np
 
     lit = np.maximum(before, after) > 24
-    return bool(lit.any()) and float((np.abs(before - after)[lit] < 12).mean()) < 0.5
+    if not lit.any():
+        return False
+    change = (before - after)[lit]
+    return float((np.abs(change - np.median(change)) < 12).mean()) < 0.5
+
+
+def _lines(mask):
+    """The long straight lines of a mask (0 and 1), a little widened."""
+    import cv2
+    import numpy as np
+
+    height, width = mask.shape
+    lines = (cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, width // 2), np.uint8))
+             | cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((height // 5, 1), np.uint8)))
+    return cv2.dilate(lines, np.ones((3, 3), np.uint8))
+
+
+def _areas(height: int, width: int) -> list:
+    return [(slice(int(top * height), int(bottom * height)), slice(int(left * width), int(right * width)))
+            for _, left, top, right, bottom in CORNERS]
+
+
+def _same_view(stayed, sharp, also) -> bool:
+    """Whether outlines stay through the cut beyond the one corner that keeps the most: the background of a fixed
+    camera does, a mark does not."""
+    import numpy as np
+
+    # letterbox edges and progress bars stay between any two pictures
+    free = 1 - _lines(stayed.astype(np.uint8))
+    stayed = stayed & (free > 0)
+    best = max(_areas(*stayed.shape), key=lambda area: stayed[area].sum())
+    beyond = np.ones(stayed.shape, bool)
+    beyond[best] = False
+    count = int((stayed & beyond).sum())
+    could = min(int((sharp & beyond & (free > 0)).sum()), int((also & beyond & (free > 0)).sum()))
+    return count >= MARK_PIXELS and count >= SAME_VIEW * could
 
 
 def _lasting(media, edge: float, survive: float):
@@ -270,8 +334,10 @@ def _lasting(media, edge: float, survive: float):
             continue
         (one, sharp), (two, also) = outlines[i], outlines[i + 1]
         # the same outline in about the same shade, not merely an outline in both: textures cross by chance
-        alike = ((np.hypot(*(one - two)) < MARK_ALIKE * np.maximum(np.hypot(*one), np.hypot(*two)))
-                 & (np.abs(stills[i] - stills[i + 1]) < MARK_SHADE))
+        alike = np.hypot(*(one - two)) < MARK_ALIKE * np.maximum(np.hypot(*one), np.hypot(*two))
+        if _same_view(sharp & also & alike, sharp, also):
+            continue
+        alike &= np.abs(stills[i] - stills[i + 1]) < MARK_SHADE
         votes, cuts = votes + (sharp & also & alike).astype(np.int32), cuts + 1
     if not cuts:
         return None
@@ -286,12 +352,9 @@ def _marked(lasting, seen, share: float) -> list[str]:
     height, width = lasting.shape
     mask = lasting.astype(np.uint8)
     # letterbox edges, dividers and progress bars are long straight lines; letters are not
-    lines = (cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, width // 2), np.uint8))
-             | cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((height // 5, 1), np.uint8)))
-    mask &= 1 - cv2.dilate(lines, np.ones((3, 3), np.uint8))
+    mask &= 1 - _lines(mask)
     found = []
-    for name, left, top, right, bottom in CORNERS:
-        area = (slice(int(top * height), int(bottom * height)), slice(int(left * width), int(right * width)))
+    for (name, *_), area in zip(CORNERS, _areas(height, width)):
         part = mask[area]
         # letters of one word, and a logo beside it, count together
         count, labels = cv2.connectedComponents(cv2.dilate(part, np.ones((7, 9), np.uint8)))
@@ -314,10 +377,11 @@ def watermark(media):
     share = media.spec.get("originality.watermark", "share", MARK_SHARE)
     outlines = _lasting(media, edge, survive)
     if outlines is None:
-        return skipped("no cut between different pictures: a mark cannot be told from the scene")
+        return skipped("no cut between different viewpoints: a mark cannot be told from the scene")
     found = _marked(*outlines, share)
     expected = "nothing in a corner that stays through cuts"
     if found:
         return failed(f"a mark stays in the {' and '.join(found)} corner through cuts: another platform's "
-                      "watermark or handle keeps a video from being recommended", measured=found, expected=expected)
+                      "watermark or handle keeps a video from being recommended (a fixed object of the scene can look "
+                      "the same)", measured=found, expected=expected)
     return passed(measured=[], expected=expected)
