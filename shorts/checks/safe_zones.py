@@ -3,7 +3,7 @@ safe zone warns, outside the hard one fails (the `safe_zone` boxes of platforms.
 section 1). The zones are for 9:16; other shapes are skipped.
 
 A problem has to show in two samples in a row (see shorts/vision/text.py). Only what the reader makes out as at least
-two letters or digits counts, so patterns the detector mistakes for text do not fail a video, and neither does writing
+two letters or digits counts (with more confidence when it is only two), so patterns the detector mistakes for text do not fail a video, and neither does writing
 the model cannot read. Text in the footage itself (a sign, a label) counts like a caption: the check cannot tell
 which text matters. Skipped, never passed, when a model is missing or no text can be judged.
 
@@ -12,10 +12,15 @@ All thresholds are guesses to tune on real results, overridable in platforms.jso
     text.safe_zone    tolerance 12 (px on 1080x1920 that a box may stick out: the detector's boxes are not exact)
                       margin 0.15 (of the text's height, allowed instead where that is more: the detector's box has
                       a margin around the letters that grows with their size)
-                      min_height 0.015 (of the frame height; smaller text is not judged)
+                      min_height 0.02 (of the frame height, 38 px of 1920; a box whose short side is less is not
+                      judged: specks in the picture, such as falling snow, make boxes up to about 36 px)
                       min_score 0.5 (the reader's confidence)
+                      min_short_score 0.8 (the confidence needed for a reading of only two letters or digits, which
+                      is what specks and patterns are usually read as)
 """
 from __future__ import annotations
+
+import math
 
 from shorts import models
 from shorts.checks import check, failed, passed, skipped, warned
@@ -23,14 +28,22 @@ from shorts.vision import text
 
 TOLERANCE = 12
 MARGIN = 0.15
-MIN_HEIGHT = 0.015
+MIN_HEIGHT = 0.02
 MIN_SCORE = 0.5
+MIN_SHORT_SCORE = 0.8
 
 
 def _outside(box, zone) -> float:
     """How far a box sticks out of the zone, in pixels of a 1080x1920 frame."""
     left, top, right, bottom = box.box
     return max(0.0, zone[0] - left * 1080, zone[1] - top * 1920, right * 1080 - zone[2], bottom * 1920 - zone[3])
+
+
+def _line_height(box, image) -> float:
+    """The short side of the box's own rectangle, as a fraction of the frame height. The upright box around it is
+    taller than the line when the line is tilted, as two specks side by side on a slant are."""
+    top_left, top_right, _, bottom_left = box.quad
+    return min(math.dist(top_left, top_right), math.dist(top_left, bottom_left)) / image.shape[0]
 
 
 def _held(flags: list) -> list:
@@ -42,7 +55,8 @@ def _judge(media, samples):
     tolerance = media.spec.get("text.safe_zone", "tolerance", TOLERANCE)
     least = media.spec.get("text.safe_zone", "min_height", MIN_HEIGHT)
     sure = media.spec.get("text.safe_zone", "min_score", MIN_SCORE)
-    judged = [[box for box in sample.boxes if box.height >= least] for sample in samples]
+    sure_short = media.spec.get("text.safe_zone", "min_short_score", MIN_SHORT_SCORE)
+    judged = [[box for box in sample.boxes if _line_height(box, sample.image) >= least] for sample in samples]
     if not any(judged):
         if any(sample.boxes for sample in samples):
             return skipped("the only text found is too small to judge")
@@ -53,7 +67,8 @@ def _judge(media, samples):
         """The text of a box, or None when it cannot be read."""
         if (index, box) not in lines:
             line = reader.read(samples[index].image, box)
-            readable = line.score >= sure and sum(character.isalnum() for character in line.text) >= 2
+            count = sum(character.isalnum() for character in line.text)
+            readable = count >= 2 and line.score >= (sure if count > 2 else max(sure, sure_short))
             lines[index, box] = line.text.strip() if readable else None
         return lines[index, box]
 

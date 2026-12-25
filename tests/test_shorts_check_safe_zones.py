@@ -1,5 +1,6 @@
 """The safe zone check for on-screen text, with stand-ins for the two OCR models: "text" is a bright block, found by
-the stand-in detector; a white one reads as HI, a yellow one cannot be read. No model is downloaded."""
+the stand-in detector; a white one reads as HI, a yellow one cannot be read, and the two pale yellows read with middling
+confidence. No model is downloaded."""
 from __future__ import annotations
 
 import os
@@ -23,6 +24,7 @@ except ImportError:
     HAVE = False
 
 from shorts import models
+from shorts.checks import safe_zones
 from shorts.media import Media
 from shorts.report import run_checks
 from shorts.vision import text
@@ -35,6 +37,9 @@ ZONE = "text.safe_zone"
 MIDDLE = (150, 380, 200, 26)
 NEAR = (150, 650, 200, 26)          # under the strict zone, inside the hard one
 UNDER = (150, 800, 200, 26)         # under both
+PALE, PALER = "0xffff70", "0xffffd8"    # read with confidence 0.6: PALE as HI, PALER as HIHI
+# 10x10 dots under both zones. The detector grows each to about 17 px of 960, which is 34 px of 1920.
+SPECKS = [((x, y, 10, 10), "white", 0, 3) for x, y in ((60, 780), (200, 830), (330, 870), (450, 910), (120, 930))]
 LIST = """Global:
   model_name: stand-in
 PostProcess:
@@ -67,12 +72,16 @@ class Session:
             bright = (picture[:, :, 1] > 0.8) & (picture[:, :, 2] > 0.8)       # white or yellow
             return [bright.astype(np.float32)[None, None]]
         row = data[0, 0, 24]                                                   # blue along the middle row
-        white = np.median(row[row != 0]) > 0                                   # without the padding
+        blue = float(np.median(row[row != 0]))                                 # without the padding
+        steps = ((1, 1), (2, 1), (4, 2))                                       # H H (blank) I reads as HI
+        if 0.4 < blue < 0.85:
+            steps = ((1, 1), (2, 2), (3, 1), (4, 2))                           # HIHI
+        score = 0.9 if blue >= 0.85 else 0.6 if blue > -0.5 else 0.2
         chances = np.zeros((1, 6, 10), np.float32)                             # blank, 8 listed, space
         chances[0, :, 0] = 1.0
-        for step, index in ((1, 1), (2, 1), (4, 2)):                           # H H (blank) I reads as HI
+        for step, index in steps:
             chances[0, step] = 0.0
-            chances[0, step, index] = 0.9 if white else 0.2
+            chances[0, step, index] = score
         return [chances]
 
 
@@ -163,6 +172,29 @@ class SafeZoneTest(unittest.TestCase):
         result = self.result(((150, 850, 40, 8), "white", 0, 3))
         self.assertEqual(result.status, "skip", result)
         self.assertIn("too small", result.message)
+
+    def test_specks_in_the_background_are_not_text(self):
+        result = self.result((MIDDLE, "white", 0, 3), *SPECKS)
+        self.assertEqual((result.status, result.measured), ("pass", 0), result)
+
+    def test_only_specks_are_skipped(self):
+        result = self.result(*SPECKS)
+        self.assertEqual(result.status, "skip", result)
+        self.assertIn("too small", result.message)
+
+    def test_a_tilted_pair_of_specks_is_judged_by_its_short_side(self):
+        # 16 px thick and 40 long at 45 degrees in a 960 px frame: the upright box around it is 40 px tall.
+        quad = ((100, 900), (128, 928), (117, 939), (89, 911))
+        box = text.Box((89 / 540, 900 / 960, 128 / 540, 939 / 960), quad, 0.9)
+        self.assertGreater(box.height, safe_zones.MIN_HEIGHT)
+        self.assertLess(safe_zones._line_height(box, np.zeros((960, 540, 3))), safe_zones.MIN_HEIGHT)
+
+    def test_two_letters_need_more_confidence_than_a_word(self):
+        result = self.result((MIDDLE, "white", 0, 3), (UNDER, PALE, 0, 3))
+        self.assertEqual(result.status, "pass", result)
+        result = self.result((MIDDLE, "white", 0, 3), (UNDER, PALER, 0, 3))
+        self.assertEqual(result.status, "fail", result)
+        self.assertIn("'HIHI'", result.message)
 
     def test_no_text_is_skipped_not_passed(self):
         result = self.result()
