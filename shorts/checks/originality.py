@@ -51,6 +51,8 @@ MARK_EDGE = 30.0
 MARK_SURVIVE = 0.35
 MARK_PIXELS = 30        # of outline, at MARK_WIDTH
 MARK_SHARE = 0.2
+MARK_ALIKE = 0.35       # two outlines are one when their gradients differ by less than this share of the steeper
+MARK_SHADE = 48.0       # of 255, and their brightness by less than this
 # (name, left, top, right, bottom) as shares of the frame: above and below the strict safe zone, where text is drawn
 CORNERS = (("top left", 0.0, 0.0, 0.45, 0.14), ("top right", 0.55, 0.0, 1.0, 0.14),
            ("bottom left", 0.0, 0.70, 0.45, 1.0), ("bottom right", 0.55, 0.70, 1.0, 1.0))
@@ -267,8 +269,9 @@ def _lasting(media, edge: float, survive: float):
         if not _different(stills[i], stills[i + 1]):
             continue
         (one, sharp), (two, also) = outlines[i], outlines[i + 1]
-        # the same outline, not merely an outline in both: textures cross by chance
-        alike = np.hypot(*(one - two)) < 0.5 * np.maximum(np.hypot(*one), np.hypot(*two))
+        # the same outline in about the same shade, not merely an outline in both: textures cross by chance
+        alike = ((np.hypot(*(one - two)) < MARK_ALIKE * np.maximum(np.hypot(*one), np.hypot(*two)))
+                 & (np.abs(stills[i] - stills[i + 1]) < MARK_SHADE))
         votes, cuts = votes + (sharp & also & alike).astype(np.int32), cuts + 1
     if not cuts:
         return None
