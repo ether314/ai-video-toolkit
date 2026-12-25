@@ -13,6 +13,8 @@ One module per family in this folder:
 packaging (90-99).
 
 A fix is only kept when the report gets better and no check that was not failing before fails after it.
+A check that gave an answer before (pass, warn or fail) and is skipped or missing after the fix counts as a refusal:
+a check that could not measure anything is not a pass or an improvement.
 """
 from __future__ import annotations
 
@@ -57,8 +59,15 @@ def _bad(report: Report) -> set:
     return set(report.ids("fail", "error"))
 
 
+def _dropped(new: Report, old: Report) -> list:
+    """Checks that gave an answer before the fix (pass, warn or fail) and did not run after it (skip or missing)."""
+    return sorted(ident for ident, result in old.results.items()
+                  if result.status in ("pass", "warn", "fail")
+                  and (ident not in new.results or new.results[ident].status == "skip"))
+
+
 def _better(new: Report, old: Report) -> bool:
-    if _bad(new) - _bad(old):
+    if _dropped(new, old) or _bad(new) - _bad(old):
         return False
     return (len(_bad(new)), -new.score) < (len(_bad(old)), -old.score)
 
@@ -84,7 +93,10 @@ def improve(path: Path, work: Path, *, platform: str = "default", rounds: int = 
             except Exception as error:
                 outcome.rejected.append((item.id, f"{type(error).__name__}: {error}"))
                 continue
-            if _better(candidate, report):
+            dropped = _dropped(candidate, report)
+            if dropped:
+                outcome.rejected.append((item.id, f"checks no longer ran: {', '.join(dropped)}"))
+            elif _better(candidate, report):
                 current, report, kept = trial, candidate, True
                 outcome.applied.append(item.id)
             else:

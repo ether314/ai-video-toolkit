@@ -14,6 +14,10 @@ def blank_times(media, fps: float = 8.0) -> list[float]:
 @check("picture.blank", category="picture", summary="No black or flat frames", weight=1.5)
 def blank(media):
     times, frames = media.frames(fps=8.0, width=135)
+    if len(times) == 0:
+        # Nothing was decoded, so the picture was never looked at: that is not a pass.
+        return failed("no picture frames could be decoded, so the picture was not checked",
+                      expected="at least one frame")
     empty = blank_times(media)
     if not empty:
         return passed(measured=0.0)

@@ -46,7 +46,10 @@ def loudness(media):
 def true_peak(media):
     ceiling = media.spec.get("audio.true_peak", "max_dbtp", -1.0)
     peak = measure(media)["true_peak"]
-    if peak is None or peak <= ceiling:
+    if peak is None:
+        # ffmpeg printed no peak line (or only -inf): nothing was measured, so this is not a pass.
+        return failed("no true peak was measured, so the peak level is unknown", expected=f"<= {ceiling:g} dBTP")
+    if peak <= ceiling:
         return passed(measured=peak, expected=f"<= {ceiling:g} dBTP")
     result = failed if peak > 0 else warned
     return result("peaks may distort after upload", measured=peak, expected=f"<= {ceiling:g} dBTP",
