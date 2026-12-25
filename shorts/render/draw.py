@@ -146,7 +146,7 @@ class _Source:
         self.errors = None
         self.last = None
         self.count = 0
-        if kind_of(self.path) == "image":
+        if kind_of(clip.src) == "image":       # the name as planned: a link may lead to a nameless blob
             self.still = self._read_still()
         else:
             self._open()
