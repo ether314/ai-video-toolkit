@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -229,6 +230,186 @@ class PipelineTest(unittest.TestCase):
         self.state.refuse_credits = False
         self.assertEqual(self.cli("video", "--yes").returncode, 0)
         self.assertTrue((run / "muse_raw.mp4").is_file())
+
+    def prepare(self, *video_args: str) -> Path:
+        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"],
+                     *([list(video_args)] if video_args else [])):
+            out = self.cli(*step)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return self.latest_run()
+
+    def test_a_lost_submit_reply_is_not_bought_again_without_resubmit(self):
+        run = self.prepare()
+        marker = run / "video.unconfirmed.json"
+        for mode in ("drop", "500", "garbled"):
+            marker.unlink(missing_ok=True)
+            self.state.video_payloads.clear()
+            self.state.lose_reply = mode
+            out = self.cli("video", "--yes")
+            self.assertEqual(out.returncode, 5, mode + out.stdout + out.stderr)
+            self.assertIn("may already be bought", out.stdout, mode)
+            self.assertIn("openrouter.ai/activity", out.stdout, mode)
+            self.assertNotIn("Traceback", out.stderr, mode)
+            self.assertTrue(marker.is_file(), mode)
+            self.state.lose_reply = None
+            again = self.cli("video", "--yes")      # --yes agrees to a price, not to paying twice
+            self.assertEqual(again.returncode, 5, mode + again.stdout + again.stderr)
+            self.assertIn("--resubmit", again.stdout, mode)
+            self.assertEqual(len(self.state.video_payloads), 1, mode)
+
+        # `run` starts a new folder, and still sees the unconfirmed job before it costs anything.
+        folders, takes = sorted(self.runs.glob("*")), len(self.state.tts)
+        out = self.cli("run", "--face", str(self.face), "--sample", "--no-claude", "--yes")
+        self.assertEqual(out.returncode, 5, out.stdout + out.stderr)
+        self.assertEqual((sorted(self.runs.glob("*")), len(self.state.tts)), (folders, takes))
+
+        # --resubmit is no substitute for the spend confirmation.
+        out = self.cli("video", "--resubmit")
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("Refusing to spend", out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 1)
+        out = self.cli("video", "--yes", "--resubmit")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 2)
+        self.assertFalse(marker.exists())
+
+    def test_a_refused_resubmit_keeps_the_earlier_unconfirmed_record(self):
+        run = self.prepare()
+        marker = run / "video.unconfirmed.json"
+        self.state.lose_reply = "drop"
+        self.assertEqual(self.cli("video", "--yes").returncode, 5)
+        record = marker.read_text(encoding="utf-8")
+        self.state.lose_reply = None
+        for flag, code in (("refuse_credits", 4), ("reject_audio", 3)):
+            setattr(self.state, flag, True)
+            out = self.cli("video", "--yes", "--resubmit")
+            self.assertEqual(out.returncode, code, flag + out.stdout + out.stderr)
+            self.assertIn("still unconfirmed", out.stdout, flag)
+            setattr(self.state, flag, False)
+            self.assertEqual(marker.read_text(encoding="utf-8"), record, flag)
+            self.assertEqual(self.cli("video", "--yes").returncode, 5, flag)
+            self.assertEqual(len(self.state.video_payloads), 1, flag)
+
+        # The native-voice second submit still goes through after the audio refusal.
+        self.state.reject_audio = True
+        out = self.cli("video", "--yes", "--resubmit", "--allow-native-voice")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 2)
+        self.assertFalse(marker.exists())
+
+    def test_run_needs_resubmit_only_once_per_unconfirmed_job(self):
+        run = self.prepare()
+        self.state.lose_reply = "drop"
+        self.assertEqual(self.cli("video", "--yes").returncode, 5)
+        self.state.lose_reply = None
+        episode = ("run", "--face", str(self.face), "--sample", "--no-claude", "--yes")
+        out = self.cli(*episode)
+        self.assertEqual(out.returncode, 5, out.stdout + out.stderr)
+        self.assertIn(f'vlog.py video --run "{run}" --resubmit', out.stdout)
+        for args in ((*episode, "--resubmit"), episode):
+            time.sleep(1.1)      # run folders are named to the second
+            out = self.cli(*args)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 3)
+
+        # Acknowledging it for `run` does not let that episode be submitted again unasked.
+        out = self.cli("video", "--run", str(run), "--yes")
+        self.assertEqual(out.returncode, 5, out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 3)
+
+    def test_a_lost_probe_reply_is_not_bought_again_without_resubmit(self):
+        run = self.prepare()
+        self.state.lose_reply = "drop"
+        self.assertEqual(self.cli("probe", "--yes").returncode, 5)
+        self.state.lose_reply = None
+        self.assertEqual(self.cli("probe", "--yes").returncode, 5)
+        self.assertEqual(len(self.state.video_payloads), 1)
+        out = self.cli("probe", "--yes", "--resubmit")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertFalse((run / "probe.unconfirmed.json").exists())
+
+    def test_the_unconfirmed_marker_covers_an_interrupt_and_not_a_missing_key(self):
+        from unittest import mock as umock
+        from vlogkit import muse, pipeline as pl
+        from vlogkit.config import Settings
+
+        run = self.prepare()
+        out = self.cli("video", "--yes", env={**self.env, "OPENROUTER_API_KEY": ""})
+        self.assertIn("OPENROUTER_API_KEY", out.stdout + out.stderr)
+        self.assertFalse((run / "video.unconfirmed.json").exists())    # nothing was sent
+        with umock.patch.dict(os.environ, self.env, clear=True), \
+                umock.patch.object(muse, "submit", side_effect=KeyboardInterrupt), \
+                umock.patch.object(pl, "say"), self.assertRaises(KeyboardInterrupt):
+            pl.step_video(Settings.from_env(), pl.Run(run), audio_url=None, allow_native_voice=False, yes=True)
+        self.assertTrue((run / "video.unconfirmed.json").is_file())    # Ctrl-C while waiting for the reply
+
+    def test_native_voice_fallback_never_calls_claude_or_rewrites_the_prompt(self):
+        self.state.reject_audio = True
+        run = self.prepare()
+        edited = (run / "video_prompt.txt").read_text(encoding="utf-8") + "\nHAND EDIT: match @Audio1 closely."
+        (run / "video_prompt.txt").write_text(edited, encoding="utf-8")
+        out = self.cli("video", "--yes", "--allow-native-voice")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.state.chat, [])
+        (payload,) = self.state.video_payloads
+        self.assertIn("HAND EDIT: match a natural, casual adult voice", payload["prompt"])
+        self.assertIn("VOICE AND SOUND: a natural, casual adult voice that fits the speaker. ", payload["prompt"])
+        self.assertNotIn("@Audio", payload["prompt"])
+        self.assertEqual((run / "video_prompt.txt").read_text(encoding="utf-8"), edited)
+        self.assertEqual((run / "video_prompt.native_voice.txt").read_text(encoding="utf-8"), payload["prompt"])
+        self.assertFalse((run / "video.unconfirmed.json").exists())    # a refusal leaves no marker
+
+        # Nothing to strip: the CLI says so and does not claim it changed the wording.
+        untagged = "Lip-sync to the attached voice reference."
+        (run / "video_prompt.txt").write_text(untagged, encoding="utf-8")
+        out = self.cli("video", "--yes", "--allow-native-voice")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("sent unchanged", out.stdout)
+        self.assertNotIn("wording changed", out.stdout)
+        self.assertEqual(self.state.video_payloads[-1]["prompt"], untagged)
+
+        out = self.cli("run", "--face", str(self.face), "--sample", "--no-claude", "--allow-native-voice", "--yes")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(self.state.chat, [])
+
+    def test_an_earlier_paid_render_is_kept_under_a_numbered_name(self):
+        run = self.prepare("video", "--yes")
+        (run / "muse_raw.mp4").write_bytes(b"first paid render")
+        out = self.cli("video", "--yes")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("is kept as muse_raw.1.mp4", out.stdout)          # said before the money is spent
+        self.assertIn("the earlier muse_raw.mp4 is now muse_raw.1.mp4", out.stdout)
+        self.assertEqual((run / "muse_raw.mp4").read_bytes(), self.video_bytes)
+        (run / "muse_raw.mp4").write_bytes(b"second paid render")
+        self.assertEqual(self.cli("video", "--yes").returncode, 0)
+        self.assertEqual((run / "muse_raw.1.mp4").read_bytes(), b"first paid render")
+        self.assertEqual((run / "muse_raw.2.mp4").read_bytes(), b"second paid render")
+
+        (run / "probe.mp4").write_bytes(b"first probe")
+        out = self.cli("probe", "--yes")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual((run / "probe.1.mp4").read_bytes(), b"first probe")
+        self.assertEqual(list(run.glob("*.part")), [])
+
+    def test_a_download_cut_short_leaves_the_earlier_render_in_place(self):
+        from unittest import mock as umock
+        from vlogkit import muse
+        from vlogkit.config import Settings
+
+        dest = Path(self.tmp.name) / f"cut-{id(self)}.mp4"
+        dest.write_bytes(b"paid render")
+        real = Path.write_bytes
+
+        def disk_full(path, data):
+            real(path, data[:4])
+            raise OSError("disk full")
+
+        with umock.patch.dict(os.environ, self.env, clear=True):
+            job = {"unsigned_urls": [f"{self.base}/api/v1/videos/job1/content"]}
+            with umock.patch.object(Path, "write_bytes", disk_full), self.assertRaises(OSError):
+                muse.download(Settings.from_env(), job, dest)
+        self.assertEqual(dest.read_bytes(), b"paid render")
+        self.assertFalse(dest.with_name(f"{dest.stem}.1.mp4").exists())
 
     def test_public_audio_url_is_passed_through(self):
         for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"]):

@@ -78,10 +78,14 @@ def submit(st: Settings, payload: dict) -> dict:
         if has_audio and err.status in (400, 422) and "audio" in err.detail.lower():
             raise AudioRefRejected(err.service, err.status, err.detail) from None
         raise
-    job = reply.json()
-    if not job.get("polling_url"):
-        raise http.ApiError("OpenRouter (Muse)", reply.status_code, f"no polling_url in {job}")
-    return job
+    try:
+        job = reply.json()
+        if job.get("id") and job.get("polling_url"):
+            return job
+    except (ValueError, AttributeError):    # not JSON, or not an object
+        job = reply.text
+    # Accepted, but the job cannot be followed: the 2xx status tells the caller it may have been bought.
+    raise http.ApiError("OpenRouter (Muse)", reply.status_code, f"no job id and polling_url in {str(job)[:300]!r}")
 
 
 def _same_origin_video_url(st: Settings, link: str) -> str:
@@ -113,11 +117,26 @@ def wait(
         time.sleep(st.poll_interval)
 
 
-def download(st: Settings, job: dict, dest: Path) -> Path:
+def backup_path(dest: Path) -> Path:
+    """The first free numbered name beside `dest`: muse_raw.mp4 -> muse_raw.1.mp4, muse_raw.2.mp4, ..."""
+    number = 1
+    while (path := dest.with_name(f"{dest.stem}.{number}{dest.suffix}")).exists():
+        number += 1
+    return path
+
+
+def download(st: Settings, job: dict, dest: Path) -> Path | None:
+    """Save the finished video as `dest`. A render already there was paid for too, so it is renamed
+    to a numbered backup, never overwritten. Returns the backup's path, or None if there was none."""
     urls = job.get("unsigned_urls") or []
     if not urls:
         raise http.ApiError("OpenRouter (Muse)", 0, "completed job has no unsigned_urls")
     url = _same_origin_video_url(st, urls[0])
     reply = http.call("OpenRouter (Muse)", "GET", url, headers=_headers(st), timeout=600)
-    dest.write_bytes(reply.content)
-    return dest
+    part = dest.with_name(f"{dest.name}.part")     # a half-written file never takes the real name
+    part.write_bytes(reply.content)
+    kept = backup_path(dest) if dest.exists() else None
+    if kept:
+        os.replace(dest, kept)
+    os.replace(part, dest)
+    return kept
