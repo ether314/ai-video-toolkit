@@ -27,7 +27,7 @@ if READY:
     from shorts.assets import Asset, kind_of
     from shorts.formats import make, registry
     from shorts.media import Media
-    from shorts.render import render
+    from shorts.render import render, sound
     from shorts_media import make_video
 
 BEAT = 0.5           # 120 BPM
@@ -113,6 +113,17 @@ class BeatMontage(Base):
         self.assertTrue(all(a.src != b.src for a, b in zip(timeline.clips, timeline.clips[1:])))
         self.assertEqual(timeline.to_dict(), self.build(title="Four places", payoff_text="This one").to_dict())
 
+    def test_three_files_never_show_one_twice_in_a_row(self):
+        for options in ({}, {"seed": 3}, {"payoff": "photo1.png"}):
+            clips = self.build([self.song, *self.photos[:3]], **options).clips
+            self.assertTrue(all(a.src != b.src for a, b in zip(clips, clips[1:])), options)
+            self.assertEqual({clip.src for clip in clips}, {photo.path for photo in self.photos[:3]})
+
+    def test_two_files_with_the_first_as_payoff_still_take_turns(self):
+        timeline = self.build([self.song, *self.photos[:2]], payoff="photo0.png")
+        shown = [clip.src for clip in timeline.clips]
+        self.assertFalse(any(a == b == c for a, b, c in zip(shown, shown[1:], shown[2:])))
+
     def test_it_ends_on_the_picture_it_opened_with(self):
         timeline = self.build(seconds=6)
         self.assertAlmostEqual(timeline.duration, 6, delta=0.05)
@@ -152,8 +163,10 @@ class SeamlessLoop(Base):
         timeline = make("seamless_loop", [self.clip])
         self.assertGreaterEqual(timeline.duration, 7)     # 5.7 usable seconds go round twice
         self.assertEqual([t.role for t in timeline.tracks], ["source"] * len(timeline.clips))
-        self.assertEqual(timeline.tracks[-1].source_in + timeline.tracks[-1].duration,
-                         timeline.tracks[0].source_in)     # the sound runs on across the end too
+        self.assertAlmostEqual(timeline.tracks[-1].source_in + timeline.tracks[-1].duration,
+                               timeline.tracks[0].source_in + 1 / 30, delta=0.001)  # across the end and its frame
+        mixed = sound.mix(timeline, timeline.duration, [])
+        self.assertGreater(np.sqrt(np.mean(mixed[-sound.RATE * 3 // 100:] ** 2)), 0.02)     # no gap at the seam
         frames = self.drawn(timeline, "loop.mp4")
         seam = np.abs(frames[-1] - frames[0]).mean()
         self.assertLess(seam, 3)
@@ -183,6 +196,12 @@ class SeamlessLoop(Base):
         self.assertEqual(timeline.meta["audio_loop"], "4 bars")
         self.assertAlmostEqual(timeline.duration, 16 * BEAT, delta=0.1)
         self.assertEqual([(t.role, t.duration) for t in timeline.tracks], [("music", timeline.duration)])
+
+    @unittest.skipUnless(BEATS, "needs requirements-edit.txt")
+    def test_a_song_under_a_video_lasts_to_the_last_frame(self):
+        timeline = make("seamless_loop", [self.clip, self.song])
+        music, = timeline.tracks
+        self.assertAlmostEqual(music.duration, timeline.duration, delta=0.001)
 
 
 class PovCaption(Base):

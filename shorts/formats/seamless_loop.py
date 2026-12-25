@@ -8,6 +8,10 @@ A video starts a moment in (1 s, less for a short one). Near the end it fades ov
 to that moment, so the last frame is the first one. A source too short for 7 s goes round more than once. The
 last 0.3 s of the source feed the fade. A picture moves out and back the same way (--seed picks the motion).
 
+A looped video is one frame longer than its loop: the frame it began with, shown once more. The sound runs on
+through that frame, so a replay hears 1/30 s twice instead of a gap, and with a song the replay period is 1/30 s
+longer than the whole bars. A song that stops right at the end of the loop leaves that frame silent.
+
 --seconds sets the length (else up to 10 s of a video, at least 7 s; 8 s for a picture). --text takes one line,
 shown all the way through, or "opening | closing": the closing words should lead into the opening ones when the
 video comes round, and are the one thing that differs between the last frame and the first.
@@ -130,12 +134,13 @@ def _video(source, found, asked, fit, seed, options) -> Timeline:
         drawn = length + (1 / _montage.FPS if last else 0.0)     # one more frame: the one the video began with
         clips.append(Clip(source.path, round(at, 4), round(drawn, 4), source_in=round(source_in, 4), fit=fit,
                           transition="cut" if i == 0 else "fade"))
-        if found is None and source.sound:
-            tracks.append(Track(source.path, role="source", start=round(at, 4), duration=round(length, 4),
+        if found is None and source.sound:       # the sound lasts as long as the picture, extra frame and all
+            tracks.append(Track(source.path, role="source", start=round(at, 4), duration=round(drawn, 4),
                                 source_in=round(source_in, 4)))
         at += length
     if found is not None:
-        tracks = [Track(found.path, role="music", duration=round(loop, 4), source_in=round(start, 4))]
+        tracks = [Track(found.path, role="music", duration=round(loop + 1 / _montage.FPS, 4),
+                        source_in=round(start, 4))]
     return _timeline(clips, _texts(options, clips[-1].start + clips[-1].duration), tracks, note)
 
 

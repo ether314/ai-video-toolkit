@@ -4,7 +4,9 @@
 
 Needs a song and at least one video or picture. The first one given opens the video (give the best first) and
 closes it, so that the loop comes round; the last one given is the payoff on the drop, or name it with
---option payoff=<file name>. The others fill the cuts in the order given; --seed other than 0 shuffles them.
+--option payoff=<file name>. The others fill the cuts in the order given; --seed other than 0 shuffles them. With
+fewer than two others, the first and the payoff take turns with them, so that no shot repeats the one before (two
+files alone cannot always avoid it).
 The video is --seconds long (18 by default, ending on a beat; never longer than the song). The song is entered
 so that its drop, as editkit.beats finds it, lands about 40% in. Shots last about 1.6 s before the drop and 0.8 s
 after it. --text or --title is the hook on the first shot, --option payoff_text=... a label on the payoff, and
@@ -80,7 +82,9 @@ def _payoff_shot(shown: list, options: dict) -> int:
 
 def _order(count: int, payoff: int, shots: int, hero: int, rng: random.Random, seed: int) -> list[int]:
     """Which asset each shot shows: 0 opens and closes, `payoff` is shot number `hero`, the rest take turns."""
-    middle = [i for i in range(count) if i not in (0, payoff)] or sorted({0, payoff})
+    middle = [i for i in range(count) if i not in (0, payoff)]
+    if len(middle) < 2:          # one spare asset alone would follow itself: the first and the payoff join in
+        middle += sorted({0, payoff})
     if seed:
         rng.shuffle(middle)
     order: list = [None] * shots
@@ -95,6 +99,8 @@ def _order(count: int, payoff: int, shots: int, hero: int, rng: random.Random, s
             turn += 1
             if chosen not in near:
                 break
+        else:                    # one or two assets: repeat the shot before, not the payoff or the closing one
+            chosen = next((i for i in middle if i != order[slot + 1]), middle[0])
         order[slot] = chosen
     return order
 
