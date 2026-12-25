@@ -12,7 +12,7 @@ in a row, in a box at least 1.5% of the frame high.
 
 How things are measured, all of it estimates:
 - Letter height (px on a 1080 wide frame): the height of the separate shapes of ink in a text's box, the tall ones
-  (capitals and ascenders) counting. Joined letters count as one shape, and where the picture behind is as light as
+  (capitals and ascenders) counting; writing made of small letters only is scaled up to the capitals it implies. Joined letters count as one shape, and where the picture behind is as light as
   light letters, their outline is what is measured, a little larger than they are.
 - Contrast (the WCAG ratio): the ink against the ring of pixels just around it, which is the outline or the box
   where there is one.
@@ -66,6 +66,7 @@ UNPLANNED_HEIGHT = 0.015    # the same without a plan, where smaller writing is 
 TIME_FPS, TIME_WIDTH = 8.0, 270
 CLEAN_EDGE = 0.05           # the most of a box's edge that letters cover
 EXTREME = 0.15              # how near the lightest or darkest pixel still counts as it, of the range between them
+X_HEIGHT = 0.75             # of the capital height, in most fonts
 SAME_GRAY = 48              # how far a pixel of a letter may move and still be the letter
 PLAN_SLACK = 0.25           # seconds a sample may fall outside a planned text's time and still show it
 WORD_SLACK = 0.5            # seconds a caption may lead or lag the word it shows
@@ -264,7 +265,7 @@ def _crop(image, box: tuple):
 
 
 def _letter_height(ink) -> float | None:
-    """In pixels of the crop: the upper quartile of the heights of the shapes that are not dots or commas."""
+    """In pixels of the crop: the height of the taller shapes (85th percentile), dots and commas left aside."""
     import cv2
     import numpy as np
 
@@ -275,7 +276,14 @@ def _letter_height(ink) -> float | None:
     if not heights:
         return None
     tall = [h for h in heights if h >= 0.4 * max(heights)]
-    return float(np.percentile(tall, 75))
+    return float(np.percentile(tall, 85))
+
+
+def _cap_scale(words: str) -> float:
+    """What to multiply a measured height by: writing with only small letters (no capital, figure, ascender or
+    descender) shows the x-height, about three quarters of the capitals the limit is meant for."""
+    letters = [c for c in words if c.isalnum()]
+    return 1 / X_HEIGHT if letters and all(c in "aceimnorsuvwxz" for c in letters) else 1.0
 
 
 def _contrast(crop, ink) -> float | None:
@@ -347,7 +355,7 @@ def _measured(media, measure):
             image = samples[hit.index].image
             crop = _crop(image, hit.box)
             ink = _ink(crop)
-            value = None if ink is None else measure(image, crop, ink)
+            value = None if ink is None else measure(hit, image, crop, ink)
             if value is not None:
                 values.append(value)
         if values:
@@ -358,9 +366,9 @@ def _measured(media, measure):
 @check("text.size", category="text", summary="Caption letters are large enough to read on a phone")
 @_with_models
 def size(media):
-    def height(image, crop, ink):
+    def height(hit, image, crop, ink):
         letters = _letter_height(ink)
-        return None if letters is None else letters * 1080 / min(image.shape[:2])
+        return None if letters is None else letters * _cap_scale(hit.text) * 1080 / min(image.shape[:2])
 
     found = _measured(media, height)
     if isinstance(found, str):
@@ -379,7 +387,7 @@ def size(media):
 @check("text.contrast", category="text", summary="Caption letters stand out from what is behind them")
 @_with_models
 def contrast(media):
-    found = _measured(media, lambda image, crop, ink: _contrast(crop, ink))
+    found = _measured(media, lambda hit, image, crop, ink: _contrast(crop, ink))
     if isinstance(found, str):
         return skipped(found)
     least = media.spec.get("text.contrast", "min_ratio", MIN_RATIO)

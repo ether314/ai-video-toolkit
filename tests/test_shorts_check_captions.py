@@ -181,6 +181,11 @@ class SizeAndContrastTest(Base):
         self.assertLess(tiny.measured, 28)
         self.assertIn("'HELLO WORLD'", tiny.message)
 
+    def test_small_letters_only_are_judged_by_the_capitals_they_imply(self):
+        # capitals about 58 px on 1080 wide, the x-height about 42 at 40 points and 33 at 32
+        result = self.result(SIZE, self.video(Writing("no one can see us", points=32)))
+        self.assertEqual(result.status, "pass", result)
+
     def test_the_smallest_of_several_texts_is_reported(self):
         result = self.result(SIZE, self.video(Writing("HELLO WORLD"), Writing("SMALL PRINT", points=14, y=700)),
                              plan(("HELLO WORLD", 0, 3), ("SMALL PRINT", 0, 3)))
