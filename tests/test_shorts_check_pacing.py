@@ -34,9 +34,9 @@ RED, BLUE, GREEN, WHITE = "color=c=red", "color=c=blue", "color=c=green", "color
 MOVING = "testsrc2"
 
 
-def draw(path: Path, *parts, join: str = "concat") -> Path:
+def draw(path: Path, *parts, join: str = "concat", fade_in: float = 0, fade_out: float = 0) -> Path:
     """A silent video of `parts`, each (lavfi source, seconds), cut one after another. join="fade" cross-fades
-    them over 0.4 s instead, each fade taking 0.4 s off the total."""
+    them over 0.4 s instead, each fade taking 0.4 s off the total. fade_in and fade_out: seconds from and to black."""
     args, graph = [], ""
     for source, seconds in parts:
         joiner = ":" if "=" in source else "="
@@ -50,6 +50,14 @@ def draw(path: Path, *parts, join: str = "concat") -> Path:
             graph += f"{label}[{i}:v]xfade=transition=fade:duration=0.4:offset={at:g}[x{i}];"
             label = f"[x{i}]"
         graph += f"{label}format=yuv420p[v]"
+    fades = []
+    if fade_in:
+        fades.append(f"fade=t=in:st=0:d={fade_in:g}")
+    if fade_out:
+        end = sum(seconds for _, seconds in parts)          # concat only
+        fades.append(f"fade=t=out:st={end - fade_out:g}:d={fade_out:g}")
+    if fades:
+        graph = graph.replace("format=yuv420p[v]", ",".join([*fades, "format=yuv420p[v]"]))
     ffmpeg(*args, "-filter_complex", graph, "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", str(path))
     return path
 
@@ -94,9 +102,44 @@ class PacingTest(unittest.TestCase):
 
     def test_the_timeline_tells_where_clips_start(self):
         video = draw(self.tmp / "one.mp4", (MOVING, 6))
-        clips = [{"start": 0.0}, {"start": 2.0}, {"start": 4.0}, {"start": "soon"}, {"start": 99.0}, "junk"]
+        clips = [{"start": 0.0, "duration": 2.0}, {"start": 2.0, "duration": 2.0}, {"start": 4.0, "duration": 2.0},
+                 {"start": "soon"}, {"start": 99.0}, "junk"]
         self.assertCuts(shots.cuts(Media(video, meta={"timeline": {"clips": clips}})), [2.0, 4.0])
         self.assertEqual(shots.cuts(Media(video, meta={"timeline": "junk"})), [])
+
+    def test_a_timeline_of_another_length_is_not_believed(self):
+        video = draw(self.tmp / "trimmed.mp4", (MOVING, 5.5))
+        clips = [{"start": float(at), "duration": 2.0} for at in (0, 2, 4)]
+        self.assertEqual(shots.cuts(Media(video, meta={"timeline": {"clips": clips}})), [])
+
+    def test_a_fade_from_and_to_black_is_no_cut(self):
+        for seconds in (0.2, 0.3, 0.5, 1.0, 1.5):
+            video = draw(self.tmp / f"faded{seconds}.mp4", (MOVING, 8), fade_in=seconds, fade_out=seconds)
+            self.assertEqual(shots.cuts(Media(video, meta={})), [], seconds)
+        video = draw(self.tmp / "faded_long.mp4", (MOVING, 20), fade_in=0.5, fade_out=0.5)
+        results = self.results(video)
+        self.assertEqual((results[LENGTH].status, results[LULL].status), ("warn", "skip"))
+
+    def test_cuts_between_the_fades_are_still_found(self):
+        video = draw(self.tmp / "cut_faded.mp4", (RED, 2), (BLUE, 2), (GREEN, 2), fade_in=0.5, fade_out=0.5)
+        self.assertCuts(shots.cuts(Media(video, meta={})), [2.0, 4.0])
+
+    def test_a_fade_out_does_not_hide_a_frozen_ending(self):
+        for seconds in (0.5, 1.0):
+            video = draw(self.tmp / f"frozen_fade{seconds}.mp4", (MOVING, 4), (BLUE, 4), fade_out=seconds)
+            result = self.results(video)[ENDING]
+            self.assertEqual(result.status, "warn", seconds)
+            self.assertIn("before it fades out", result.message)
+            self.assertAlmostEqual(result.measured, 4 - seconds, delta=0.3)
+        moving = draw(self.tmp / "moving_fade.mp4", (MOVING, 8), fade_out=1.0)
+        self.assertEqual(self.results(moving)[ENDING].status, "pass")
+
+    def test_the_last_shot_is_compared_only_with_two_or_more_before_it(self):
+        video = draw(self.tmp / "two.mp4", (RED, 1), (MOVING, 9))
+        result = self.results(video)[ENDING]
+        self.assertEqual(result.status, "pass", result.message)
+        self.assertNotIn("last shot", result.expected)
+        self.assertIn("last shot", self.results(self.even)[ENDING].expected)
 
     def test_an_even_pace_passes(self):
         results = self.results(self.even)

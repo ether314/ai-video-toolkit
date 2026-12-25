@@ -11,7 +11,9 @@ these only warns, and every number is a guess to tune on real results:
     pacing.mid_lull        min_s 4 and ratio 2.5: a shot that is neither first nor last, at least this long and this
                            many times the median of the other shots
     pacing.dead_ending     max_still_s 2.5 (picture standing still at the end); min_s 4 and ratio 2.5 for the last
-                           shot, as in mid_lull
+                           shot, as in mid_lull. A closing fade to black does not hide what stood still before it. With
+                           fewer than three shots there is no pace to compare the last one with: only the standing
+                           still is judged
 
 Some formats have their own numbers (BY_FORMAT), going by the "format" in the video's meta. platforms.json overrides
 both, for every video or for one format:
@@ -121,14 +123,25 @@ def dead_ending(media):
     found = shots.shots(media)
     if not found:
         return skipped(_NO_PICTURE)
-    still = shots.stills(media)[-1]
+    stretches = shots.stills(media)
+    fade = shots.fade_out(media)            # the duration when there is no closing fade
     most = _limit(media, ident, "max_still_s", 2.5)
-    measured = round(still.length, 2)
-    expected = f"the picture standing still for at most {most:g} s at the end, and no last shot far longer than the rest"
-    if still.length > most:
-        return warned(f"the picture stands still for the last {still.length:.1f} s", measured=measured,
+    tail = stretches[-1].length
+    # a fade is a change of picture, so what stood still before it is a stretch of its own
+    before = max((fade - still.start for still in stretches if still.start < fade <= still.end), default=0.0)
+    measured = round(max(tail, before), 2)
+    until_fade = [shot for shot in found if shot.start < fade]
+    expected = f"the picture standing still for at most {most:g} s at the end"
+    if len(until_fade) >= 3:
+        expected += ", and no last shot far longer than the rest"
+    if tail > most:
+        return warned(f"the picture stands still for the last {tail:.1f} s", measured=measured, expected=expected)
+    if before > most:
+        return warned(f"the picture stands still for {before:.1f} s before it fades out", measured=measured,
                       expected=expected)
-    if len(found) >= 3 and _drawn_out(media, ident, found[-1], found[:-1]):
-        return warned(f"the last shot drags: {found[-1].length:.1f} s, far longer than the ones before",
-                      measured=round(found[-1].length, 2), expected=expected)
+    if len(until_fade) >= 3:
+        last = shots.Shot(until_fade[-1].start, fade)
+        if _drawn_out(media, ident, last, until_fade[:-1]):
+            return warned(f"the last shot drags: {last.length:.1f} s, far longer than the ones before",
+                          measured=round(last.length, 2), expected=expected)
     return passed(measured=measured, expected=expected)

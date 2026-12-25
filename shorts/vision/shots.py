@@ -4,11 +4,16 @@
     shots.cuts(media)        # [2.0, 4.5]: seconds at which a new shot starts
     shots.shots(media)       # [Shot(0.0, 2.0), Shot(2.0, 4.5), ...], covering the whole picture
     shots.stills(media)      # [Shot(...)]: stretches through which the picture hardly changes, covering it too
+    shots.fade_out(media)    # second at which a closing fade to black sets in; the duration when there is none
 
-All cached on the Media. A cut is taken from three places: the clip starts of a timeline in the video's meta (known,
-not measured), ffmpeg's scdet filter (hard cuts), and pictures that differ strongly half a second apart for no more
-than a second (fades and other transitions). Without a timeline, a slow cross-fade or one between two alike pictures
-is not seen, and a whip pan can be read as a cut.
+All cached on the Media. A cut is taken from three places: the clip starts of a timeline in the video's meta, ffmpeg's
+scdet filter (hard cuts), and pictures that differ strongly half a second apart for no more than a second (fades and
+other transitions; a fade from black at the start or to black at the end is none). Without a timeline, a slow
+cross-fade or one between two alike pictures is not seen, and a whip pan can be read as a cut.
+
+The timeline is the plan, not a measurement: it is used only while it ends where the picture does (within SAME_CUT),
+so a video trimmed afterwards is only measured. A change that keeps the length is not noticed, and two clips that
+look like one (a source carried on from one into the next) still count as two shots.
 
 A "still" stretch ends at the first sample in which enough pixels differ from the sample that began it, so a slow
 zoom adds up to a change and a frozen or motionless picture does not. A change on a very small part of the picture
@@ -29,6 +34,8 @@ BACK = 4                    # samples: half a second
 LONGEST_TRANSITION = 8      # samples: a change that goes on longer is movement, not a transition
 SAME_CUT = 0.4              # seconds: two signs of a change closer than this are one cut
 EDGE = 0.1                  # seconds: nothing this close to either end starts or ends a shot
+BLACK = 48                  # a picture is black when next to nothing in it (0.5 %) is brighter than this
+DIMMING = 0.03              # share of its brightness a fading picture loses from one sample to the next, at least
 
 
 @dataclass(frozen=True)
@@ -54,16 +61,19 @@ def duration(media) -> float:
     return len(_frames(media)) / FPS
 
 
-def _planned(media) -> list[float]:
-    """The clip starts of the video's own timeline; whatever in it cannot be read is left out."""
+def _planned(media, total: float) -> list[float]:
+    """The clip starts of the video's own timeline, if that timeline is `total` seconds long; whatever in it cannot be
+    read is left out."""
     timeline = media.meta.get("timeline")
     clips = timeline.get("clips") if isinstance(timeline, dict) else None
-    starts = []
+    starts, ends = [], []
     for clip in clips if isinstance(clips, list) else []:
         start = clip.get("start") if isinstance(clip, dict) else None
         if isinstance(start, (int, float)):
             starts.append(float(start))
-    return sorted(starts)
+            if isinstance(clip.get("duration"), (int, float)):
+                ends.append(start + clip["duration"])
+    return sorted(starts) if ends and abs(max(ends) - total) <= SAME_CUT else []
 
 
 def _hard(media) -> list[float]:
@@ -74,19 +84,44 @@ def _hard(media) -> list[float]:
     return [float(value) for value in re.findall(r"lavfi\.scd\.time=([0-9.]+)", out.decode(errors="replace"))]
 
 
+def _black(frame) -> bool:
+    return (frame.max(axis=2) > BLACK).mean() < 0.005
+
+
+def _fade_start(frames) -> int:
+    """The sample at which a closing fade to black sets in; len(frames) when `frames` do not end in one. Given the
+    frames backwards, it finds the fade from black they start with."""
+    if not len(frames):
+        return 0
+    level = frames.mean(axis=(1, 2, 3))
+    i = len(frames) - 1
+    while i > 0 and _black(frames[i - 1]) and _black(frames[i]):
+        i -= 1
+    while i > 0 and level[i - 1] - level[i] > DIMMING * level[i - 1]:
+        i -= 1
+    return i if i > 0 and level[-1] < level[i] / 2 else len(frames)
+
+
+def fade_out(media) -> float:
+    return media.cached("shots.fade_out", lambda: _fade_start(_frames(media)) / FPS)
+
+
 def _transitions(media) -> list[tuple]:
     """(first, last) sample times of each short run of samples unlike the one half a second before."""
     import numpy as np
 
     frames = _frames(media)
     least = _setting(media, "gradual", 35.0)
+    opened = len(frames) - 1 - _fade_start(frames[::-1])        # where a fade from black is over; -1 without one
+    closing = _fade_start(frames)
     runs, run = [], []
     for i in range(BACK, len(frames) + 1):
         if i < len(frames) and np.abs(frames[i].astype(np.int16) - frames[i - BACK]).mean() > least:
-            run.append(i / FPS)
+            run.append(i)
             continue
-        if run and len(run) <= LONGEST_TRANSITION:
-            runs.append((run[0], run[-1]))
+        # not a transition: every earlier picture still in the opening fade, or every later one in the closing fade
+        if run and len(run) <= LONGEST_TRANSITION and run[-1] - BACK >= opened and run[0] <= closing:
+            runs.append((run[0] / FPS, run[-1] / FPS))
         run = []
     return runs
 
@@ -102,7 +137,7 @@ def cuts(media) -> list[float]:
                 found.append(time)
 
         if total:
-            for time in (*_planned(media), *_hard(media)):
+            for time in (*_planned(media, total), *_hard(media)):
                 add(time)
             half = BACK / FPS
             for first, last in _transitions(media):
