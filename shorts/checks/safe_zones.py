@@ -77,10 +77,10 @@ def _judge(media, samples):
         worst = max((over for found in out for over, _ in found), default=0.0)
         held = _held([bool(found) for found in out])
         if held:
-            _, words = max((item for i in held for item in out[i]), key=lambda item: item[0])
+            over, words = max((item for i in held for item in out[i]), key=lambda item: item[0])
             starts = [samples[i].time for i in held if i - 1 not in held]
             at = ", ".join(f"{time:.1f}s" for time in starts[:5])
-            return result(f"text is outside the {level} safe zone at {at}: {words[:40]!r}", measured=round(worst),
+            return result(f"text is outside the {level} safe zone at {at}: {words[:40]!r}", measured=round(over),
                           expected=expected)
     if not any(read(index, box) for index, boxes in enumerate(judged) for box in boxes):
         return skipped("something like text was found, but none of it could be read")

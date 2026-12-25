@@ -141,6 +141,13 @@ class SafeZoneTest(unittest.TestCase):
         self.assertEqual(result.status, "pass", result)
         self.assertGreater(result.measured, 12)
 
+    def test_a_one_sample_flash_does_not_set_how_far_a_failure_was(self):
+        near = ((150, 710, 200, 26), "white", 0, 1.0)
+        alone = self.result(near)
+        flashed = self.result(near, ((150, 900, 200, 26), "white", 2.0, 2.4))
+        self.assertEqual((alone.status, flashed.status), ("fail", "fail"), flashed)
+        self.assertEqual(flashed.measured, alone.measured)
+
     def test_a_shape_that_cannot_be_read_does_not_fail(self):
         result = self.result((MIDDLE, "white", 0, 3), (UNDER, "yellow", 0, 3))
         self.assertEqual(result.status, "pass", result)
