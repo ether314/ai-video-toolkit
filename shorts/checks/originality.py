@@ -29,10 +29,9 @@ narrative as not monetizable, so it fails for shorts and warns elsewhere.
 `watermark` looks in the four corners (outside where this pipeline draws its own words) for sharp outlines that are
 at the same place on both sides of cuts between different pictures. It cannot read whose mark it is: your own logo
 in a corner is found too (`--skip originality.watermark`). A mark that moves from corner to corner is found where it
-stays through a cut. A cut is not counted when the light alone changed, or when outlines stay in more than the one
-corner that keeps the most (`SAME_VIEW` of what could stay): that is one fixed viewpoint, so a video with a held
-caption or marks in two corners at once may be skipped. Things that stay in one corner only, with nothing else of
-the background staying, look like a mark. Without a countable cut it is skipped, never passed. It does not see a mark that is very faint, in
+stays through a cut. A cut is not counted when most of the picture stays once the change of light is taken out: that
+is one fixed viewpoint. Where more than that changes at a fixed viewpoint (a room made over), what stays in a corner
+still looks like a mark. Without a countable cut it is skipped, never passed. It does not see a mark that is very faint, in
 the middle of the picture, on a very busy background, or inside footage that was letterboxed into the frame.
 """
 from __future__ import annotations
@@ -60,7 +59,6 @@ MARK_PIXELS = 30        # of outline, at MARK_WIDTH
 MARK_SHARE = 0.45
 MARK_ALIKE = 0.35       # two outlines are one when their gradients differ by less than this share of the steeper
 MARK_SHADE = 48.0       # of 255, and their brightness by less than this
-SAME_VIEW = 0.25        # of the outlines beyond one corner, those that stay through a cut at one viewpoint
 # (name, left, top, right, bottom) as shares of the frame: above and below the strict safe zone, where text is drawn
 CORNERS = (("top left", 0.0, 0.0, 0.45, 0.14), ("top right", 0.55, 0.0, 1.0, 0.14),
            ("bottom left", 0.0, 0.70, 0.45, 1.0), ("bottom right", 0.55, 0.70, 1.0, 1.0))
@@ -284,38 +282,6 @@ def _different(before, after) -> bool:
     return float((np.abs(change - np.median(change)) < 12).mean()) < 0.5
 
 
-def _lines(mask):
-    """The long straight lines of a mask (0 and 1), a little widened."""
-    import cv2
-    import numpy as np
-
-    height, width = mask.shape
-    lines = (cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, width // 2), np.uint8))
-             | cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((height // 5, 1), np.uint8)))
-    return cv2.dilate(lines, np.ones((3, 3), np.uint8))
-
-
-def _areas(height: int, width: int) -> list:
-    return [(slice(int(top * height), int(bottom * height)), slice(int(left * width), int(right * width)))
-            for _, left, top, right, bottom in CORNERS]
-
-
-def _same_view(stayed, sharp, also) -> bool:
-    """Whether outlines stay through the cut beyond the one corner that keeps the most: the background of a fixed
-    camera does, a mark does not."""
-    import numpy as np
-
-    # letterbox edges and progress bars stay between any two pictures
-    free = 1 - _lines(stayed.astype(np.uint8))
-    stayed = stayed & (free > 0)
-    best = max(_areas(*stayed.shape), key=lambda area: stayed[area].sum())
-    beyond = np.ones(stayed.shape, bool)
-    beyond[best] = False
-    count = int((stayed & beyond).sum())
-    could = min(int((sharp & beyond & (free > 0)).sum()), int((also & beyond & (free > 0)).sum()))
-    return count >= MARK_PIXELS and count >= SAME_VIEW * could
-
-
 def _lasting(media, edge: float, survive: float):
     """(the outlines that stay through cuts, how often each pixel is an outline at all), or None without a cut to
     tell by."""
@@ -334,14 +300,28 @@ def _lasting(media, edge: float, survive: float):
             continue
         (one, sharp), (two, also) = outlines[i], outlines[i + 1]
         # the same outline in about the same shade, not merely an outline in both: textures cross by chance
-        alike = np.hypot(*(one - two)) < MARK_ALIKE * np.maximum(np.hypot(*one), np.hypot(*two))
-        if _same_view(sharp & also & alike, sharp, also):
-            continue
-        alike &= np.abs(stills[i] - stills[i + 1]) < MARK_SHADE
+        alike = ((np.hypot(*(one - two)) < MARK_ALIKE * np.maximum(np.hypot(*one), np.hypot(*two)))
+                 & (np.abs(stills[i] - stills[i + 1]) < MARK_SHADE))
         votes, cuts = votes + (sharp & also & alike).astype(np.int32), cuts + 1
     if not cuts:
         return None
     return votes >= max(min(2, cuts), math.ceil(survive * cuts)), np.mean([sharp for _, sharp in outlines], axis=0)
+
+
+def _lines(mask):
+    """The long straight lines of a mask (0 and 1), a little widened."""
+    import cv2
+    import numpy as np
+
+    height, width = mask.shape
+    lines = (cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((1, width // 2), np.uint8))
+             | cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((height // 5, 1), np.uint8)))
+    return cv2.dilate(lines, np.ones((3, 3), np.uint8))
+
+
+def _areas(height: int, width: int) -> list:
+    return [(slice(int(top * height), int(bottom * height)), slice(int(left * width), int(right * width)))
+            for _, left, top, right, bottom in CORNERS]
 
 
 def _marked(lasting, seen, share: float) -> list[str]:
@@ -377,7 +357,7 @@ def watermark(media):
     share = media.spec.get("originality.watermark", "share", MARK_SHARE)
     outlines = _lasting(media, edge, survive)
     if outlines is None:
-        return skipped("no cut between different viewpoints: a mark cannot be told from the scene")
+        return skipped("no cut between different pictures: a mark cannot be told from the scene")
     found = _marked(*outlines, share)
     expected = "nothing in a corner that stays through cuts"
     if found:
