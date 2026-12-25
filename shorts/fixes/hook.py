@@ -75,14 +75,14 @@ def _picture_end(media) -> float:
     return len(raw) // (16 * 16) / fps
 
 
-def _clean(media):
+def _clean(media, total: float):
     """A function that says whether the video may be cut at a time."""
     if media.audio is None:
         return lambda time: True
     try:
         spoken = vad.find(media).segments
     except models.ModelUnavailable:
-        quiet, cuts = pacing._quiet(media), shots.cuts(media)
+        quiet, cuts = pacing._quiet(media), [*shots.cuts(media), total]    # the picture ends in a cut too
 
         def silent(begin, end):
             return bool(quiet[max(0, round(begin / pacing.BLOCK_S)):round(end / pacing.BLOCK_S)].all())
@@ -152,7 +152,7 @@ def _strongest(media, total: float, length: float):
             value, strong = score(start)
             if strong and value >= least:
                 ranked.append((-value, start))
-    clean = _clean(media)
+    clean = _clean(media, total)
     runs_on = len(sound) / SAMPLE_RATE > total + 0.05        # then the end of the picture is a join too
     for _, start in sorted(ranked):
         end = start + length

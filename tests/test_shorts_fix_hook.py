@@ -126,8 +126,8 @@ class ColdOpenTest(unittest.TestCase):
         # loud all the way through and one picture: no place to cut
         drone = film(self.dir / "drone.mp4", [(MOVING, 6, 0.5)])
         media = Media(drone, meta={})
-        self.assertFalse(hook._clean(media)(2.5))
-        self.assertTrue(hook._clean(Media(self.weak, meta={}))(2.0))
+        self.assertFalse(hook._clean(media, 6.0)(2.5))
+        self.assertTrue(hook._clean(Media(self.weak, meta={}), 7.0)(2.0))
 
     def test_a_picture_cut_under_running_sound_is_no_place_to_join(self):
         # one loud sound over three shots, as a voice-over would be; the middle one is the one that moves
