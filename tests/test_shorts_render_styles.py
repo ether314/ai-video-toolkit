@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -181,6 +182,22 @@ class BadgesAndTimers(unittest.TestCase):
         x0, y0, x1, y1 = box(frame)
         self.assertLess(abs((x1 - x0) - (y1 - y0)), (y1 - y0) * 0.25)
         self.assertGreater(len(yellow(frame)), (x1 - x0) * (y1 - y0) * 0.4)
+
+    def test_every_letter_of_a_badge_of_several_lines_is_on_the_fill(self):
+        for label in ("NUMBER ONE PICK", "THE MOST DANGEROUS ANIMAL ON THE WHOLE PLANET TODAY"):
+            placed, center = [], styles._center
+
+            def keep(panel, art):
+                placed.append((np.asarray(panel).copy(), np.asarray(art).copy()))
+                center(panel, art)
+
+            with self.subTest(label), mock.patch.object(styles, "_center", keep):
+                drawn(Text(label, 0, 1.0, role="title", position="center", style="rank_badge"), 0.8)
+                panel, art = placed[-1]
+                top, left = (panel.shape[0] - art.shape[0]) // 2, (panel.shape[1] - art.shape[1]) // 2
+                under = panel[top:top + art.shape[0], left:left + art.shape[1]][art[:, :, 3] > 128]
+                self.assertGreater(art.shape[0], 90, "more than one line")
+                self.assertEqual(int((under != styles.HIGHLIGHT).any(axis=1).sum()), 0)
 
     def test_chips_side_by_side_are_apart(self):
         frame = drawn(Text("FREE | EASY", 0, 1.0, role="label", style="chip"), 0.8)

@@ -16,11 +16,11 @@ clip keeps running underneath, so no time is added or lost. "flash" needs no ear
 before it comes in by a cut, and the first frame of the video is never a flash.
 
 Texts are drawn with Pillow inside the platform's strict safe zone (shorts/data/platforms.json). The position
-picks the height inside the zone; long text wraps and then shrinks until it fits. Style "box" (always used for
-the "cta" role) puts a dark panel behind the letters; "default" outlines them. With `words` ([word, start, end],
-times in the finished video) these two show the words together and color the one being said. The other named
-styles (word pop, karaoke, hook card, rank badge, timer, chips) are in styles.py; a style that is not registered
-there is an error. Emoji are left out, as a text font draws
+picks the height inside the zone; long text wraps and then shrinks until it fits. Style "box" (also what "default"
+becomes for the "cta" role) puts a dark panel behind the letters; "default" otherwise outlines them. With `words`
+([word, start, end], times in the finished video) these two show the words together and color the one being said.
+The other named styles (word pop, karaoke, hook card, rank badge, timer, chips) are in styles.py and draw a cta
+their own way; a style that is not registered there is an error. Emoji are left out, as a text font draws
 them as boxes; any other character the font has no glyph for is an error (EDIT_FONT picks another font). Words are
 placed from left to right, so right-to-left text (Hebrew, Arabic) is refused.
 

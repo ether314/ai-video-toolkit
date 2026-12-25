@@ -5,7 +5,8 @@
 word_pop    one word at a time, big and outlined, popping in as it is said
 karaoke     a short phrase, outlined; the color sweeps through each word as it is said and said words stay colored
 hook_card   a light card as wide as the safe zone, with an accent bar and dark lettering
-rank_badge  a badge in the accent color, round for up to three letters ("#3") and a pill for more ("TOP 5")
+rank_badge  a badge in the accent color, round for up to three letters ("#3") and a pill for more ("TOP 5"),
+            a rounded rectangle when that takes more than one line
 timer       a dark disc holding the seconds left, inside a ring that empties over the text's time. A whole number
             as the text is where the count starts ("3" over three seconds, or "3", "2", "1" of a second each); any
             other text is written on a chip under the disc and the count is the seconds the text has left
@@ -125,13 +126,13 @@ def _bgra(art) -> np.ndarray:
     return cv2.cvtColor(np.asarray(art), cv2.COLOR_RGBA2BGRA)
 
 
-def _pill(size: tuple[int, int], fill, outline=None, width: int = 0):
-    """A panel with fully round ends; with `outline`, a dark line outside it keeps it apart from a light picture."""
+def _pill(size: tuple[int, int], fill, outline=None, width: int = 0, radius: int | None = None):
+    """A panel with fully round ends, or corners of `radius`; with `outline`, a dark line outside it keeps it apart from a light picture."""
     from PIL import Image, ImageDraw
 
     art = Image.new("RGBA", size, (0, 0, 0, 0))
     pen = ImageDraw.Draw(art)
-    radius = min(size) // 2
+    radius = min(size) // 2 if radius is None else radius
     if outline is None:
         pen.rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=fill)
     else:
@@ -315,11 +316,13 @@ class RankBadge(Style):
 
     def _paint(self, size: int):
         pad, border = round(size * 0.55), max(2, round(size / 11))
-        text, _ = _block(self.job.words, load_font(self.job.font, size), size, self.limit[0] - 2 * pad, INK)
+        text, boxes = _block(self.job.words, load_font(self.job.font, size), size, self.limit[0] - 2 * pad, INK)
         width, height = text.width + 2 * pad, text.height + 2 * pad
+        lines = len({top for _, top, _, _ in boxes})
         if len(" ".join(self.job.words)) <= 3:           # "#1" or "10" is round, not a stubby pill
             width = height = max(width, height)
-        badge = _pill((max(width, height), height), HIGHLIGHT, WHITE, border)
+        badge = _pill((max(width, height), height), HIGHLIGHT, WHITE, border,
+                      pad if lines > 1 else None)       # round ends would cut the corners of a block of lines
         _center(badge, text)
         return badge.width, badge.height, _bgra(badge)
 
