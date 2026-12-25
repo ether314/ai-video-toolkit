@@ -57,7 +57,7 @@ class Unmeasured(unittest.TestCase):
         with mock.patch.object(loudness, "measure", return_value={"lufs": -14.0, "true_peak": None}):
             result = loudness.true_peak(Video())
         self.assertEqual(result.status, "fail")
-        self.assertIn("not measured", result.message)
+        self.assertIn("was measured", result.message)
 
     def test_a_measured_true_peak_still_passes_and_fails_as_before(self):
         with mock.patch.object(loudness, "measure", return_value={"lufs": -14.0, "true_peak": -3.0}):
