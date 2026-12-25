@@ -303,8 +303,10 @@ class RankBadge(Style):
     def _paint(self, size: int):
         pad, border = round(size * 0.55), max(2, round(size / 11))
         text, _ = _block(self.job.words, load_font(self.job.font, size), size, self.limit[0] - 2 * pad, INK)
-        height = text.height + 2 * pad
-        badge = _pill((max(height, text.width + 2 * pad), height), HIGHLIGHT, WHITE, border)
+        width, height = text.width + 2 * pad, text.height + 2 * pad
+        if width <= height * 1.3:                        # a short rank is round, not a stubby pill
+            width = height = max(width, height)
+        badge = _pill((max(width, height), height), HIGHLIGHT, WHITE, border)
         _center(badge, text)
         return badge.width, badge.height, _bgra(badge)
 
