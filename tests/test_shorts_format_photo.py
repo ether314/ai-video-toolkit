@@ -335,7 +335,8 @@ class BeforeAfter(Base):
 
     def test_a_glimpse_of_the_after_then_the_before_then_the_after_held(self):
         timeline = self.make()
-        self.assertEqual(timeline.meta, {"format": "before_after"})
+        self.assertEqual((sorted(timeline.meta), timeline.meta["format"]), (["assets", "format"], "before_after"))
+        self.assertEqual(sorted(Path(a["path"]).name for a in timeline.meta["assets"]), ["after.png", "before.png"])
         self.assertEqual([Path(c.src).name for c in timeline.clips], ["after.png", "before.png", "after.png"])
         self.assertEqual([(c.start, c.duration) for c in timeline.clips], [(0, 1), (1, 4), (5, 4)])
         self.assertNotIn("none", [c.motion for c in timeline.clips])
