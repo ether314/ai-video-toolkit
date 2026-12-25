@@ -1,4 +1,4 @@
-"""The still-photo formats: photo_slideshow. Photos and songs are generated here."""
+"""The still-photo formats: photo_slideshow and year_recap. Photos and songs are generated here."""
 from __future__ import annotations
 
 import importlib.util
@@ -183,6 +183,82 @@ class Slideshow(Base):
         self.assertEqual(len(timeline.tracks), 3)
         self.assertAlmostEqual(timeline.tracks[1].start, 4 - source_in, places=2)
         self.assertEqual(timeline.validate(), [])
+
+
+class YearRecap(Base):
+    def assets(self):
+        return [self.photo("r/c.png", BLUE, taken="2026:07:04 12:00:00"),
+                self.photo("r/IMG_20260102_090000.png", RED),                      # dated by its name
+                self.photo("r/b.png", GREEN, taken="2026:03:09 08:30:00"),
+                self.photo("r/d.png", RED, taken="2026:07:20 18:00:00")]
+
+    def make(self, assets=None, **options):
+        return formats.make("year_recap", assets or self.assets(), options)
+
+    def test_photos_go_by_the_date_they_were_taken_and_months_tell_the_story(self):
+        timeline = self.make()
+        self.assertEqual([Path(c.src).name for c in timeline.clips],
+                         ["IMG_20260102_090000.png", "b.png", "c.png", "d.png"])
+        self.assertEqual((timeline.meta["format"], timeline.meta["title"]), ("year_recap", "2026 in review"))
+        self.assertNotIn("left_out", timeline.meta)
+        hook, *captions = timeline.texts
+        self.assertEqual((hook.text, hook.role, hook.start), ("2026 in review", "hook", 0.0))
+        self.assertEqual([t.text for t in captions], ["January", "March", "July"])
+        july = captions[-1]                                        # one caption over both July photos
+        self.assertEqual(july.start, timeline.clips[2].start)
+        self.assertAlmostEqual(july.start + july.duration, timeline.duration, places=3)
+        self.assertNotIn("none", [c.motion for c in timeline.clips])
+        frames = self.draw(timeline, "recap.mp4")
+        for clip, color in zip(timeline.clips, (RED, GREEN, BLUE, RED)):
+            self.assertMoves(frames, clip)
+            self.assertMostly(frames[round(clip.start * 10) + 7], color)
+
+    def test_another_years_photos_are_left_out_and_named(self):
+        assets = self.assets() + [self.photo("r/old.png", taken="2019:05:05 05:05:05")]
+        with self.assertRaisesRegex(ValueError, "from 2019, 2026: say which year"):
+            self.make(assets)
+        with self.assertWarnsRegex(UserWarning, "old.png"):
+            timeline = self.make(assets, year=2026)
+        self.assertEqual(timeline.meta["left_out"], ["old.png"])
+        self.assertEqual(len(timeline.clips), 4)
+        with self.assertRaisesRegex(ValueError, "at least three photos from 2019"), self.assertWarns(UserWarning):
+            self.make(assets, year=2019)
+            self.fail("unreachable")
+
+    def test_a_date_is_never_made_up(self):
+        plain = [self.photo(f"u/{name}.png") for name in ("one", "two", "three", "20260230")]     # no such day
+        with self.assertRaisesRegex(ValueError, "say which year"):
+            self.make(plain)
+        with self.assertRaisesRegex(ValueError, "no date in one.png"):
+            self.make(plain, year=2026)
+        timeline = self.make(plain, year=2026, text="We moved | We painted | We stayed | We rested")
+        self.assertEqual([Path(c.src).stem for c in timeline.clips], ["one", "two", "three", "20260230"])
+        self.assertEqual([t.text for t in timeline.texts][1:], ["We moved", "We painted", "We stayed", "We rested"])
+        with self.assertRaisesRegex(ValueError, "one story line per photo"):
+            self.make(plain, year=2026, text="only one")
+
+    def test_too_many_photos_are_thinned_from_first_to_last(self):
+        many = [self.photo(f"m/2026-{month:02d}-{day:02d}.png", size=(90, 160))
+                for month in range(1, 11) for day in (3, 17)]
+        with self.assertWarns(UserWarning):
+            timeline = self.make(many)
+        self.assertEqual(len(timeline.clips), 15)
+        self.assertEqual(len(timeline.meta["left_out"]), 5)
+        self.assertEqual([Path(timeline.clips[i].src).name for i in (0, -1)], ["2026-01-03.png", "2026-10-17.png"])
+        self.assertTrue(10 <= timeline.duration <= 20, timeline.duration)
+        with self.assertWarns(UserWarning):
+            self.assertEqual(len(self.make(many, max_photos=8).clips), 8)
+        with self.assertRaisesRegex(ValueError, "max_photos"):
+            self.make(many, max_photos="many")
+
+    @unittest.skipUnless(BEATS, "needs the packages of requirements-edit.txt")
+    def test_every_photo_comes_in_on_a_beat(self):
+        timeline = self.make(self.assets() + [self.drums("recap.wav", 12)])
+        source_in = timeline.tracks[0].source_in
+        for clip in timeline.clips[1:]:
+            into_song = clip.start + source_in
+            self.assertLess(abs(into_song - round(into_song * 2) / 2), 0.05, f"{clip.start}s is off the beat")
+        self.assertEqual(timeline.meta["beat_sync"], "3 of 3 changes on a beat")
 
 
 if __name__ == "__main__":
