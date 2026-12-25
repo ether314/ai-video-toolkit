@@ -83,7 +83,7 @@ class PacingFixTest(unittest.TestCase):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.tmp = Path(cls._tmp.name)
         # a tone with a breath every half second, as speech has, and nothing at all from second 4 to 8
-        cls.pause = film(cls.tmp / "pause.mp4", [(MOVING, 12)], "(lt(t,4)+gte(t,8))*lt(mod(t,0.5),0.4)")
+        cls.pause = film(cls.tmp / "pause.mp4", [(MOVING, 12)], "(lt(t,4)+gte(t,8))*lt(mod(t,0.5),0.3)")
         cls.frozen = film(cls.tmp / "frozen.mp4", [(FROZEN, 9)], "1")
         cls.lull = film(cls.tmp / "lull.mp4", [(color("red"), 1.5), (color("blue"), 1.5), (MOVING, 6),
                                                (color("green"), 1.5), (color("white"), 1.5)])
