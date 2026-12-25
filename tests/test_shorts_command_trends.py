@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 import threading
@@ -19,7 +20,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from shorts import trends
-from shorts.cli import main
+from shorts.cli import build_parser, main
+from shorts.commands import make
+from shorts.commands.make import load_assets
+from shorts.formats import make as build_format
 from shorts.formats import registry as formats
 
 TODAY = date(2026, 12, 25)
@@ -124,6 +128,12 @@ class FetchTest(Base):
         self.assertIn("at least 6.0x", topics[1]["note"])       # 30,000 over the smallest of the list a week ago
         self.assertEqual({agent for _, agent in self.server.seen}, {"shorts-trends/1.0"})
 
+    def test_a_trends_folder_made_by_hand_is_ignored_too(self):
+        (self.dir / "cards").mkdir(parents=True)
+        (self.dir / "cards" / "mine.toml").write_text('topic = "a"\nseen = 2026-12-25\n', encoding="utf-8")
+        self.assertEqual(self.run_cli("fetch", "--source", "google")[0], 0)
+        self.assertEqual((self.dir / ".gitignore").read_text(), "*\n")
+
     def test_a_day_that_is_not_ready_falls_back(self):
         self.server.answers["/top/en.wikipedia/2026/12/23"] = self.server.answers.pop("/top/en.wikipedia/2026/12/24")
         self.server.answers["/top/en.wikipedia/2026/12/16"] = self.server.answers.pop("/top/en.wikipedia/2026/12/17")
@@ -158,10 +168,12 @@ class FetchTest(Base):
         self.assertEqual(out.count("skipped"), 2, out)
         self.assertEqual(self.server.seen, [])
 
-    def test_a_contact_is_sent_only_when_given(self):
+    def test_a_contact_is_sent_to_wikimedia_only(self):
         with mock.patch.dict(os.environ, {"SHORTS_CONTACT": "someone@example.org"}):
-            self.run_cli("fetch", "--source", "google")
-        self.assertEqual(self.server.seen[0][1], "shorts-trends/1.0 (someone@example.org)")
+            self.assertEqual(self.run_cli("fetch")[0], 0)
+        agents = {(path.split("/")[1].split("?")[0], agent) for path, agent in self.server.seen}
+        self.assertEqual(agents, {("rss", "shorts-trends/1.0"),
+                                  ("top", "shorts-trends/1.0 (someone@example.org)")})
 
     def test_a_wrong_region_is_refused_before_any_request(self):
         for argv in (("--geo", "US&x=1"), ("--wiki", "../../x")):
@@ -214,6 +226,64 @@ class CardTest(Base):
         for name in broken:
             self.assertIn(f"{name}.toml", out)
         self.assertIn("1. fine ->", out)
+
+
+    def test_a_folder_with_other_things_in_it_is_not_ignored(self):
+        self.dir.mkdir()
+        (self.dir / "work.txt").write_text("mine", encoding="utf-8")
+        self.assertEqual(self.run_cli("card", "x")[0], 0)
+        self.assertFalse((self.dir / ".gitignore").exists())
+
+    def test_list_shows_every_card_of_a_topic(self):
+        self.card("a", 'topic = "pop quiz"\nseen = 2026-12-25\n')
+        self.card("b", 'topic = "Pop Quiz"\nseen = 2026-12-24\nplatform = "tiktok"\n')
+        code, out = self.run_cli("list")
+        self.assertEqual(code, 0, out)
+        self.assertIn("cards (2 live):", out)
+        self.assertIn("pop quiz", out)
+        self.assertIn("Pop Quiz", out)
+
+
+class HintTest(Base):
+    """The printed `try:` command, with files put in, is one its format takes. The video is planned, not rendered."""
+
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.media = Path(temp.name)
+        for name, color in (("a.png", "red"), ("b.png", "green"), ("c.png", "blue"), ("walk.mp4", "gray")):
+            length = ["-t", "4", "-r", "10"] if name.endswith(".mp4") else ["-frames:v", "1"]
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=270x480", *length,
+                            str(cls.media / name)], check=True)
+
+    def test_the_hint_has_what_its_format_needs(self):
+        rounds = {"quiz": {"question": "Which?", "answer": "This"}, "this_or_that": {"a": "Tea", "b": "Coffee"},
+                  "myth_vs_fact": {"claim": "Cats swim", "verdict": "fact"}}
+        files = {"how_to": ("a.png", "b.png", "c.png"), "photo_slideshow": ("a.png", "b.png"),
+                 "scale_comparison": ("a.png", "b.png"), "pov_caption": ("walk.mp4",),
+                 **{ident: ("a.png",) for ident in rounds}}
+        home = os.getcwd()
+        self.addCleanup(os.chdir, home)
+        os.chdir(self.dir.parent)                               # where rounds.json is looked for
+        for ident, names in files.items():
+            with self.subTest(format=ident):
+                card = self.card("one", f'topic = "desks"\nseen = 2026-12-25\nformat = "{ident}"\n')
+                code, out = self.run_cli("suggest")
+                self.assertEqual(code, 0, out)
+                card.unlink()
+                if ident in rounds:
+                    self.assertIn("first: write rounds.json", out)
+                    Path("rounds.json").write_text(json.dumps([rounds[ident]]), encoding="utf-8")
+                [line] = [line for line in out.splitlines() if "try:" in line]
+                argv = shlex.split(line.split("shorts.py ", 1)[1].split(" (needs")[0]
+                                   .replace("<your files>", "FILES"))
+                at = argv.index("FILES")
+                argv[at:at + 1] = [str(self.media / name) for name in names]
+                args = build_parser().parse_args(argv)
+                timeline = build_format(args.format, load_assets(args.assets),
+                                        {**make._options(args), "seed": 0})
+                self.assertTrue(timeline.clips)
 
 
 class SuggestTest(Base):

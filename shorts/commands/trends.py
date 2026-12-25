@@ -25,6 +25,18 @@ from shorts.formats import registry as formats
 _CAUTION = ("Look each topic up before using it: some are news, deaths or real people. "
             "Never invent news or imitate a person.")
 
+# Formats that `make` refuses with only files and a title: the argument they need, and what to do before running it.
+_ROUNDS = ("--option rounds=rounds.json", "write rounds.json; the format's file in shorts/formats shows what goes in it")
+_ALSO = {
+    "quiz": _ROUNDS,
+    "this_or_that": _ROUNDS,
+    "myth_vs_fact": _ROUNDS,
+    "how_to": ("--text='<step 1> | <step 2>'",
+               "put your own words in --text, one line per step (every file but the result, which is the last one)"),
+    "photo_slideshow": ("--text='<line 1> | <line 2>'", "put your own words in --text, one line per photo"),
+    "scale_comparison": ("--text='<thing 1> | <thing 2>'", "put your own words in --text, one line per file"),
+}
+
 
 def register(sub):
     p = sub.add_parser("trends", help="public trend feeds, your trend cards, and format ideas from them")
@@ -102,8 +114,10 @@ def run_list(args) -> int:
     today = args.date or date.today()
     found_cards, found_feeds, problems = _read(args, today)
     for title, source in (("cards", "card"), ("google", "google"), ("wikimedia", "wikimedia")):
-        topics = trends.ranked(found_cards if source == "card" else [],
-                               [t for t in found_feeds if t.source == source], today)
+        if source == "card":        # every card, also two on one topic: only `suggest` takes a topic once
+            topics = sorted((c for c in found_cards if c.live(today)), key=lambda c: (-c.seen.toordinal(), c.path))
+        else:
+            topics = trends.ranked([], [t for t in found_feeds if t.source == source], today)
         print(f"{title} ({len(topics)} live):")
         for topic in topics:
             print(f"  {topic.topic}  [until {topic.until}]" + (f"  {topic.note}" if topic.note else ""))
@@ -145,6 +159,10 @@ def run_suggest(args) -> int:
             print(f"   hook: {found['hook']}")
         needs = f" (needs {' and '.join(found['needs'])})" if found["needs"] else ""
         title = shlex.quote(found["hook"] or found["theme"])
-        print(f"   try: python shorts.py make {found['format']} --assets <your files> --title={title}{needs}")
+        argument, before = _ALSO.get(found["format"], ("", ""))
+        if before:
+            print(f"   first: {before}")
+        argument = f" {argument}" if argument else ""
+        print(f"   try: python shorts.py make {found['format']} --assets <your files> --title={title}{argument}{needs}")
     print(_CAUTION)
     return code

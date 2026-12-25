@@ -11,7 +11,7 @@ Two public feeds are read, and nothing else. No TikTok or YouTube page is ever r
     wikimedia         the Wikimedia Pageviews API: articles read much more than a week earlier (--wiki)
 
 Requests carry a generic User-Agent and no key. Wikimedia asks clients for a contact; set SHORTS_CONTACT to add
-one of your choosing. SHORTS_OFFLINE stops every request: the source is reported as skipped, never as fetched.
+one of your choosing to the requests to Wikimedia (Google is never sent it). SHORTS_OFFLINE stops every request: the source is reported as skipped, never as fetched.
 
 A trend card is TOML. `topic` and `seen` are needed, the rest may be left out:
 
@@ -133,10 +133,9 @@ def check_region(source: str, region: str) -> str:
 
 # ---- fetching -----------------------------------------------------------------------------------------------------
 
-def _get(url: str) -> bytes:
+def _get(url: str, contact: str = "") -> bytes:
     if os.environ.get("SHORTS_OFFLINE"):
         raise Unavailable("SHORTS_OFFLINE is set")
-    contact = clean(os.environ.get("SHORTS_CONTACT"))
     agent = f"{USER_AGENT} ({contact})" if contact else USER_AGENT
     try:
         request = urllib.request.Request(url, headers={"User-Agent": agent})
@@ -225,26 +224,28 @@ def fetch_google(geo: str, today: date) -> list[Topic]:
 
 def fetch_wikimedia(wiki: str, today: date) -> list[Topic]:
     """Spikes on the latest day that has numbers: yesterday, or up to two days before while they are being made."""
+    contact = clean(os.environ.get("SHORTS_CONTACT"))      # Wikimedia asks for it, so only Wikimedia gets it
     for back in (1, 2, 3):
         day = today - timedelta(days=back)
         try:
-            data = _get(WIKIMEDIA_URL.format(wiki=wiki, day=day))
+            data = _get(WIKIMEDIA_URL.format(wiki=wiki, day=day), contact)
             break
         except Unavailable as error:
             if error.code != 404 or back == 3:
                 raise
     now = parse_views(data)
-    before = parse_views(_get(WIKIMEDIA_URL.format(wiki=wiki, day=day - timedelta(days=7))))
+    before = parse_views(_get(WIKIMEDIA_URL.format(wiki=wiki, day=day - timedelta(days=7)), contact))
     return spikes(now, before, day)
 
 
 def _folder(path: Path) -> Path:
-    """Make a folder inside the trends folder. A trends folder made here keeps itself out of git."""
-    root = path.parent
-    new = not root.exists()
+    """Make a folder inside the trends folder. A trends folder keeps itself out of git, made here or by hand;
+    a folder that holds anything else (`--dir .`) is never ignored as a whole."""
     path.mkdir(parents=True, exist_ok=True)
-    if new:
-        (root / ".gitignore").write_text("*\n", encoding="utf-8")
+    root = path.parent
+    ignore = root / ".gitignore"
+    if not ignore.exists() and {p.name for p in root.iterdir()} <= {"cards", "feeds", ".DS_Store"}:
+        ignore.write_text("*\n", encoding="utf-8")
     return path
 
 
