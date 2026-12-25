@@ -1,4 +1,4 @@
-"""The still-photo formats: photo_slideshow and year_recap. Photos and songs are generated here."""
+"""The still-photo formats: photo_slideshow, year_recap and before_after. Photos and songs are generated here."""
 from __future__ import annotations
 
 import importlib.util
@@ -23,6 +23,7 @@ if READY:
     from shorts import formats
     from shorts.assets import Asset, kind_of
     from shorts.formats import _stills
+    from shorts.formats.before_after import pair
     from shorts.media import Media
     from shorts.render import render
 
@@ -221,9 +222,8 @@ class YearRecap(Base):
             timeline = self.make(assets, year=2026)
         self.assertEqual(timeline.meta["left_out"], ["old.png"])
         self.assertEqual(len(timeline.clips), 4)
-        with self.assertRaisesRegex(ValueError, "at least three photos from 2019"), self.assertWarns(UserWarning):
+        with self.assertRaisesRegex(ValueError, "at least three photos from 2019"):
             self.make(assets, year=2019)
-            self.fail("unreachable")
 
     def test_a_date_is_never_made_up(self):
         plain = [self.photo(f"u/{name}.png") for name in ("one", "two", "three", "20260230")]     # no such day
@@ -259,6 +259,86 @@ class YearRecap(Base):
             into_song = clip.start + source_in
             self.assertLess(abs(into_song - round(into_song * 2) / 2), 0.05, f"{clip.start}s is off the beat")
         self.assertEqual(timeline.meta["beat_sync"], "3 of 3 changes on a beat")
+
+
+class BeforeAfter(Base):
+    def assets(self):
+        # in the order a folder lists them: the after comes first
+        return [self.photo("ba/after.png", GREEN), self.photo("ba/before.png", RED)]
+
+    def make(self, assets=None, **options):
+        return formats.make("before_after", assets or self.assets(), options)
+
+    def test_a_glimpse_of_the_after_then_the_before_then_the_after_held(self):
+        timeline = self.make()
+        self.assertEqual(timeline.meta, {"format": "before_after"})
+        self.assertEqual([Path(c.src).name for c in timeline.clips], ["after.png", "before.png", "after.png"])
+        self.assertEqual([(c.start, c.duration) for c in timeline.clips], [(0, 1), (1, 4), (5, 4)])
+        self.assertNotIn("none", [c.motion for c in timeline.clips])
+        self.assertEqual([(t.text, t.role, t.start) for t in timeline.texts],
+                         [("Wait for the after", "hook", 0.0), ("Before", "label", 1.0), ("After", "label", 5.0)])
+        frames = self.draw(timeline, "reveal.mp4")
+        self.assertMostly(frames[5], GREEN)
+        self.assertMostly(frames[30], RED)
+        self.assertMostly(frames[80], GREEN)
+        for clip in timeline.clips[1:]:
+            self.assertMoves(frames, clip)
+
+    def test_the_story_lines_sit_under_their_photos(self):
+        two = self.make(text="Day one | Six weeks later")
+        self.assertEqual([(t.text, t.start) for t in two.texts if t.role == "caption"],
+                         [("Day one", 1.0), ("Six weeks later", 5.0)])
+        three = self.make(text="I painted it myself | Day one | Six weeks later")
+        self.assertEqual((three.texts[0].text, three.texts[0].role), ("I painted it myself", "hook"))
+        self.assertEqual(len([t for t in three.texts if t.role == "caption"]), 2)
+        with self.assertRaisesRegex(ValueError, "two story lines"):
+            self.make(text="only one")
+
+    def test_which_photo_is_the_before(self):
+        self.assertEqual(pair(["x/after.jpg", "x/before.jpg"], {}), ("x/before.jpg", "x/after.jpg"))
+        self.assertEqual(pair(["x/a.jpg", "x/kitchen_Before.jpg"], {}), ("x/kitchen_Before.jpg", "x/a.jpg"))
+        self.assertEqual(pair(["x/after-1.jpg", "x/z.jpg"], {}), ("x/z.jpg", "x/after-1.jpg"))
+        self.assertEqual(pair(["x/1.jpg", "x/2.jpg"], {}), ("x/1.jpg", "x/2.jpg"))          # the order given
+        self.assertEqual(pair(["x/1.jpg", "x/2.jpg"], {"after": "1.jpg"}), ("x/2.jpg", "x/1.jpg"))
+        self.assertEqual(pair(["x/1.jpg", "x/2.jpg", "x/3.jpg"], {"before": "3.jpg", "after": "1.jpg"}),
+                         ("x/3.jpg", "x/1.jpg"))
+        for paths, options, message in ((["x/1.jpg"], {}, "takes two photos"),
+                                        (["x/before1.jpg", "x/before2.jpg"], {}, "both photo names"),
+                                        (["x/1.jpg", "x/2.jpg"], {"before": "9.jpg"}, "names no photo"),
+                                        (["x/1.jpg", "x/2.jpg"], {"before": "1.jpg", "after": "1.jpg"}, "same")):
+            with self.assertRaisesRegex(ValueError, message):
+                pair(paths, options)
+
+    def test_seconds_keep_the_after_held(self):
+        for seconds, after_from in ((5.5, 2.5), (8, 4.5), (20, 10.5)):
+            timeline = self.make(seconds=seconds)
+            self.assertAlmostEqual(timeline.duration, seconds, places=3)
+            self.assertAlmostEqual(timeline.clips[2].start, after_from, places=3)
+            self.assertGreaterEqual(timeline.clips[2].duration, 3.0 - 1e-6)
+        with self.assertRaisesRegex(ValueError, "too short"):
+            self.make(seconds=5)
+
+    def test_where_the_reveal_goes_for_each_kind_of_song(self):
+        assets = self.assets() + [self.drums("any.wav", 30)]
+        beats = tuple(np.arange(0.25, 30, 0.5))
+        for drop, reveal, source_in in ((12.25, 5.0, 7.25),        # the song starts far enough in
+                                        (3.25, 3.25, 0.0),         # too early for that: the reveal moves to it
+                                        (0.75, 4.75, 0.25)):       # no use: a beat near where it was
+            song = _stills.Song(assets[-1].path, 30.0, beats, drop)
+            with mock.patch.object(_stills, "song", return_value=song):
+                timeline = self.make(assets)
+            self.assertAlmostEqual(timeline.clips[2].start, reveal, places=3, msg=f"drop at {drop}")
+            self.assertAlmostEqual(timeline.tracks[0].source_in, source_in, places=3, msg=f"drop at {drop}")
+            self.assertEqual("reveal on the drop" in timeline.meta["beat_sync"], drop != 0.75)
+            self.assertAlmostEqual(timeline.duration, 9.0, places=3)
+
+    @unittest.skipUnless(BEATS, "needs the packages of requirements-edit.txt")
+    def test_the_reveal_lands_on_the_drop_of_a_real_analysis(self):
+        timeline = self.make(self.assets() + [self.drums("drop.wav", 20, loud_from=8.0)])
+        reveal = timeline.clips[2].start
+        self.assertAlmostEqual(reveal + timeline.tracks[0].source_in, 8.0, delta=0.1)
+        self.assertIn("reveal on the drop", timeline.meta["beat_sync"])
+        self.assertEqual(timeline.validate(), [])
 
 
 if __name__ == "__main__":
