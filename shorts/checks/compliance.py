@@ -29,6 +29,9 @@ import re
 
 from shorts.checks import check, failed, passed, skipped, warned
 
+# every meta key these checks read: the post kit writes each into its video.meta.json, so a re-check agrees
+META_KEYS = ("title", "caption", "hashtags", "script", "say", "narration", "timeline", "ai_generated",
+             "ai_disclosure", "ai_persona", "assets", "credits")
 _NO_LICENSE = {"", "unknown", "unknown license", "none", "null", "n/a", "tbd", "todo", "?", "-"}
 _SEAM = "\v"              # marks where one caption ends and the next begins: white space, but not a line break
 # common English words, without those that are also everyday words elsewhere ("in", "a", "on", "was")
@@ -100,6 +103,12 @@ def _records_for(src: str, used: list, records: list, folder) -> list:
     return [r for r in records if _named(r) and (full(_named(r)) == full(src) or (alone and _named(r) == name))]
 
 
+def recorded_clean(records: list, used: list, folder) -> bool:
+    """There are records, each says not AI-made, and every file the video uses has one."""
+    return (bool(records) and all(record.get("ai_generated") is False for record in records)
+            and all(_records_for(src, used, records, folder) for src in used))
+
+
 def _ai_made(media) -> bool | None:
     """None when it is not known."""
     meta = media.meta
@@ -110,10 +119,7 @@ def _ai_made(media) -> bool | None:
         return True
     if flag is False:
         return False
-    for src in used:                         # every file the video uses must be on record as not AI-made
-        if not any(r.get("ai_generated") is False for r in _records_for(src, used, records, media.path.parent)):
-            return None
-    return False if marks and all(mark is False for mark in marks) else None
+    return False if recorded_clean(records, used, media.path.parent) else None
 
 
 # ------------------------------------------------------------------ AI disclosure and rights
@@ -176,10 +182,13 @@ def _length(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
-def _inline_tags(text: str) -> list[str]:
+def is_tag(word: str) -> bool:
     """"#1" in "the #1 reason" is not a tag; a year is."""
-    tags = [tag for run in _TAGS.findall(text) for tag in run.split("#")[1:]]
-    return [tag for tag in tags if not tag.isdigit() or len(tag) >= 4]
+    return not word.isdigit() or len(word) >= 4
+
+
+def _inline_tags(text: str) -> list[str]:
+    return [tag for run in _TAGS.findall(text) for tag in run.split("#")[1:] if is_tag(tag)]
 
 
 def _declared_tags(meta: dict) -> list[str]:
@@ -205,7 +214,7 @@ def post_limits(media):
     after = [tag for tag in declared if tag.lower() not in {t.lower() for t in in_caption}]
     posted = " ".join(filter(None, [caption, " ".join(f"#{tag}" for tag in after)]))
     titled = {t.lower() for t in in_title}
-    tags = len(in_title) + len(in_caption) + sum(tag.lower() not in titled for tag in after)
+    tags = len(in_title) + len(in_caption) + sum(is_tag(tag) and tag.lower() not in titled for tag in after)
     measured = {"caption_chars": _length(posted), "title_chars": _length(title), "hashtags": tags,
                 "mentions": len(_MENTION.findall(posted))}
 

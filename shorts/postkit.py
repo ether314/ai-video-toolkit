@@ -10,13 +10,22 @@
 The words come from <video>.meta.json (title, caption, hashtags, format, ai_generated, say, credits, timeline) or
 from what the caller passes. Nothing is made up: a missing title or caption is named as missing. Captions, titles,
 hashtags and mentions are cut to the "post" limits of shorts/data/platforms.json. A kit is never written over an
-older one. The thumbnail's frame score and the posting notes are conventions and heuristics, not platform rules
+older one.
+
+The AI marks are those the compliance checks count: ai_generated, a true ai_persona, and the asset and credit
+records. The kit's video.meta.json keeps everything those checks read, with local paths cut to file names ("1/name",
+"2/name" where different files share one), so checking the kit's video again gives the same answers. One exception:
+compliance.post_limits is judged in the kit on the text as fitted to the report's platform, which is what gets posted,
+while video.meta.json keeps the words whole.
+
+The thumbnail's frame score and the posting notes are conventions and heuristics, not platform rules
 (sources: docs/research/platforms.md).
 """
 from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -27,6 +36,7 @@ from datetime import date
 from pathlib import Path
 
 from shorts import platforms
+from shorts.checks import compliance
 from shorts.media import Media
 from shorts.report import Report, run_checks
 from shorts.timeline import Timeline
@@ -37,6 +47,8 @@ _SAMPLES = 24                         # frames looked at for the thumbnail and t
 _JPEG_MAX = 2 * 1000 * 1000
 _TAG = re.compile(r"(?<![\w/&#])#(?![\ufe0f\u20e3])([^\s#@.,;:!?()\[\]{}\"'<>/\\|+=*&^%$~`\-–—…“”‘’«»、。，！？]+)")
 _MENTION = re.compile(r"(?<![\w.@/])@(?=\w)")
+_PATH_KEYS = ("path", "src", "file", "filename")      # where a record or a timeline names a file
+_EMPTY = (None, "", [])
 
 
 # --------------------------------------------------------------------------- the words
@@ -52,6 +64,7 @@ class Post:
     ai_unread: bool = False                          # data that may hold the flag was not read or understood
     credits: list = field(default_factory=list)      # lines of text
     credit_records: list = field(default_factory=list)     # as given, with file names instead of local paths
+    carried: dict = field(default_factory=dict)      # what else the compliance checks read, as the kit keeps it
     notes: list = field(default_factory=list)
 
 
@@ -86,19 +99,66 @@ def _credit(item) -> str:
                      (who, item.get("license") or "license not stated", item.get("url")) if part)
 
 
-def _portable(item):
-    """A credit with each absolute local path cut to its file name. URLs stay as they are."""
+def _name(path: str) -> str:
+    return re.split(r"[/\\]", path.rstrip("/\\"))[-1]
+
+
+def _portable(item, names: dict):
+    """A record with each local path cut to the name it travels under. URLs stay as they are."""
     if isinstance(item, dict):
-        return {key: Path(str(value)).name if key in ("path", "src") else _portable(value)
-                for key, value in item.items()}
+        cut = {}
+        for key, value in item.items():
+            if key in _PATH_KEYS and isinstance(value, str) and value in names:
+                cut[key] = names[value]
+            elif key in ("path", "src") and isinstance(value, str):
+                cut[key] = _name(value)
+            else:
+                cut[key] = _portable(value, names)
+        return cut
     if isinstance(item, list):
-        return [_portable(value) for value in item]
+        return [_portable(value, names) for value in item]
     if isinstance(item, str):
         text = item.strip()
         root = re.match(r"file://|~[/\\]|[A-Za-z]:[/\\]|\\\\|/(?!/)", text)
         if root and "://" not in text[root.end():]:
-            return re.split(r"[/\\]", text.rstrip("/\\"))[-1]
+            return _name(text)
     return item
+
+
+def _plan_files(plan) -> list[str]:
+    """The files a timeline draws or plays, each once, from whatever of it can be read."""
+    if not isinstance(plan, dict):
+        return []
+    items = [*_as_list(plan.get("clips")), *_as_list(plan.get("tracks"))]
+    return list(dict.fromkeys(str(item["src"]) for item in items if isinstance(item, dict) and item.get("src")))
+
+
+def _travel_names(used: list, records: list, folder: Path) -> dict:
+    """Each local path -> what the kit calls it: its file name, or "1/name", "2/name" where different files share
+    one, so that a record still stands for the file it was about and no other."""
+    pathed = [value for record in records for key in _PATH_KEYS
+              if isinstance(value := record.get(key), str) and re.search(r"[/\\]", value)
+              and not re.match(r"(?!file:)\w{2,}://", value)]
+    files: dict = {}                                   # name -> {the whole path: its spellings}
+    for path in (*used, *pathed):
+        whole = os.path.normpath(os.path.join(folder, path))
+        files.setdefault(_name(path), {}).setdefault(whole, []).append(path)
+    names = {}
+    for name, found in files.items():
+        beside = os.path.normpath(os.path.join(folder, name))       # the one next to the video keeps its name
+        others = [whole for whole in found if whole != beside]
+        for whole, spellings in found.items():
+            kept = whole == beside or len(found) == 1
+            names.update(dict.fromkeys(spellings, name if kept else f"{others.index(whole) + 1}/{name}"))
+    return names
+
+
+def _portable_plan(plan, names: dict):
+    """The timeline with its files renamed. Its on-screen texts are words, not paths, and stay as they are."""
+    if not isinstance(plan, dict):
+        return _portable(plan, names)                  # the name of a file that could not be read
+    return {key: _portable(value, names) if key in ("clips", "tracks", "meta") else value
+            for key, value in plan.items()}
 
 
 def _timeline(value, folder: Path) -> Timeline | None:
@@ -109,7 +169,8 @@ def _timeline(value, folder: Path) -> Timeline | None:
 
 def read_post(meta: dict, folder: Path, given: dict | None = None) -> Post:
     """What `given` says wins over the video's meta, which wins over its timeline. The AI flag only ever sticks:
-    any one of them saying the footage is AI-made is enough."""
+    any one of them, or any asset or credit record, saying something is AI-made is enough, and so is an AI persona.
+    Records say "not AI-made" only together: all of them, with one for every file the timeline uses."""
     if not isinstance(meta, dict):
         raise ValueError("the video's meta.json must hold a JSON object")
     given = {k: v for k, v in (given or {}).items() if v not in (None, "", [])}
@@ -139,15 +200,39 @@ def read_post(meta: dict, folder: Path, given: dict | None = None) -> Post:
         post.say_from = "screen" if post.say else ""
 
     credits = [item for layer in layers for item in _as_list(layer.get("credits"))]
-    post.credit_records = [_portable(item) for item in credits]
+    listed = [layer.get("assets") for layer in layers]
+    records = [r for r in (*(a for value in listed for a in _as_list(value)), *credits) if isinstance(r, dict)]
+    odd = any(value not in _EMPTY and not (isinstance(value, list) and all(isinstance(a, dict) for a in value))
+              for value in listed)
+    plan = meta.get("timeline")
+    if isinstance(plan, str) and timeline:
+        plan = timeline.to_dict()                      # the file it names does not travel with the kit
+    used = _plan_files(plan)
+    names = _travel_names(used, records, folder)
+    post.credit_records = [_portable(item, names) for item in credits]
     post.credits = list(dict.fromkeys(line for line in map(_credit, post.credit_records) if line))
-    values = [layer.get("ai_generated") for layer in (*layers, *(c for c in credits if isinstance(c, dict)))]
-    flags = [_flag(value) for value in values]
-    post.ai_generated = True if True in flags else False if False in flags else None
-    garbled = any(flag is None and value not in (None, "", []) for value, flag in zip(values, flags))
-    if garbled:
-        post.notes.append("SKIPPED an ai_generated value was not understood (use true or false)")
-    post.ai_unread = garbled or bool(meta.get("timeline")) and timeline is None
+
+    marks = [("ai_generated", item.get("ai_generated")) for item in (*layers, *records)]
+    marks += [("ai_persona", layer.get("ai_persona")) for layer in layers]
+    garbled = sorted({key for key, value in marks if value not in _EMPTY and _flag(value) is None})
+    persona = any(_flag(layer.get("ai_persona")) for layer in layers)
+    declared = any(_flag(layer.get("ai_generated")) is False for layer in layers)
+    unplanned = bool(meta.get("timeline")) and timeline is None
+    # the records the kit keeps: what compliance will have to go by when the kit's video is checked again
+    kept = [{**r, "ai_generated": _flag(r.get("ai_generated"))}
+            for r in (*_as_list(meta.get("assets")), *credits) if isinstance(r, dict)]
+    vouched = not (odd or unplanned) and compliance.recorded_clean(kept, used, folder)
+    post.ai_generated = (True if any(_flag(value) for _, value in marks) else
+                         False if declared or vouched else None)
+    post.notes += [f"SKIPPED an {key} value was not understood (use true or false)" for key in garbled]
+    if odd:
+        post.notes.append("SKIPPED the asset records were not understood (use a list of records)")
+    post.ai_unread = bool(garbled) or odd or unplanned
+    said = meta.get("say") not in _EMPTY               # else a script travels as "say", once
+    post.carried = {"assets": _portable(meta.get("assets"), names), "timeline": _portable_plan(plan, names),
+                    "ai_persona": True if persona else meta.get("ai_persona"),
+                    "ai_disclosure": meta.get("ai_disclosure"), "narration": meta.get("narration"),
+                    "script": meta.get("script") if said else None}
     if post.ai_generated and _flag(given.get("ai_generated")) is False:
         post.notes.append("the video's own data says it is AI-made, so the AI label stays on")
     return post
@@ -184,12 +269,23 @@ def shorten(text: str, limit: int) -> str:
     return cut + "…" if cut else ""
 
 
-def _keep_first(pattern: re.Pattern, text: str, allowed: int) -> str:
-    """Matches beyond the `allowed` first lose their "#" or "@" and stay as words."""
+def _is_tag(word: str) -> bool:
+    return all(map(compliance.is_tag, clean_tags(word)))
+
+
+def _tags(text: str) -> list[str]:
+    return [word for word in _TAG.findall(text) if _is_tag(word)]
+
+
+def _keep_first(pattern: re.Pattern, text: str, allowed: int, counts=lambda match: True) -> str:
+    """Matches beyond the `allowed` first lose their "#" or "@" and stay as words. A match that does not count
+    is left as it is."""
     count = 0
 
     def one(match):
         nonlocal count
+        if not counts(match):
+            return match.group(0)
         count += 1
         return match.group(0) if count <= allowed else match.group(0)[1:]
     return pattern.sub(one, text)
@@ -216,18 +312,22 @@ def fit(post: Post, platform: str) -> Fitted:
         title = shorten(post.title, spec.get("post", "max_title_chars", 100))
         if title != post.title:
             notes.append("title shortened")
-    quota = max(0, max_tags - len(_TAG.findall(title)))
+    quota = max(0, max_tags - len(_tags(title)))
 
-    body = _keep_first(_TAG, post.caption, quota)
+    body = _keep_first(_TAG, post.caption, quota, lambda match: _is_tag(match.group(1)))
     if max_mentions is not None:
         body = _keep_first(_MENTION, body, max_mentions)
         if len(_MENTION.findall(post.caption)) > max_mentions:
             notes.append(f"mentions cut to {max_mentions}")
 
-    wanted = clean_tags(_TAG.findall(post.caption) + post.hashtags)
+    listed = clean_tags(_tags(post.caption) + post.hashtags)
+    wanted = [tag for tag in listed if compliance.is_tag(tag)]
+    if len(wanted) < len(listed):
+        left = " ".join("#" + tag for tag in listed if tag not in wanted)
+        notes.append(f"{left} left off: a short number is not a hashtag")
 
     def extras() -> list[str]:
-        found = _TAG.findall(body)
+        found = _tags(body)
         inline = {t.casefold() for t in clean_tags(found)}        # "#fun" with an emoji on it is still "fun"
         return [t for t in wanted if t.casefold() not in inline][:max(0, quota - len(found))]
 
@@ -244,7 +344,7 @@ def fit(post: Post, platform: str) -> Fitted:
         tags.pop()
     if body != full:
         notes.append(f"caption shortened to fit {max_chars} characters")
-    used = clean_tags(_TAG.findall(body) + tags)
+    used = clean_tags(_tags(body) + tags)
     if len(used) < len(wanted):
         notes.append(f"hashtags cut from {len(wanted)} to {len(used)}")
     low, high = spec.get("post", "good_hashtags", [0, max_tags])
@@ -597,15 +697,28 @@ def build(video: Path, out: Path, *, platform: str = "default", given: dict | No
         target = staging / "video.mp4"
         _copy_video(source, target)
         known = {"title": post.title, "caption": post.caption, "hashtags": post.hashtags, "format": post.format,
-                 "ai_generated": post.ai_generated, "credits": post.credit_records}
+                 "ai_generated": post.ai_generated, "credits": post.credit_records, **post.carried}
         if post.ai_unread and not post.ai_generated:
-            del known["ai_generated"]             # an unchecked "no" must not travel on as a plain one
+            raw = meta.get("ai_generated")
+            if raw in _EMPTY or _flag(raw) is not None:
+                del known["ai_generated"]         # an unchecked "no" must not travel on as a plain one
+            else:
+                known["ai_generated"] = raw       # not a "no" either: checking the kit's video says so too
         if post.say_from == "script":
             known["say"] = post.say
-        known = {k: v for k, v in known.items() if v not in ("", [], None)}
+        known = {k: v for k, v in known.items() if v not in _EMPTY}
         (staging / "video.meta.json").write_text(json.dumps(known, indent=1, ensure_ascii=False), encoding="utf-8")
-        media = Media(target, platform, {**meta, **known})
+        # the compliance checks see only what is written, so their answers hold for the kit's video
+        seen = {**{k: v for k, v in meta.items() if k not in compliance.META_KEYS}, **known}
+        media = Media(target, platform, seen)
         report = run_checks(media)
+        limits = "compliance.post_limits"         # judged on the text that will be posted, not the whole of it
+        if limits in report.results:
+            shown = fit(post, platform)
+            posted = {**seen, "title": shown.title, "caption": shown.text}
+            if "hashtags" in posted:
+                posted["hashtags"] = []           # they are in the caption now
+            report.results[limits] = run_checks(Media(target, platform, posted), only=[limits]).results[limits]
         report.path = "video.mp4"                 # the folder travels; this computer's paths stay here
         at, why, changed = thumbnail(media, staging / "thumbnail.jpg", post.title, thumb_at)
         contact_sheet(media, staging / "contact_sheet.jpg")
