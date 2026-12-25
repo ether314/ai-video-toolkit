@@ -186,6 +186,16 @@ class Slideshow(Base):
         self.assertEqual(timeline.validate(), [])
 
 
+    @unittest.skipUnless(BEATS, "needs the packages of requirements-edit.txt")
+    def test_a_song_that_states_less_than_it_holds_is_measured_as_decoded(self):
+        asset = self.drums("short-stated.wav", 12)
+        stated = mock.Mock(return_value=mock.Mock(audio=True, duration=2.5))
+        with mock.patch.object(_stills, "Media", stated):
+            found = _stills.song([asset], 0)
+        self.assertAlmostEqual(found.length, 12.0, places=2)
+        self.assertLess(found.drop, found.length)
+
+
 class YearRecap(Base):
     def assets(self):
         return [self.photo("r/c.png", BLUE, taken="2026:07:04 12:00:00"),

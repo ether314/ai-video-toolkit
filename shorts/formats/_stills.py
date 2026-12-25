@@ -142,11 +142,12 @@ def song(assets: list, seed: int) -> Song | None:
         audio = importlib.import_module("editkit.audio")
         beats = importlib.import_module("editkit.beats")
         heard = beats.analyze(audio.load(Path(path)))
-    except ImportError as error:
+    except (ImportError, OSError) as error:          # OSError: a package without its system library
         found.skipped = f"beat tracking needs requirements-edit.txt ({error})"
     else:
         if any(heard.energy):
-            found.beats, found.drop = tuple(heard.times), heard.times[heard.drop]
+            # the length the beats were found in: what a file states can be shorter than what it holds
+            found.length, found.beats, found.drop = heard.duration, tuple(heard.times), heard.times[heard.drop]
         else:
             found.skipped = f"no beats heard in {Path(path).name}"
     if found.skipped:
