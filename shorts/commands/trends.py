@@ -35,6 +35,9 @@ _ALSO = {
                "put your own words in --text, one line per step (every file but the result, which is the last one)"),
     "photo_slideshow": ("--text='<line 1> | <line 2>'", "put your own words in --text, one line per photo"),
     "scale_comparison": ("--text='<thing 1> | <thing 2>'", "put your own words in --text, one line per file"),
+    "year_recap": ("", "use at least three photos dated in one year (by EXIF or a file name such as 2026-03-14.jpg); "
+                   "add --option year=YYYY if none has a date or they span years, and if any has no date, "
+                   "--text='<line 1> | <line 2> | <line 3>' with one line per photo"),
 }
 
 

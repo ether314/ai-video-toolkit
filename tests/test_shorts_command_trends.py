@@ -252,7 +252,8 @@ class HintTest(Base):
         temp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.media = Path(temp.name)
-        for name, color in (("a.png", "red"), ("b.png", "green"), ("c.png", "blue"), ("walk.mp4", "gray")):
+        for name, color in (("a.png", "red"), ("b.png", "green"), ("c.png", "blue"), ("walk.mp4", "gray"),
+                            ("2026-01-05.png", "red"), ("2026-02-05.png", "green"), ("2026-03-05.png", "blue")):
             length = ["-t", "4", "-r", "10"] if name.endswith(".mp4") else ["-frames:v", "1"]
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=270x480", *length,
                             str(cls.media / name)], check=True)
@@ -262,6 +263,7 @@ class HintTest(Base):
                   "myth_vs_fact": {"claim": "Cats swim", "verdict": "fact"}}
         files = {"how_to": ("a.png", "b.png", "c.png"), "photo_slideshow": ("a.png", "b.png"),
                  "scale_comparison": ("a.png", "b.png"), "pov_caption": ("walk.mp4",),
+                 "year_recap": ("2026-01-05.png", "2026-02-05.png", "2026-03-05.png"),
                  **{ident: ("a.png",) for ident in rounds}}
         home = os.getcwd()
         self.addCleanup(os.chdir, home)
@@ -280,10 +282,16 @@ class HintTest(Base):
                                    .replace("<your files>", "FILES"))
                 at = argv.index("FILES")
                 argv[at:at + 1] = [str(self.media / name) for name in names]
-                args = build_parser().parse_args(argv)
-                timeline = build_format(args.format, load_assets(args.assets),
-                                        {**make._options(args), "seed": 0})
-                self.assertTrue(timeline.clips)
+                self.assertTrue(self.planned(argv).clips)
+                if ident == "year_recap":       # photos with no date: what the `first:` line says to add
+                    self.assertIn("first: use at least three photos dated in one year", out)
+                    at = argv.index(str(self.media / names[0]))
+                    argv[at:at + len(names)] = [str(self.media / name) for name in ("a.png", "b.png", "c.png")]
+                    self.assertTrue(self.planned([*argv, "--option", "year=2026", "--text=One | Two | Three"]).clips)
+
+    def planned(self, argv):
+        args = build_parser().parse_args(argv)
+        return build_format(args.format, load_assets(args.assets), {**make._options(args), "seed": 0})
 
 
 class SuggestTest(Base):
