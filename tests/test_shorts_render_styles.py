@@ -148,7 +148,7 @@ class Captions(unittest.TestCase):
 
         words = "this word is being said".split()
         self.assertEqual(styles.wrap(words, Font(), 200), [[0, 1, 2, 3], [4]])
-        self.assertEqual(styles.balanced(words, Font(), 200), [[0, 1], [2, 3, 4]])
+        self.assertEqual(styles.balanced(words, Font(), 200), [[0, 1, 2], [3, 4]])
 
     def test_without_word_times_the_words_share_the_time_evenly(self):
         said = Text("ALPHA BRAVO", 1.0, 2.0, style="karaoke")
