@@ -140,6 +140,15 @@ def _even(media) -> tuple:
     return media.video.width // 2 * 2, media.video.height // 2 * 2
 
 
+def _either(spans: list) -> str:
+    """An ffmpeg expression that is true inside any of the (start, end) `spans`. Added up in halves: ffmpeg refuses
+    a sum chained more than a hundred deep."""
+    if len(spans) == 1:
+        return f"gte(t,{spans[0][0]:.3f})*lt(t,{spans[0][1]:.3f})"
+    half = len(spans) // 2
+    return f"({_either(spans[:half])}+{_either(spans[half:])})"
+
+
 def _retime(media, out, parts: list[tuple]) -> None:
     """Write the `parts` (start, end, rate) of the video one after another; end None runs to the end of the file.
     Picture and sound are cut at the same frame boundaries."""
@@ -269,11 +278,10 @@ def punch_in(media, out):
 
     zoom = media.spec.get("pacing.punch_in", "zoom", 1.15)
     width, height = _even(media)
-    when = "+".join(f"gte(t,{near:.3f})*lt(t,{far:.3f})" for near, far in punched)
     graph = (f"[0:v:0]fps={media.video.fps or 30.0:.6f}:start_time=0,scale={width}:{height},split[wide][tight];"
              f"[tight]crop=w=iw/{zoom:g}:h=ih/{zoom:g}:x=(iw-ow)/2:y=(ih-oh)*0.4,"
              f"scale={width}:{height}:flags=lanczos,setsar=1[near];[wide]setsar=1[far];"
-             f"[far][near]overlay=enable='{when}',format=yuv420p[v]")
+             f"[far][near]overlay=enable='{_either(punched)}',format=yuv420p[v]")
     sound = [] if media.audio is None else ["-map", "0:a:0",
                                             *_sound_args("copy" if media.audio.codec == "aac" else "aac")]
     _encode(media, out, graph, sound)

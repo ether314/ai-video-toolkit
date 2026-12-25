@@ -171,6 +171,11 @@ class PacingFixTest(unittest.TestCase):
         meta = {"timeline": {"texts": [{"text": "hi", "start": 0, "duration": 9}]}}
         self.assertFalse(apply("pacing.punch_in", self.frozen, self.out, meta))
 
+    def test_a_long_video_may_have_hundreds_of_punch_ins(self):
+        spans = [(i, i + 0.5) for i in range(300)]
+        ffmpeg("-f", "lavfi", "-i", f"{color('red')},drawbox=enable='{pacing._either(spans)}':w=8:h=8",
+               "-frames:v", "2", "-f", "null", "-")
+
     def test_a_lively_video_is_left_alone(self):
         even = film(self.tmp / "even.mp4", [(color(name), 2) for name in ("red", "blue", "green", "white")])
         for name in ("pacing.punch_in", "pacing.speed_up"):
