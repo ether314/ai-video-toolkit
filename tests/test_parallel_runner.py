@@ -58,6 +58,14 @@ class ParallelRunnerTest(unittest.TestCase):
         self.assertIn("2 skipped", out.stdout)
         self.assertIn("test_two", out.stdout)
 
+    def test_a_module_may_import_from_the_root_as_under_discovery(self):
+        (self.root / "rootpkg").mkdir()
+        (self.root / "rootpkg" / "__init__.py").write_text("", encoding="utf-8")
+        self.module("test_aaa", "import rootpkg\n" + textwrap.dedent(PASSING))
+        out = self.run_suite("-j", "2")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("Ran 3 of 3 tests", out.stdout)
+
     def test_a_class_or_module_that_skips_in_its_setup_passes(self):
         # What discovery does without Blender: it passes, and leaves these tests out of "Ran N".
         self.module("test_plain", PASSING)

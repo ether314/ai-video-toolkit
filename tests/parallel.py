@@ -65,7 +65,6 @@ def skipped_in_setup(tests: list, result: unittest.TestResult) -> int:
 
 def run_unit(unit: str, verbosity: int) -> int:
     """In a child process: run one module, class or test."""
-    sys.path.insert(1, str(ROOT))
     loader = unittest.defaultTestLoader
     suite = loader.loadTestsFromName(unit) if "." in unit else loader.discover(str(TESTS), pattern=f"{unit}.py")
     tests = list(each_test(suite))                           # before the run: a suite drops its tests as it goes
@@ -92,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--unit", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     verbosity = 2 if args.verbose else 1
+    # `python3 -m unittest` has the root on its path, so finding the tests and running them both need it.
+    sys.path.insert(1, str(ROOT))
     if args.unit:
         return run_unit(args.unit, verbosity)
 
