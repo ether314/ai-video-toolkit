@@ -14,7 +14,10 @@ older one.
 
 The AI marks are those the compliance checks count: ai_generated, a true ai_persona, and the asset and credit
 records. The kit's video.meta.json keeps everything those checks read, with local paths cut to file names ("1/name",
-"2/name" where different files share one), so checking the kit's video again gives the same answers. One exception:
+"2/name" where different files share one) and a timeline file written out as the plan it holds, so checking the kit's
+video again gives the same answers. An AI-made video whose meta says nothing of ai_disclosure gets it recorded as true,
+because post.md says to turn the label on. A plan file that cannot be read is left out, and when some AI data could not
+be read no "not AI-made" mark travels on. One exception to the same answers:
 compliance.post_limits is judged in the kit on the text as fitted to the report's platform, which is what gets posted,
 while video.meta.json keeps the words whole.
 
@@ -125,6 +128,14 @@ def _portable(item, names: dict):
     return item
 
 
+def _without_no(records):
+    """The records without the marks that say "not AI-made". What is not a list of records stays as it is."""
+    if not isinstance(records, list):
+        return records
+    return [{k: v for k, v in r.items() if k != "ai_generated" or _flag(v) is not False} if isinstance(r, dict) else r
+            for r in records]
+
+
 def _plan_files(plan) -> list[str]:
     """The files a timeline draws or plays, each once, from whatever of it can be read."""
     if not isinstance(plan, dict):
@@ -156,7 +167,7 @@ def _travel_names(used: list, records: list, folder: Path) -> dict:
 def _portable_plan(plan, names: dict):
     """The timeline with its files renamed. Its on-screen texts are words, not paths, and stay as they are."""
     if not isinstance(plan, dict):
-        return _portable(plan, names)                  # the name of a file that could not be read
+        return _portable(plan, names)                  # not a plan: the checks say so
     return {key: _portable(value, names) if key in ("clips", "tracks", "meta") else value
             for key, value in plan.items()}
 
@@ -229,7 +240,9 @@ def read_post(meta: dict, folder: Path, given: dict | None = None) -> Post:
         post.notes.append("SKIPPED the asset records were not understood (use a list of records)")
     post.ai_unread = bool(garbled) or odd or unplanned
     said = meta.get("say") not in _EMPTY               # else a script travels as "say", once
-    post.carried = {"assets": _portable(meta.get("assets"), names), "timeline": _portable_plan(plan, names),
+    post.carried = {"assets": _portable(meta.get("assets"), names),
+                    # a plan file that could not be read is left out (post.md says so)
+                    "timeline": None if isinstance(plan, str) else _portable_plan(plan, names),
                     "ai_persona": True if persona else meta.get("ai_persona"),
                     "ai_disclosure": meta.get("ai_disclosure"), "narration": meta.get("narration"),
                     "script": meta.get("script") if said else None}
@@ -699,14 +712,14 @@ def build(video: Path, out: Path, *, platform: str = "default", given: dict | No
         known = {"title": post.title, "caption": post.caption, "hashtags": post.hashtags, "format": post.format,
                  "ai_generated": post.ai_generated, "credits": post.credit_records, **post.carried}
         if post.ai_unread and not post.ai_generated:
-            raw = meta.get("ai_generated")
-            if raw in _EMPTY or _flag(raw) is not None:
-                del known["ai_generated"]         # an unchecked "no" must not travel on as a plain one
-            else:
-                known["ai_generated"] = raw       # not a "no" either: checking the kit's video says so too
+            del known["ai_generated"]             # an unchecked "no" must not travel on as a plain one,
+            for key in ("assets", "credits"):     # nor as records that add up to one
+                known[key] = _without_no(known.get(key))
         if post.say_from == "script":
             known["say"] = post.say
         known = {k: v for k, v in known.items() if v not in _EMPTY}
+        if post.ai_generated and "ai_disclosure" not in meta:
+            known["ai_disclosure"] = True         # post.md says to turn the AI label on
         (staging / "video.meta.json").write_text(json.dumps(known, indent=1, ensure_ascii=False), encoding="utf-8")
         # the compliance checks see only what is written, so their answers hold for the kit's video
         seen = {**{k: v for k, v in meta.items() if k not in compliance.META_KEYS}, **known}

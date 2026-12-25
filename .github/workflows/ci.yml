@@ -37,7 +37,15 @@ jobs:
         run: python -c "import cv2, librosa, numpy, onnxruntime, pedalboard, PIL, requests, scenedetect, scipy.signal, soundfile, soxr, tokenizers"
 
       - name: Python tests
-        run: python -m unittest discover -s tests -v
+        run: python tests/parallel.py -v
 
       - name: Fightflow tests
         run: node fightflow/test/run.cjs
+
+      # Remix pins different packages than the toolkit (headless OpenCV, numpy < 2.3), so it gets its own virtualenv.
+      - name: Remix tests
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+          python -m venv /tmp/remix-venv
+          /tmp/remix-venv/bin/python -m pip install -r remix/requirements-test.txt
+          cd remix && PYTHONPATH=src /tmp/remix-venv/bin/python -m pytest -q

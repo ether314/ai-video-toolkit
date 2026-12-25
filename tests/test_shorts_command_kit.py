@@ -213,6 +213,7 @@ class KitTest(unittest.TestCase):
                          ["contact_sheet.jpg", "post.md", "report.md", "thumbnail.jpg", "video.meta.json", "video.mp4"])
         self.assertEqual((folder / "video.mp4").read_bytes(), self.good.read_bytes())
         self.assertTrue(json.loads((folder / "video.meta.json").read_text())["ai_generated"])
+        self.assertTrue(json.loads((folder / "video.meta.json").read_text())["ai_disclosure"])
         self.assertEqual(cv2.imread(str(folder / "thumbnail.jpg")).shape, (1920, 1080, 3))
         self.assertLessEqual((folder / "thumbnail.jpg").stat().st_size, 2_000_000)
         self.assertGreater(cv2.imread(str(folder / "contact_sheet.jpg")).shape[1], 1000)
@@ -226,6 +227,12 @@ class KitTest(unittest.TestCase):
         self.assertIn("# Quality report: PASS", report)
         self.assertIn("title drawn on the thumbnail", report)
         self.assertNotIn(str(self.folder), report + post)
+
+    def test_ai_footage_that_will_not_be_disclosed_is_not_ready(self):
+        self.sidecar.write_text(json.dumps({"ai_generated": True, "ai_disclosure": False}), encoding="utf-8")
+        code, out = self.kit()
+        self.assertEqual(code, 1, out)
+        self.assertIn("compliance.ai_disclosure", (next(self.out.iterdir()) / "post.md").read_text(encoding="utf-8"))
 
     def test_a_second_kit_never_writes_over_the_first(self):
         self.assertEqual(self.kit()[0], 0)
@@ -357,10 +364,12 @@ class KitTest(unittest.TestCase):
         kit, known, checks = self.compliance(assets=[song])
         self.assertEqual(known["assets"], [{**song, "path": "song.wav"}])
         self.assertTrue(known["ai_generated"])
-        self.assertEqual((checks["compliance.ai_disclosure"][0], checks["compliance.rights"][0]), ("fail", "pass"))
+        self.assertTrue(known["ai_disclosure"])
+        self.assertEqual((checks["compliance.ai_disclosure"][0], checks["compliance.rights"][0]), ("pass", "pass"))
 
-        _, known, checks = self.compliance(assets=[song], ai_disclosure=True)
-        self.assertEqual(checks["compliance.ai_disclosure"][0], "pass")
+        _, known, checks = self.compliance(assets=[song], ai_disclosure=False)
+        self.assertIs(known["ai_disclosure"], False)
+        self.assertEqual(checks["compliance.ai_disclosure"][0], "fail")
 
         _, known, checks = self.compliance(ai_persona=True, say="You should buy this stock.")
         self.assertIs(known["ai_persona"], True)
@@ -384,9 +393,15 @@ class KitTest(unittest.TestCase):
             self.assertEqual(checks["compliance.rights"][0], "fail")
             self.assertEqual(checks["compliance.ai_disclosure"][0], "skip")
             self.assertNotIn("ai_generated", known)
-        kit, known, checks = self.compliance(timeline="gone.json", ai_generated=False)
-        self.assertEqual(known["timeline"], "gone.json")
-        self.assertEqual(checks["compliance.rights"][0], "error")
+        # an unread plan or mark: it is left out, and no record's "no" travels on in its place
+        for unread in ({"timeline": "gone.json", "ai_generated": False}, {"ai_generated": ["voice"]}):
+            kit, known, checks = self.compliance(**unread, assets=[record], credits=[record])
+            self.assertNotIn("timeline", known, unread)
+            self.assertNotIn("ai_generated", known, unread)
+            self.assertNotIn("ai_generated", known["assets"][0], unread)
+            self.assertNotIn("ai_generated", known["credits"][0], unread)
+            self.assertEqual(checks["compliance.ai_disclosure"][0], "skip", unread)
+            self.assertEqual(checks["compliance.rights"][0], "pass", unread)
 
     def test_post_limits_are_judged_on_the_text_that_is_posted(self):
         caption = "word " * 500 + "#a #b #c #d #e #f #g"
