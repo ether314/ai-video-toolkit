@@ -87,6 +87,7 @@ class PlanTest(Base):
                 self.assertIn(name, registry.all())
                 timeline = self.build(name)
                 self.assertEqual(timeline.validate(), [])
+                self.assertEqual(timeline.meta["format"], name)
                 prompt = timeline.meta["caption"]
                 self.assertIn("omment", prompt)
                 last = self.shown(timeline, prompt)[0]
@@ -133,6 +134,17 @@ class PlanTest(Base):
         self.assertEqual(len(self.shown(timeline, "OUR PICK")), 1)
         self.assertEqual(len(self.shown(timeline, "Coffee")), 1)
         self.assertEqual(len(self.shown(timeline, "Tea")), 2)
+
+    def test_this_or_that_halves_differ_when_one_picture_is_named(self):
+        two = self.photos[:2]
+        for key in ("a_image", "b_image"):
+            rounds = [{"a": "x", "b": "y", key: "p0.png"}, {"a": "c", "b": "d"}]
+            for seed in range(4):
+                with self.subTest(key=key, seed=seed):
+                    clips = self.build("this_or_that", rounds, two, seed=seed).clips
+                    self.assertEqual(len(clips), 4)
+                    for above, below in zip(clips[::2], clips[1::2]):
+                        self.assertNotEqual(above.src, below.src)
 
     def test_myth_vs_fact_stamps_the_verdict_after_the_timer(self):
         timeline = self.build("myth_vs_fact")

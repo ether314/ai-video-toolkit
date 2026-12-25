@@ -132,6 +132,7 @@ class Pictures:
         return found[0]
 
     def get(self, name=None, *, avoid=None):
+        """The named picture, or the next one dealt, which is `avoid` only if there is no other."""
         if name not in (None, ""):
             return self.find(name)
         for _ in self.pool:
@@ -139,6 +140,8 @@ class Pictures:
             self.taken += 1
             if avoid is None or asset.path != avoid.path:
                 break
+        else:                                  # the pool holds nothing else: take a named one instead
+            asset = next((a for a in self.visual if a.path != avoid.path), asset)
         return asset
 
 
@@ -196,7 +199,8 @@ def _write(name: str, samples: np.ndarray) -> str:
 class Game:
     """Collects the clips, texts and sounds of the rounds; `now` is where the next part starts."""
 
-    def __init__(self):
+    def __init__(self, ident: str):
+        self.format = ident
         self.clips, self.texts, self.tracks, self.said, self.now = [], [], [], [], 0.0
         self._effects: dict[str, str] = {}
 
@@ -245,7 +249,7 @@ class Game:
         tags = settings.get("hashtags", list(hashtags))
         if not isinstance(tags, (list, str)):
             raise ValueError("hashtags must be a list of tags or a string")
-        meta = {"caption": prompt, "hashtags": tags, "say": "\n".join(self.said), "generated": generated,
+        meta = {"format": self.format, "caption": prompt, "hashtags": tags, "say": "\n".join(self.said), "generated": generated,
                 "credits": [{"path": path, "source": "synthesized", "credit": "sounds synthesized in code",
                              "license": _LICENSE} for path in generated]}
         if settings.get("title"):

@@ -43,10 +43,12 @@ def build(assets, options):
     fixed = games.OUTRO + len(rounds) * (READ_S + timer) + (FIRST_READ_S - READ_S)
     hold = games.hold_for(options, len(rounds), fixed, 1.0, 0.6, 4.0)
 
-    game = games.Game()
+    game = games.Game(ID)
     for i, item in enumerate(rounds):
-        above = pictures.get(item["a_image"])
-        below = pictures.get(item["b_image"], avoid=above)
+        # a named half is settled first, so that the dealt one can differ from it
+        below = pictures.get(item["b_image"]) if item["b_image"] not in (None, "") else None
+        above = pictures.get(item["a_image"], avoid=below)
+        below = below or pictures.get(avoid=above)
         read = READ_S if i else FIRST_READ_S
         outro = games.OUTRO if i == len(rounds) - 1 else 0.0
         start = game.now

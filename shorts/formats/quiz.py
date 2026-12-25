@@ -52,7 +52,7 @@ def build(assets, options):
     ask = READ_S + games.COUNT * games.STEP
     hold = games.hold_for(options, len(rounds), games.INTRO + games.OUTRO + len(rounds) * ask, 2.0, 1.0, 6.0)
 
-    game = games.Game()
+    game = games.Game(ID)
     for i, item in enumerate(rounds):
         asset = pictures.get(item["image"])
         lead = games.INTRO if i == 0 else 0.0
