@@ -9,7 +9,11 @@ another year are left out.
 
 The story line under each photo is --text ("|" between them) or --option lines, one per photo shown, in the order
 shown, and a longer line keeps its photo up longer. Without them it is the month each photo is from, so every photo then needs a date; photos of one month in a
-row share one caption. At most --option max_photos (15) are shown when there are no lines, spread evenly from the
+row share one caption.
+
+The first photo carries the title (--title, else "2026 in review"). Under the default title a month's name shows at
+once; a title or story lines of your own are shown one after the other, the title first, so that long ones are never
+on top of each other, and the first photo stays up long enough for both. At most --option max_photos (15) are shown when there are no lines, spread evenly from the
 first to the last. Whatever is left out is named in meta["left_out"] and in a warning.
 
 With a song the changes move to its beats (shorts/formats/_stills.py). --seed picks the motions, the transition
@@ -113,21 +117,27 @@ def build(assets, options):
     lengths = [FIRST_S] + [EACH_S] * (len(paths) - 2) + [LAST_S]
     if given_lines:                                    # sentences need longer than month names
         lengths = [max(length, _stills.reading_s(line)) for length, line in zip(lengths, lines)]
-    if options.get("title"):
-        lengths[0] = max(lengths[0], _stills.reading_s(str(options["title"])))
+    title = str(options.get("title") or f"{year} in review")
+    # only the default title and a month's name are known to be short enough to share the screen
+    in_turn = given_lines or bool(options.get("title"))
+    if in_turn:
+        lengths[0] = _stills.reading_s(title) + _stills.reading_s(lines[0])
     lengths = _stills.stretched(lengths, options, LEAST_S)
     cuts, tracks, meta = _stills.on_the_beat(lengths, assets, seed, LEAST_S)
 
     fits = [_stills.fit(path, options) for path in paths]
     change = rng.choice(CHANGES)
     clips = _stills.clips(paths, cuts, fits, _stills.motions(rng, fits), ["cut"] + [change] * (len(paths) - 1))
-    title = str(options.get("title") or f"{year} in review")
     texts = [Text(title, 0.0, clips[0].duration, role="hook", position="upper")]
     for i, line in enumerate(lines):
         if i and line == lines[i - 1]:                 # one caption held over both
             texts[-1].duration = round(cuts[i + 1] - texts[-1].start, 4)
         else:
             texts.append(Text(line, clips[i].start, clips[i].duration, role="caption", position="lower"))
+    if in_turn:
+        hook, first = texts[:2]
+        hook.duration = first.start = _stills.hook_time(title, lines[0], clips[0].duration)
+        first.duration = round(first.duration - first.start, 4)
 
     meta = {"format": "year_recap", "title": title, **meta}
     if left_out:

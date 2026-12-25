@@ -95,6 +95,14 @@ def reading_s(line: str) -> float:
     return min(4.0, 1.2 + 0.3 * len(line.split()))
 
 
+def hook_time(hook: str, line: str, span: float) -> float:
+    """How long a hook stays when a line follows it within `span` seconds. The two are never up together, as a long
+    hook reaches down to where captions go. The hook gets its reading time, or its share of a span too short for
+    both."""
+    read = reading_s(hook)
+    return round(min(read, span * read / (read + reading_s(line))), 4)
+
+
 def stretched(lengths: list[float], options: dict, least: float) -> list[float]:
     """The slide lengths scaled to add up to options["seconds"], when that is given."""
     total = seconds(options)

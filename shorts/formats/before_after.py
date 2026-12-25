@@ -11,7 +11,8 @@ to read (never past the reveal), and "Before" and "After" on their photos. --tex
 them) or --option lines adds the story: two lines go under the before and the after, three start with the hook. The
 default hook is "Wait for the after".
 
-The line under the before comes in when the hook has gone. The reveal comes 5 s in (later when the hook and that line
+The line under the before comes in when the hook has gone, never on top of it; when the reveal comes too soon for
+both reading times (--seconds, or a song's drop), they share the time before it. The reveal comes 5 s in (later when the hook and that line
 need longer to read) and the after is held 4 s (9 s in all); --seconds changes both, and the after keeps at
 least 3 s. With a song the reveal lands on its drop: the song starts far enough in for that, or, when the drop comes
 too early to, the reveal moves to the drop. When neither works it moves to a beat (shorts/formats/_stills.py).
@@ -136,16 +137,13 @@ def build(assets, options):
                           ["cut", "cut", rng.choice(REVEALS)])
     # long enough to read, into the before if need be, and gone by the reveal
     hook_s = round(min(cuts[2], max(cuts[1], read_s)), 4)
+    if lines:            # a long hook reaches down to where captions go: the line under the before waits for it
+        hook_s = max(cuts[1], _stills.hook_time(hook, lines[0], cuts[2]))
     texts = [Text(hook, 0.0, hook_s, role="hook", position="upper")]
     for label, clip in (("Before", clips[1]), ("After", clips[2])):
         texts.append(Text(label, clip.start, clip.duration, role="label", position="top"))
     if lines:
-        # a long hook reaches down to where captions go: the line under the before waits for it to leave. When the
-        # reveal comes too soon for that (--seconds, or a song's drop), it goes below the hook instead.
-        waits = cuts[2] - hook_s >= _stills.reading_s(lines[0]) - 0.5       # 0.5: the reveal may move to a beat
-        start = hook_s if waits else clips[1].start
-        texts.append(Text(lines[0], start, round(cuts[2] - start, 4), role="caption",
-                          position="lower" if waits else "bottom"))
+        texts.append(Text(lines[0], hook_s, round(cuts[2] - hook_s, 4), role="caption", position="lower"))
         texts.append(Text(lines[1], clips[2].start, clips[2].duration, role="caption", position="lower"))
 
     meta = {"format": "before_after"}

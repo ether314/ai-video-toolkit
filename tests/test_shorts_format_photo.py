@@ -97,6 +97,14 @@ class Base(unittest.TestCase):
         change = np.abs(frames[first][middle].astype(int) - frames[last][middle]).mean()
         self.assertGreater(change, 2.0, f"the still at {clip.start}s does not move")
 
+    def assertOneAtATime(self, timeline):
+        """No hook or caption is up while another one is (the Before and After labels sit at the very top)."""
+        self.assertEqual(timeline.validate(), [])
+        texts = sorted((t for t in timeline.texts if t.role != "label"), key=lambda t: t.start)
+        for first, then in zip(texts, texts[1:]):
+            self.assertLessEqual(round(first.start + first.duration, 3), round(then.start, 3),
+                                 f"{first.text!r} is still up when {then.text!r} comes in")
+
     def assertMostly(self, frame, color):
         pixel = np.median(frame[120:330].reshape(-1, 3), axis=0)[::-1]        # frames are BGR
         self.assertTrue(np.all(np.abs(pixel - color) < 60), f"{pixel} is not {color}")
@@ -128,10 +136,29 @@ class Slideshow(Base):
             self.assertMoves(frames, clip)
             self.assertMostly(frames[round(clip.start * 10) + 10], color)
 
-    def test_a_title_is_the_hook_over_the_first_line(self):
+    def test_a_title_is_the_hook_and_the_first_line_follows_it(self):
         timeline = self.make(title="The locked room")
-        self.assertEqual([(t.text, t.role, t.position) for t in timeline.texts[:2]],
+        hook, first = timeline.texts[:2]
+        self.assertEqual([(t.text, t.role, t.position) for t in (hook, first)],
                          [("The locked room", "hook", "upper"), ("The door was open", "caption", "lower")])
+        self.assertEqual((hook.start, hook.duration, first.start), (0.0, 2.1, 2.1))
+        self.assertAlmostEqual(first.duration, 2.4, places=3)
+        self.assertAlmostEqual(timeline.clips[0].duration, 4.5, places=3)
+        self.assertOneAtATime(timeline)
+
+    def test_a_long_title_is_read_and_never_covers_the_first_line(self):
+        long = "I painted the whole kitchen myself in one weekend"
+        text = f"{long} | Nobody had a key to it | Who was inside?"
+        timeline = self.make(title=long, text=text)
+        self.assertOneAtATime(timeline)
+        hook, first = timeline.texts[:2]
+        self.assertAlmostEqual(hook.duration, 3.9, places=3)
+        self.assertAlmostEqual(first.duration, 3.9, places=3)
+        tight = self.make(title=long, text=text, seconds=6)         # too short for both: they share the slide
+        self.assertOneAtATime(tight)
+        hook, first = tight.texts[:2]
+        self.assertAlmostEqual(hook.duration, first.duration, places=3)
+        self.assertAlmostEqual(hook.duration + first.duration, tight.clips[0].duration, places=3)
 
     def test_it_is_never_a_bare_slideshow(self):
         with self.assertRaisesRegex(ValueError, "one story line per photo, 3 of them, not 0"):
@@ -258,8 +285,21 @@ class YearRecap(Base):
     def test_a_sentence_stays_up_longer_than_a_month_name(self):
         long = "We finally moved into the house by the lake"
         timeline = self.make(text=f"We left | {long} | We stayed | We rested")
-        self.assertEqual([c.duration for c in timeline.clips], [1.8, 3.9, 1.8, 2.5])
+        self.assertEqual([c.duration for c in timeline.clips], [3.9, 3.9, 1.8, 2.5])        # title, then "We left"
         self.assertEqual([c.duration for c in self.make().clips], [1.5, 1.2, 1.2, 2.5])
+
+    def test_a_long_title_or_first_line_is_never_on_top_of_the_other(self):
+        long = "I painted the whole kitchen myself in one weekend"
+        text = f"{long} | We painted | We stayed | We rested"
+        for options in ({"title": long, "text": text}, {"text": text}, {"title": long},
+                        {"title": long, "text": text, "seconds": 5}):
+            timeline = self.make(**options)
+            self.assertOneAtATime(timeline)
+            hook, first = timeline.texts[:2]
+            self.assertEqual((hook.role, hook.start, first.role), ("hook", 0.0, "caption"), str(options))
+            self.assertAlmostEqual(first.start + first.duration, timeline.clips[1].start, places=3, msg=str(options))
+            if "seconds" not in options:
+                self.assertAlmostEqual(hook.duration, 3.9 if "title" in options else 2.1, places=3, msg=str(options))
 
     def test_too_many_photos_are_thinned_from_first_to_last(self):
         many = [self.photo(f"m/2026-{month:02d}-{day:02d}.png", size=(90, 160))
@@ -328,13 +368,13 @@ class BeforeAfter(Base):
     def test_the_line_under_the_before_is_never_on_top_of_the_hook(self):
         long = "I painted the whole kitchen myself in one weekend"
         text = f"{long} | {long} | Six weeks later"
-        for seconds, start, position, reveal in ((None, 3.9, "lower", 7.8), (7, 1.0, "bottom", 4.0)):
+        for seconds, start, reveal in ((None, 3.9, 7.8), (7, 2.0, 4.0), (5.5, 1.25, 2.5)):
             timeline = self.make(text=text, seconds=seconds)
+            self.assertOneAtATime(timeline)
             hook, before = timeline.texts[0], next(t for t in timeline.texts if t.role == "caption")
+            self.assertAlmostEqual(hook.duration, start, places=3)
             self.assertAlmostEqual(before.start, start, places=3)
             self.assertAlmostEqual(before.start + before.duration, reveal, places=3)
-            self.assertEqual(before.position, position)
-            self.assertTrue(position == "bottom" or before.start >= hook.start + hook.duration - 1e-6)
 
     def test_which_photo_is_the_before(self):
         self.assertEqual(pair(["x/after.jpg", "x/before.jpg"], {}), ("x/before.jpg", "x/after.jpg"))
