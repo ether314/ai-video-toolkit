@@ -208,7 +208,12 @@ def _from_picture(media):
     latest, read_by, speed = _limits(media)
     least = media.spec.get("hook.text", "min_height", MIN_HEIGHT)
     sure = media.spec.get("hook.text", "min_score", MIN_SCORE)
-    samples = text.find(_Opening(media, read_by))
+    try:
+        samples = text.find(_Opening(media, read_by))
+    except models.ModelUnavailable as error:
+        message = str(error)
+        media.cached("text", lambda: message)       # how text.find remembers it: the other text checks do not retry
+        raise
     if not samples:
         return _not_decoded()
     reader, unread = None, []

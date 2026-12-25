@@ -244,6 +244,18 @@ class PlannedText(Base):
         self.assertEqual(result.status, "skip")
         self.assertIn("not downloaded", result.message)
 
+    def test_a_missing_model_is_asked_for_once_per_video(self):
+        asked = []
+
+        def missing(name, **_):
+            asked.append(name)
+            raise models.ModelUnavailable(f"the {name} model is not downloaded")
+
+        with mock.patch.object(models, "fetch", missing):
+            results = run_checks(Media(self.draw(seconds=1), meta={}), only=[TEXT, "text.safe_zone"]).results
+        self.assertEqual({result.status for result in results.values()}, {"skip"})
+        self.assertEqual(asked, ["ppocr-det"])
+
     def test_a_broken_plan_is_an_error_not_a_pass(self):
         self.assertEqual(self.judge({"timeline": {"texts": [{"text": "no times"}]}}).status, "error")
         self.assertEqual(self.judge({"timeline": "nonsense"}).status, "error")
