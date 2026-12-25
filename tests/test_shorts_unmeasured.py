@@ -88,6 +88,40 @@ class Unmeasured(unittest.TestCase):
         self.assertEqual(run("Summary:\n  I: -14.0 LUFS\n  Peak: -2.5 dBFS\n")["true_peak"], -2.5)
         self.assertIsNone(run("Summary:\n  I: -14.0 LUFS\n")["true_peak"])
 
+    def test_ffmpeg_loudness_lines_map_to_silence_or_to_nothing_measured(self):
+        class Media:
+            path = Path("v.mp4")
+
+            def cached(self, key, make):
+                return make()
+
+        def run(stderr):
+            done = subprocess.CompletedProcess([], 0, stdout="", stderr=stderr)
+            with mock.patch.object(loudness.subprocess, "run", return_value=done):
+                return loudness.measure(Media())
+
+        silent = run("Summary:\n  I: -70.0 LUFS\n  Peak: -inf dBFS\n")
+        self.assertTrue(silent["lufs_measured"])
+        self.assertIsNone(silent["lufs"])
+        missing = run("Summary:\n  Peak: -2.5 dBFS\n")
+        self.assertFalse(missing["lufs_measured"])
+        self.assertIsNone(missing["lufs"])
+
+    def test_a_missing_loudness_line_is_not_called_silence(self):
+        unmeasured = {"lufs": None, "lufs_measured": False, "true_peak": -3.0}
+        with mock.patch.object(loudness, "measure", return_value=unmeasured):
+            result = loudness.loudness(Video())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("no loudness was measured", result.message)
+        self.assertNotIn("silent", result.message)
+
+    def test_measured_silence_is_still_called_silent(self):
+        silent = {"lufs": None, "lufs_measured": True, "true_peak": float("-inf")}
+        with mock.patch.object(loudness, "measure", return_value=silent):
+            result = loudness.loudness(Video())
+        self.assertEqual(result.status, "fail")
+        self.assertIn("silent", result.message)
+
     def test_a_picture_with_no_decoded_frames_is_not_a_pass(self):
         result = blank.blank(EmptyPicture())
         self.assertEqual(result.status, "fail")

@@ -10,8 +10,8 @@ from shorts.checks import check, failed, passed, warned
 def measure(media) -> dict:
     """Integrated loudness (LUFS) and true peak (dBTP) by ffmpeg's EBU R128 meter.
 
-    lufs is None for silence (or no loudness line); true_peak is -inf for silence and None when ffmpeg printed
-    no Peak line, so the two cases never look alike."""
+    lufs is None for measured silence; lufs_measured is False when ffmpeg printed no loudness line at all.
+    true_peak is -inf for silence and None when ffmpeg printed no Peak line, so no case looks like another."""
     def make():
         out = subprocess.run(
             ["ffmpeg", "-hide_banner", "-nostats", "-nostdin", "-i", str(media.path), "-map", "0:a:0",
@@ -23,10 +23,11 @@ def measure(media) -> dict:
         summary = out.stderr.split("Summary:")[-1]
         loud = re.search(r"I:\s+(-?[\d.]+) LUFS", summary)
         peak = re.search(r"Peak:\s+(-?[\d.]+|-inf) dBFS", summary)
+        # ffmpeg reports silence as -70 LUFS (the gate); no I: line at all means nothing was measured.
         lufs = float(loud.group(1)) if loud and float(loud.group(1)) > -69.0 else None
         # -inf is a measured silence; None means ffmpeg printed no Peak line at all.
         dbtp = float(peak.group(1)) if peak else None
-        return {"lufs": lufs, "true_peak": dbtp}
+        return {"lufs": lufs, "lufs_measured": loud is not None, "true_peak": dbtp}
     return media.cached("loudness", make)
 
 
@@ -35,8 +36,12 @@ def loudness(media):
     target = media.spec.get("audio.loudness", "target_lufs", -14.0)
     close = media.spec.get("audio.loudness", "pass_within", 2.0)
     far = media.spec.get("audio.loudness", "fail_beyond", 6.0)
-    lufs = measure(media)["lufs"]
+    measured = measure(media)
+    lufs = measured["lufs"]
     expected = f"{target:g} LUFS +/- {close:g}"
+    if not measured["lufs_measured"]:
+        # ffmpeg printed no loudness line: nothing was measured, so this is not a pass and not silence.
+        return failed("no loudness was measured, so the level is unknown", expected=expected)
     if lufs is None:
         return failed("the audio track is silent", expected=expected)
     if abs(lufs - target) <= close:
