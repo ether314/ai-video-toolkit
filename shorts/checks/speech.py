@@ -13,8 +13,9 @@ which is the convention in docs/research/platforms.md.
     pacing.speech_pauses     max_pause_s 2.0 (a longer gap between two stretches of speech warns)
     audio.voice_over_music   min_lu 12 (less warns), fail_below_lu 6 (less fails)
     audio.speech_quality     min_sig 3.0 (a lower DNSMOS signal score warns), min_speech_s 1.0 (less is not scored)
-    audio.speech_cut         edge_db 12 (speech within this of its usual level at the very start or end of the
-                             sound is a cut word), edge_s 0.04 (how much of the start and end is listened to)
+    audio.speech_cut         edge_db 12 (where speech runs into the start or end of the sound, sound there within
+                             this of the usual speech level warns that a word may be cut off), edge_s 0.04 (how much
+                             of the start and end is listened to)
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ from shorts import models
 from shorts.checks import check, failed, passed, skipped, warned
 from shorts.speech import levels, quality, vad
 
-NEAR_EDGE_S = 0.25           # speech found this close to an end of the file may run into it
+NEAR_EDGE_S = 0.1            # speech found this close to an end of the file reaches it
 
 
 def _only_music(media) -> bool:
@@ -125,6 +126,6 @@ def speech_cut(media, speech):
         cut.append("end")
     expected = "0 cut ends"
     if cut:
-        return warned(f"a word is cut off at the {' and the '.join(cut)} of the file", measured=len(cut),
-                      expected=expected)
+        return warned(f"speech-level sound at the {' and the '.join(cut)} of the file: a word may be cut off",
+                      measured=len(cut), expected=expected)
     return passed(measured=0, expected=expected)

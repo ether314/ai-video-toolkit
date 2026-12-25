@@ -45,8 +45,9 @@ def tone(times, hertz: float, level: float):
     return level * np.sin(2 * np.pi * hertz * times)
 
 
-def draw(path: Path, *, voice=(), bed: float = 0.0, duck: float | None = None, seconds: float = 4.0) -> Path:
-    """`voice` is (from, to) stretches; `bed` the level of the music, `duck` its level while the voice speaks."""
+def draw(path: Path, *, voice=(), effects=(), bed: float = 0.0, duck: float | None = None, seconds: float = 4.0) -> Path:
+    """`voice` is (from, to) stretches; `bed` the level of the music, `duck` its level while the voice speaks.
+    `effects` is stretches of a loud 3000 Hz tone, which is not speech."""
     times = np.arange(round(seconds * RATE)) / RATE
     under = np.full(len(times), bed)
     sound = np.zeros(len(times))
@@ -55,6 +56,9 @@ def draw(path: Path, *, voice=(), bed: float = 0.0, duck: float | None = None, s
             under[(times >= begin - 0.1) & (times < end + 0.25)] = duck
         on = (times >= begin) & (times < end) & (np.mod(times - begin, 0.25) < 0.18)
         sound[on] = tone(times[on], 1000, 0.3)
+    for begin, end in effects:
+        on = (times >= begin) & (times < end)
+        sound[on] = tone(times[on], 3000, 0.3)
     sound += under * np.sin(2 * np.pi * 200 * times)
     with wave.open(str(path.with_suffix(".wav")), "wb") as out:
         out.setnchannels(1)
@@ -190,6 +194,10 @@ class SpeechTest(unittest.TestCase):
     def test_speech_near_the_ends_over_music_is_not_a_cut_word(self):
         result = self.check(voice=[(0.15, 3.85)], bed=0.02)[CUT]
         self.assertEqual((result.status, result.measured), ("pass", 0))
+
+    def test_an_effect_at_an_end_next_to_whole_speech_is_not_a_cut_word(self):
+        result = self.check(voice=[(0.2, 3.8)], effects=[(0.0, 0.04), (3.96, 4.0)])[CUT]
+        self.assertEqual((result.status, result.measured), ("pass", 0), result)
 
     def test_quality_is_the_fitted_dnsmos_signal_score(self):
         good = self.check(voice=[(0.3, 3.5)])[QUALITY]
