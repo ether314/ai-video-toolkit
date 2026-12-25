@@ -72,8 +72,9 @@ class ColdOpenTest(unittest.TestCase):
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory()
         cls.dir = Path(cls.folder.name)
-        # a still, quiet opening; from 4 s to 5 s it moves and is loud
-        cls.weak = film(cls.dir / "weak.mp4", [(STILL, 4, 0.02), (MOVING, 1, 0.6), (STILL, 3, 0.02)])
+        # a still, quiet opening; from 3 s to 4 s it moves and is loud; then another picture, so three shots stay three
+        ending = f"color=c=white:size={SIZE}:rate={FPS}"
+        cls.weak = film(cls.dir / "weak.mp4", [(STILL, 3, 0.02), (MOVING, 1, 0.6), (ending, 3, 0.02)])
 
     @classmethod
     def tearDownClass(cls):
@@ -88,11 +89,11 @@ class ColdOpenTest(unittest.TestCase):
     def test_the_strongest_second_is_moved_to_the_start(self):
         self.assertTrue(apply("hook.cold_open", self.weak, self.out))
         after = Media(self.out, meta={})
-        self.assertAlmostEqual(after.duration, 8.0, delta=0.15)
+        self.assertAlmostEqual(after.duration, 7.0, delta=0.15)
         self.assertEqual(checks.first_frame(after).status, "pass")
         self.assertEqual(checks.early_change(after).status, "pass")
         self.assertGreater(loud(self.out, 0.1, 0.9), 0.3)
-        self.assertLess(loud(self.out, 4.1, 4.9), 0.1)          # moved, not copied
+        self.assertLess(loud(self.out, 3.1, 3.9), 0.1)          # moved, not copied
         self.assertIn(hook.COLD_OPEN, pacing._comment(after))
         self.assertFalse(apply("hook.cold_open", self.out, self.dir / "twice.mp4"))
 
@@ -115,7 +116,7 @@ class ColdOpenTest(unittest.TestCase):
         self.assertTrue(apply("hook.cold_open", self.weak, self.out, {"timeline": {"clips": [clip]}}))
 
     def test_nobody_is_cut_off_mid_speech(self):
-        found = vad.Speech(((0.5, 7.5),), 8.0, "silero")
+        found = vad.Speech(((0.5, 6.5),), 7.0, "silero")
         with mock.patch.object(vad, "find", lambda media: found):
             self.assertFalse(apply("hook.cold_open", self.weak, self.out))
 
@@ -124,7 +125,7 @@ class ColdOpenTest(unittest.TestCase):
         drone = film(self.dir / "drone.mp4", [(MOVING, 6, 0.5)])
         media = Media(drone, meta={})
         self.assertFalse(hook._clean(media, 6.0)(2.5))
-        self.assertTrue(hook._clean(Media(self.weak, meta={}), 8.0)(2.0))
+        self.assertTrue(hook._clean(Media(self.weak, meta={}), 7.0)(2.0))
 
     def test_improve_keeps_the_cold_open(self):
         outcome = improve(self.weak, self.dir / "work", meta={})
