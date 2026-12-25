@@ -5,6 +5,7 @@ Offline: generated media only (tests/shorts_media.py), no downloads, no keys.
 from __future__ import annotations
 
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -64,6 +65,28 @@ class Unmeasured(unittest.TestCase):
             self.assertEqual(loudness.true_peak(Video()).status, "pass")
         with mock.patch.object(loudness, "measure", return_value={"lufs": -14.0, "true_peak": 1.5}):
             self.assertEqual(loudness.true_peak(Video()).status, "fail")
+
+    def test_a_silent_track_is_not_called_unmeasured(self):
+        with mock.patch.object(loudness, "measure", return_value={"lufs": None, "true_peak": float("-inf")}):
+            result = loudness.true_peak(Video())
+        self.assertEqual(result.status, "pass")
+        self.assertNotIn("not measured", result.message)
+
+    def test_ffmpeg_peak_lines_map_to_silence_or_to_nothing_measured(self):
+        class Media:
+            path = Path("v.mp4")
+
+            def cached(self, key, make):
+                return make()
+
+        def run(stderr):
+            done = subprocess.CompletedProcess([], 0, stdout="", stderr=stderr)
+            with mock.patch.object(loudness.subprocess, "run", return_value=done):
+                return loudness.measure(Media())
+
+        self.assertEqual(run("Summary:\n  I: -70.0 LUFS\n  Peak: -inf dBFS\n")["true_peak"], float("-inf"))
+        self.assertEqual(run("Summary:\n  I: -14.0 LUFS\n  Peak: -2.5 dBFS\n")["true_peak"], -2.5)
+        self.assertIsNone(run("Summary:\n  I: -14.0 LUFS\n")["true_peak"])
 
     def test_a_picture_with_no_decoded_frames_is_not_a_pass(self):
         result = blank.blank(EmptyPicture())
