@@ -311,7 +311,7 @@ class BeforeAfter(Base):
     def test_the_story_lines_sit_under_their_photos(self):
         two = self.make(text="Day one | Six weeks later")
         self.assertEqual([(t.text, t.start) for t in two.texts if t.role == "caption"],
-                         [("Day one", 1.0), ("Six weeks later", 5.0)])
+                         [("Day one", 2.4), ("Six weeks later", 5.0)])         # after the 4-word hook
         three = self.make(text="I painted it myself | Day one | Six weeks later")
         self.assertEqual((three.texts[0].text, three.texts[0].role), ("I painted it myself", "hook"))
         self.assertEqual(len([t for t in three.texts if t.role == "caption"]), 2)
@@ -324,6 +324,17 @@ class BeforeAfter(Base):
             timeline = self.make(**options)
             self.assertAlmostEqual(timeline.texts[0].duration, hook_s, places=3, msg=str(options))
             self.assertEqual(timeline.validate(), [])
+
+    def test_the_line_under_the_before_is_never_on_top_of_the_hook(self):
+        long = "I painted the whole kitchen myself in one weekend"
+        text = f"{long} | {long} | Six weeks later"
+        for seconds, start, position, reveal in ((None, 3.9, "lower", 7.8), (7, 1.0, "bottom", 3.0)):
+            timeline = self.make(text=text, seconds=seconds)
+            hook, before = timeline.texts[0], next(t for t in timeline.texts if t.role == "caption")
+            self.assertAlmostEqual(before.start, start, places=3)
+            self.assertAlmostEqual(before.start + before.duration, reveal, places=3)
+            self.assertEqual(before.position, position)
+            self.assertTrue(position == "bottom" or before.start >= hook.start + hook.duration - 1e-6)
 
     def test_which_photo_is_the_before(self):
         self.assertEqual(pair(["x/after.jpg", "x/before.jpg"], {}), ("x/before.jpg", "x/after.jpg"))
