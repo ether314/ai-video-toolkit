@@ -59,7 +59,7 @@ def build(assets, options):
     hook = str(options.get("title") or f"{count} STEPS TO THIS")
     texts = [Text(hook, 0.0, clips[0].duration, role="hook", position="upper")]
     for number, (line, clip) in enumerate(zip(said, clips[1:]), 1):
-        texts.append(Text(f"STEP {number} OF {count}", clip.start, clip.duration, role="label", position="top",
+        texts.append(Text(f"STEP {number} OF {count}", clip.start, clip.duration, role="title", position="top",
                           style="box"))
         texts.append(Text(line, clip.start, clip.duration, role="caption", position="bottom"))
     return Timeline(clips=clips, texts=texts, tracks=_lists.music(assets, seed, at[-1]), meta={"format": "how_to"})
