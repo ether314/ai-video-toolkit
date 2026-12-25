@@ -449,7 +449,7 @@ def voices_cmd(
         if not pilot and not plain and cued < voices.PERFORMED * len(chosen):
             typer.echo(
                 "error: this script would be spoken flat. The standing rule is expressive, natural voices: give at least "
-                f"{voices.PERFORMED:.0%} of the lines a `say` text with vocal cues in lines.json (CLAUDE.md, 'Expressive voices'), "
+                f"{voices.PERFORMED:.0%} of the lines a `say` text with vocal cues in lines.json (the remix-voices skill, 'Vocal cues'), "
                 "or pass --plain to speak it as it is",
                 err=True,
             )

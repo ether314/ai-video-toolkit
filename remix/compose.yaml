@@ -13,10 +13,10 @@ x-remix: &remix
   environment:
     REMIX_WHISPER_MODEL: ${REMIX_WHISPER_MODEL:-large-v3-turbo}
     HF_HUB_DISABLE_PROGRESS_BARS: "1"   # keep model-download logs short
-    # Paid Google steps: a one-hour token passed in from the host, never stored (see CLAUDE.md).
+    # Paid Google steps: a one-hour token passed in from the host, never stored (see the remix-cost skill).
     GOOGLE_ACCESS_TOKEN: ${GOOGLE_ACCESS_TOKEN:-}
     GOOGLE_CLOUD_PROJECT: ${GOOGLE_CLOUD_PROJECT:-}
-    # ElevenLabs speech and music through the SDK: the user's own key, taken from their environment, never stored (see CLAUDE.md).
+    # ElevenLabs speech and music through the SDK: the user's own key, taken from their environment, never stored (see the remix-voices skill).
     ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
 
 services:

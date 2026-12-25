@@ -172,11 +172,11 @@ def client():
     """The SDK's client, made once from the key in the environment."""
     if "client" not in _cache:
         if not api_key():
-            raise ElevenLabsError(f"no ElevenLabs API key: set {KEY_ENV} in your own environment (see CLAUDE.md, 'ElevenLabs')")
+            raise ElevenLabsError(f"no ElevenLabs API key: set {KEY_ENV} in your own environment (see the remix-voices skill)")
         try:
             from elevenlabs.client import ElevenLabs
         except ImportError:
-            raise ElevenLabsError("the elevenlabs package is not installed in this image: run `docker compose build` (see CLAUDE.md)") from None
+            raise ElevenLabsError("the elevenlabs package is not installed in this image: run `docker compose build`") from None
         _cache["client"] = ElevenLabs(api_key=api_key())
     return _cache["client"]
 

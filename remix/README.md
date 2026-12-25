@@ -23,6 +23,8 @@ There is also a local web app (`start-web.cmd`, then http://localhost:8765) that
 
 ## Running it
 
+Remix lives in `remix/` inside [AI Video Toolkit](../README.md); it began as its own repository and its history came with it. Run the commands below from this folder, or from the repository root with `-f remix/compose.yaml`. Agent instructions for each feature are skills in [`.claude/skills/`](../.claude/skills).
+
 Requirements: Docker. For the paid steps, the Google Cloud CLI signed in to a project with the Agent Platform API enabled. An NVIDIA GPU is optional.
 
 ```bash
@@ -31,6 +33,8 @@ docker compose run --rm remix decompose inbox/<file>
 docker compose run --rm remix list
 docker compose run --rm --entrypoint pytest remix -q /app/tests
 ```
+
+Without Docker, the tests need only `requirements-test.txt` and ffmpeg: `PYTHONPATH=src python -m pytest -q`.
 
 `./src` and `./tests` are bind-mounted, so code changes apply without a rebuild. Videos go in `inbox/`; everything made from them lands in `projects/<slug>/`. Neither folder is part of this repository.
 
@@ -55,7 +59,7 @@ docker compose -f compose.yaml -f compose.gpu.yaml run --rm remix decompose inbo
 - **One script.** `lines.json` is the single source for voices, captions and the picture. Each part records the script it was made from; a mismatch is refused or regenerated.
 - **Sync.** Line slots are anchored to where the original speech really is (measured on the speech stem, not taken from transcript stamps). A line's first word is placed on that onset and its tempo changed by at most 12 percent to end with it; lines that do not fit are spoken again at another pace. The check measures every line against the original utterance and fails a video whose voices start or stop away from where the mouths move. Each shot's prompt names who speaks, in which seconds, and who keeps their mouth closed.
 - **Checked before handover.** Every command that makes a remix video runs the check and exits with a distinct code when it fails. For a regenerated picture the check writes frame sheets that must be read before it can pass.
-- **Voices.** Stock voices only. No voice cloning and no lip-sync models.
+- **Voices.** Gemini offers Google's stock voices. With ElevenLabs, any voice in your account works, including your own cloned ones; use a real person's voice only with their consent. No lip-sync models.
 
 ## Layout
 

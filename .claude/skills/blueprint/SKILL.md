@@ -7,12 +7,14 @@ description: Write the blueprint for a decomposed Remix video - themes, tone, st
 
 The blueprint is the structured description every remix starts from. Code measures what can be measured; you supply what needs eyes and judgment.
 
+Run these from the repository root. Paths below such as `overview.md` and `shots/` are inside `remix/projects/<slug>/`.
+
 ## Steps
 
-1. `docker compose run --rm remix blueprint init <slug>` writes `projects/<slug>/blueprint.json` with shot timings, the words spoken in each shot, and measured metrics. Everything else is empty.
+1. `docker compose -f remix/compose.yaml run --rm remix blueprint init <slug>` writes `remix/projects/<slug>/blueprint.json` with shot timings, the words spoken in each shot, and measured metrics. Everything else is empty.
 2. Read `overview.md`, then **every** contact sheet in `shots/sheets/` (tiles are labeled `S<shot> <time>`). Open a keyframe from `shots/keyframes/` at full size whenever a tile is too small to read text or judge detail.
 3. Fill in the empty fields of `blueprint.json`. Each shot needs only `index` plus the fields you write: `check` restores `start`, `end`, `spoken` and `metrics` from the measurements, so rewriting the whole file is safe.
-4. `docker compose run --rm remix blueprint check <slug>` lists anything unfinished. Fix it and rerun until it reports the blueprint complete; it then renders `blueprint.md`.
+4. `docker compose -f remix/compose.yaml run --rm remix blueprint check <slug>` lists anything unfinished. Fix it and rerun until it reports the blueprint complete; it then renders `blueprint.md`.
 
 ## What goes in each field
 

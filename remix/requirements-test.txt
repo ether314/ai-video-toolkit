@@ -1,0 +1,10 @@
+# What the tests need: requirements.txt and requirements-extra.txt without the model stack (PyTorch, Demucs,
+# faster-whisper), which the tests stand in for. Keep the version bounds the same as theirs.
+numpy>=2.0,<2.3
+soundfile>=0.12
+scenedetect[opencv-headless]>=0.6.4,<0.7
+pillow>=10
+pyyaml>=6
+typer>=0.12
+pytest>=8
+elevenlabs>=2.0,<3

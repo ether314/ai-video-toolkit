@@ -39,7 +39,7 @@ def settings() -> tuple[str, str]:
     if not token or not project:
         raise GoogleError(
             "GOOGLE_ACCESS_TOKEN and GOOGLE_CLOUD_PROJECT are not set in the container; "
-            "CLAUDE.md shows how to pass them from gcloud"
+            "the remix-cost skill shows how to pass them from gcloud"
         )
     return token, project
 
