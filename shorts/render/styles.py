@@ -82,12 +82,25 @@ def wrap(words: list[str], font, width: float) -> list[list[int]]:
     return lines
 
 
+def balanced(words: list[str], font, width: float) -> list[list[int]]:
+    """As few lines as wrap() needs, of much the same length, so no word is left alone under a full line."""
+    lines = wrap(words, font, width)
+    low, high = 0.0, width
+    while high - low > 2:
+        middle = (low + high) / 2
+        if len(wrap(words, font, middle)) > len(lines):
+            low = middle
+        else:
+            high = middle
+    return wrap(words, font, high)
+
+
 def _block(words: list[str], font, size: int, width: float, fill, stroke: int = 0):
     """The words wrapped and centered, cut close around the ink, as (RGBA image, box of each word in it). The
     layout does not depend on `fill`, so two colors of the same words lie exactly on each other."""
     from PIL import Image, ImageDraw
 
-    lines = wrap(words, font, width - 2 * stroke)
+    lines = balanced(words, font, width - 2 * stroke)
     step, margin = round(size * 1.2), size // 2 + stroke
     widest = max(font.getlength(" ".join(words[i] for i in line)) for line in lines)
     canvas = (int(widest) + 2 * margin, step * len(lines) + 2 * margin)

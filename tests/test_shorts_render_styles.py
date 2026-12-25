@@ -141,6 +141,15 @@ class Captions(unittest.TestCase):
         long = ["extraordinarily", "complicated", "vocabulary"]
         self.assertEqual([len(page) for page in styles.phrases(long)], [2, 1])
 
+    def test_no_word_is_left_alone_under_a_full_line(self):
+        class Font:
+            def getlength(self, text):
+                return 10 * len(text)
+
+        words = "this word is being said".split()
+        self.assertEqual(styles.wrap(words, Font(), 200), [[0, 1, 2, 3], [4]])
+        self.assertEqual(styles.balanced(words, Font(), 200), [[0, 1], [2, 3, 4]])
+
     def test_without_word_times_the_words_share_the_time_evenly(self):
         said = Text("ALPHA BRAVO", 1.0, 2.0, style="karaoke")
         self.assertEqual(len(yellow(drawn(said, 1.0))), 0)
