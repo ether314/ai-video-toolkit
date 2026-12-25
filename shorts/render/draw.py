@@ -16,9 +16,11 @@ clip keeps running underneath, so no time is added or lost. "flash" needs no ear
 before it comes in by a cut, and the first frame of the video is never a flash.
 
 Texts are drawn with Pillow inside the platform's strict safe zone (shorts/data/platforms.json). The position
-picks the height inside the zone; long text wraps and then shrinks until it fits. Style "box" (always used for
-the "cta" role) puts a dark panel behind the letters. With `words` ([word, start, end], times in the finished
-video) the words are shown together and the one being said is colored. Emoji are left out, as a text font draws
+picks the height inside the zone; long text wraps and then shrinks until it fits. Style "box" (also what "default"
+becomes for the "cta" role) puts a dark panel behind the letters; "default" otherwise outlines them. With `words`
+([word, start, end], times in the finished video) these two show the words together and color the one being said.
+The other named styles (word pop, karaoke, hook card, rank badge, timer, chips) are in styles.py and draw a cta
+their own way; a style that is not registered there is an error. Emoji are left out, as a text font draws
 them as boxes; any other character the font has no glyph for is an error (EDIT_FONT picks another font). Words are
 placed from left to right, so right-to-left text (Hebrew, Arabic) is refused.
 
@@ -37,6 +39,8 @@ import numpy as np
 from editkit.footage import literal_name
 from shorts.assets import kind_of
 from shorts.media import Media
+from shorts.render import styles
+from shorts.render.styles import HIGHLIGHT
 from shorts.timeline import Timeline
 
 ZOOM = 1.15                  # how far a zoom goes, and how tight a pan is framed
@@ -45,7 +49,6 @@ BLUR_DIM = 0.6               # brightness of the blurred copy behind a "blur" fi
 TRANSITION_S = {"fade": 0.3, "flash": 0.25, "slide": 0.25, "wipe": 0.3, "zoom": 0.25}
 SIZES = {"hook": 104, "title": 92, "caption": 68, "cta": 68, "label": 50}     # letter height on 1080 wide
 HEIGHTS = {"top": 0.0, "upper": 0.25, "center": 0.5, "lower": 0.75, "bottom": 1.0}
-HIGHLIGHT = (255, 220, 40, 255)
 _FULL = (0.0, 0.0, 1.0, 1.0)
 _SLACK = 0.02
 _SHORT_S = 0.5               # a damaged source missing more than this much of a clip is not drawn
@@ -320,22 +323,13 @@ def _missing_glyphs(words: list[str], font_file: str | None) -> list[str]:
 def _letters(words: list[str], lit: int | None, size: int, limit: tuple[int, int], boxed: bool,
              font_file: str | None) -> np.ndarray:
     """The words wrapped to fit `limit`, as BGRA cut close around the ink."""
-    from PIL import Image, ImageDraw, ImageFont
-
-    def load(points: int):
-        return ImageFont.truetype(font_file, points) if font_file else ImageFont.load_default(points)
+    from PIL import Image, ImageDraw
 
     while True:
-        font = load(size)
+        font = styles.load_font(font_file, size)
         stroke = 0 if boxed else max(1, round(size / 14))
         pad = round(size * 0.35) if boxed else stroke + 1
-        lines: list[list[int]] = []
-        for i, word in enumerate(words):
-            joined = " ".join(words[j] for j in [*lines[-1], i]) if lines else word
-            if lines and font.getlength(joined) <= limit[0] - 2 * pad:
-                lines[-1].append(i)
-            else:
-                lines.append([i])
+        lines = styles.wrap(words, font, limit[0] - 2 * pad)
         step = round(size * 1.2)
         widest = max(font.getlength(" ".join(words[i] for i in line)) for line in lines)
         canvas = (int(widest) + 2 * pad + size, step * len(lines) + 2 * pad + size)
@@ -400,9 +394,20 @@ class _Text:
         self.boxed = text.style == "box" or text.role == "cta"
         self.height = HEIGHTS[text.position]
         self.drawn: dict = {}
+        self.styled = None
+        if text.style not in ("default", "box"):
+            if text.style not in styles.STYLES:
+                raise ValueError(f"unknown text style {text.style!r}; there are: "
+                                 f"{', '.join(['default', 'box', *styles.STYLES])}")
+            self.styled = styles.STYLES[text.style](styles.Job(
+                self.words, self.times, self.first / fps, (self.last - self.first) / fps, self.size, self.zone,
+                self.height, self.font))
 
     def draw(self, canvas: np.ndarray, number: int) -> None:
         now = number / self.fps
+        if self.styled is not None:
+            self.styled.draw(canvas, now)
+            return
         lit = next((i for i, (start, end) in enumerate(self.times) if start <= now < end), None)
         left, top, right, bottom = self.zone
         if lit not in self.drawn:
