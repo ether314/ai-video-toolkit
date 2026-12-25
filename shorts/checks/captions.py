@@ -5,8 +5,10 @@ Where the words come from. When the video's meta has a timeline with texts, thos
 and when is taken from the plan, and only reading speed and time on screen need no model. Otherwise, and for
 everything that is measured in the picture, the text is found and read by shorts/vision/text.py (skipped, never
 passed, when a model is missing). With a plan, size and contrast judge only the writing in the frames that reads
-as one of its texts, so a sign in the footage is not judged; without one, every readable text seen in two samples
-in a row is.
+as one of its texts, so a sign in the footage is not judged. Without one, the checks cannot tell a caption from
+writing in the footage, so size, contrast, reading speed and time on screen only warn, and only judge writing
+with at least two letters (a clock or a counter is not a caption); size and contrast also need it in two samples
+in a row, in a box at least 1.5% of the frame high.
 
 How things are measured, all of it estimates:
 - Letter height (px on a 1080 wide frame): the height of the separate shapes of ink in a text's box, the tall ones
@@ -15,7 +17,7 @@ How things are measured, all of it estimates:
   where there is one.
 - Time on screen without a plan: frames are compared 8 times a second against the letters as they were read. Text
   is only found when one of the two samples a second shows it, and a fade or a flash over the text shortens what is
-  measured, so without a plan reading speed and time on screen only warn.
+  measured.
 
 Coverage compares the words heard in the sound, transcribed by faster-whisper tiny.en (English only, word
 timestamps), with the captions on screen at that moment. Only a model already on this computer is used: nothing is
@@ -59,6 +61,7 @@ UNSURE, GARBLE_HEIGHT = 0.6, 0.02
 
 READABLE = 0.5              # the reader's confidence below which what it read is not taken as the words
 LEAST_HEIGHT = 0.008        # of the frame height: smaller boxes are specks, not writing
+UNPLANNED_HEIGHT = 0.015    # the same without a plan, where smaller writing is taken to be part of the footage
 TIME_FPS, TIME_WIDTH = 8.0, 270
 SAME_GRAY = 48              # how far a pixel of a letter may move and still be the letter
 PLAN_SLACK = 0.25           # seconds a sample may fall outside a planned text's time and still show it
@@ -143,6 +146,11 @@ class Hit:
 
 def _readable(hit: Hit) -> bool:
     return hit.score >= READABLE and sum(c.isalnum() for c in hit.text) >= 2
+
+
+def _wordy(value: str) -> bool:
+    """Whether writing found without a plan can be a caption: a clock or a counter is not."""
+    return sum(c.isalpha() for c in value) >= 2
 
 
 def _iou(one: tuple, other: tuple) -> float:
@@ -286,15 +294,17 @@ def _captions(media):
             hits = [hit for hit in hits
                     if any(shown.start - PLAN_SLACK <= hit.time <= shown.end + PLAN_SLACK
                            and _holds(shown.text, hit.text) for shown in planned)]
-        elif len(hits) < 2:
-            continue
+        else:
+            hits = [hit for hit in hits if _wordy(hit.text) and hit.box[3] - hit.box[1] >= UNPLANNED_HEIGHT]
+            if len(hits) < 2:
+                continue
         if hits:
             found.append(hits)
     if found:
         return samples, found
     if planned:
         return "none of the plan's texts could be read in the sampled frames"
-    return "no readable text was found in two samples in a row"
+    return "no readable words were found in two samples in a row"
 
 
 def _measured(media, measure):
@@ -335,7 +345,7 @@ def size(media):
     expected = f"letters at least {least:g} px high on a 1080 wide frame"
     if pixels >= least:
         return passed(measured=round(pixels), expected=expected)
-    result = failed if pixels < bad else warned
+    result = failed if pixels < bad and _planned(media) else warned
     return result(f"letters are about {pixels:.0f} px high at {time:.1f}s: {words[:40]!r}", measured=round(pixels),
                   expected=expected)
 
@@ -352,7 +362,7 @@ def contrast(media):
     expected = f"a contrast of at least {least:g}:1 with the outline, box or background"
     if ratio >= least:
         return passed(measured=round(ratio, 2), expected=expected)
-    result = failed if ratio < bad else warned
+    result = failed if ratio < bad and _planned(media) else warned
     return result(f"text has a contrast of only {ratio:.1f}:1 at {time:.1f}s: {words[:40]!r}",
                   measured=round(ratio, 2), expected=expected)
 
@@ -424,6 +434,12 @@ def _timed(media):
     return _on_screen(media), False
 
 
+def _judged(media):
+    """(captions, planned) whose time can be judged."""
+    captions, planned = _timed(media)
+    return (captions if planned else [shown for shown in captions if _wordy(shown.text)]), planned
+
+
 def _together(captions: list) -> list:
     """Texts that come and go together are read as one: the lines of one caption."""
     groups: list[Shown] = []
@@ -440,7 +456,7 @@ def _together(captions: list) -> list:
 @check("text.reading_speed", category="text", summary="Captions stay long enough to be read through")
 @_with_models
 def reading_speed(media):
-    captions, planned = _timed(media)
+    captions, planned = _judged(media)
     if not captions:
         return skipped("no readable text was found in the sampled frames")
     most = media.spec.get("text.reading_speed", "max_cps", MAX_CPS)
@@ -458,7 +474,7 @@ def reading_speed(media):
 @check("text.on_screen_time", category="text", summary="No text only flashes past")
 @_with_models
 def on_screen_time(media):
-    captions, planned = _timed(media)
+    captions, planned = _judged(media)
     if not captions:
         return skipped("no readable text was found in the sampled frames")
     least = media.spec.get("text.on_screen_time", "min_s", MIN_S)
@@ -617,7 +633,7 @@ def garbled(media):
         best = _best(track)
         height, width = samples[best.index].image.shape[:2]
         left, top, right, bottom = best.box
-        if len(track) < 2 or bottom - top < least or sum(c.isalnum() for c in best.text) < 3:
+        if len(track) < 2 or bottom - top < least or not _wordy(best.text) or sum(c.isalnum() for c in best.text) < 3:
             continue
         judged += 1
         if any(_holds(shown.text, best.text) for shown in planned) and best.score >= sure:

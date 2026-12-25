@@ -176,25 +176,28 @@ class SizeAndContrastTest(Base):
     def test_small_letters_warn_and_tiny_letters_fail(self):
         small = self.result(SIZE, self.video(Writing("HELLO WORLD", points=23)))
         self.assertEqual(small.status, "warn", small)
-        tiny = self.result(SIZE, self.video(Writing("HELLO WORLD", points=14)))
+        tiny = self.result(SIZE, self.video(Writing("HELLO WORLD", points=14)), plan(("HELLO WORLD", 0, 3)))
         self.assertEqual(tiny.status, "fail", tiny)
         self.assertLess(tiny.measured, 28)
         self.assertIn("'HELLO WORLD'", tiny.message)
 
     def test_the_smallest_of_several_texts_is_reported(self):
-        result = self.result(SIZE, self.video(Writing("HELLO WORLD"), Writing("SMALL PRINT", points=14, y=700)))
+        result = self.result(SIZE, self.video(Writing("HELLO WORLD"), Writing("SMALL PRINT", points=14, y=700)),
+                             plan(("HELLO WORLD", 0, 3), ("SMALL PRINT", 0, 3)))
         self.assertEqual(result.status, "fail", result)
         self.assertIn("SMALL PRINT", result.message)
 
     def test_faint_letters_fail_and_dim_ones_warn(self):
-        faint = self.result(CONTRAST, self.video(Writing("HELLO WORLD", fill=(112, 112, 112), stroke=None)))
+        meta = plan(("HELLO WORLD", 0, 3))
+        faint = self.result(CONTRAST, self.video(Writing("HELLO WORLD", fill=(112, 112, 112), stroke=None)), meta)
         self.assertEqual(faint.status, "fail", faint)
         self.assertLess(faint.measured, 3)
-        dim = self.result(CONTRAST, self.video(Writing("HELLO WORLD", fill=(147, 147, 147), stroke=None)))
+        dim = self.result(CONTRAST, self.video(Writing("HELLO WORLD", fill=(147, 147, 147), stroke=None)), meta)
         self.assertEqual(dim.status, "warn", dim)
 
     def test_white_letters_need_an_outline_on_a_light_picture(self):
-        bare = self.result(CONTRAST, self.video(Writing("HELLO WORLD", stroke=None), background=(208, 208, 208)))
+        bare = self.result(CONTRAST, self.video(Writing("HELLO WORLD", stroke=None), background=(208, 208, 208)),
+                           plan(("HELLO WORLD", 0, 3)))
         self.assertEqual(bare.status, "fail", bare)
         outlined = self.result(CONTRAST, self.video(Writing("HELLO WORLD"), background=(208, 208, 208)))
         self.assertEqual(outlined.status, "pass", outlined)
@@ -202,7 +205,7 @@ class SizeAndContrastTest(Base):
     def test_with_a_plan_other_writing_in_the_picture_is_not_judged(self):
         video = self.video(Writing("HELLO WORLD"), Writing("SHOP SIGN", points=14, y=700))
         self.assertEqual(self.result(SIZE, video, plan(("HELLO WORLD", 0, 3))).status, "pass")
-        self.assertEqual(self.result(SIZE, video).status, "fail")
+        self.assertEqual(self.result(SIZE, video).status, "warn")      # no plan: a sign looks like a caption
 
     def test_a_plan_whose_texts_are_not_found_is_skipped(self):
         result = self.result(SIZE, self.video(Writing("SHOP SIGN")), plan(("HELLO WORLD", 0, 3)))
@@ -212,6 +215,13 @@ class SizeAndContrastTest(Base):
         for ident in (SIZE, CONTRAST):
             result = self.result(ident, self.video(Writing("HELLO", 1.0, 1.4, points=14)))
             self.assertEqual(result.status, "skip", result)
+
+    def test_without_a_plan_numbers_and_specks_are_not_captions(self):
+        for writing in (Writing("00:07.733", points=23), Writing("HELLO", points=9)):
+            video = self.video(writing)
+            for ident in (SIZE, CONTRAST):
+                result = self.result(ident, video)
+                self.assertEqual(result.status, "skip", (writing.words, result))
 
     def test_no_text_is_skipped(self):
         video = self.video()
