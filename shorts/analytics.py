@@ -6,13 +6,15 @@ Exports   CSV files downloaded by hand from TikTok Studio, YouTube Studio or Met
           in docs/research/platforms.md section 6). Nothing is fetched. Headers are matched by alias, in English;
           a column that is not known is reported, never guessed at (`--column` names one). A value that cannot be
           read is reported and left out. Slashed dates are read as month/day/year unless one in the same file can
-          only be day/month/year. A daily overview (one row per day, not per video) is left out.
+          only be day/month/year. A daily overview (one row per day, not per video) is left out, and so is an export with
+          a `Date` column that repeats a video over several dates.
 Join      A row is a kit's when its title or caption is the kit's (whole, or cut short, or with more added after
           it) and it was not published before the kit was made. Among several, the day recorded by
           `shorts.py delivered add` decides; if that does not, the row stays unjoined (`--link` says which).
 Ranking   Per platform, two numbers per video: retention (average percentage viewed, else average watch time over
           the video's length) and shares per view. Each becomes a percentile among the account's own videos in the
           exports; the score is the mean of the percentiles a video has. Nobody publishes benchmarks, so none is used.
+          A YouTube video known to be longer than a Short (SHORT_MAX seconds) is not ranked among the Shorts.
 
 MIN_VIEWS, MIN_VIDEOS, CUT_TEXT and SLACK_DAYS are guesses, not platform rules. The first two have options.
 """
@@ -37,6 +39,7 @@ MIN_VIEWS = 100          # below this a share rate or a retention figure is most
 MIN_VIDEOS = 5           # fewer values than this give no percentile
 CUT_TEXT = 25            # characters: the shortest beginning that may stand for a whole title or caption
 SLACK_DAYS = 1           # time zones: an export's day may differ from the local one by this much
+SHORT_MAX = 180          # seconds: a longer YouTube video is not a Short
 
 ALIASES = {
     "id": ("content", "post id", "video id", "media id", "id"),
@@ -172,7 +175,7 @@ class Video:
 @dataclass
 class Export:
     path: Path
-    platform: str
+    platform: str | None                          # None only for a left-out file that does not tell
     videos: list
     unknown: list                                 # column names that were not understood
     notes: list
@@ -231,10 +234,11 @@ def read_export(path: str | Path, platform: str | None = None, columns: dict | N
         elif header:
             unknown.append(names[i])
     platform = platform or _platform(headers, rows, where.get("link", []))
-    if not platform:
-        raise ValueError(f"cannot tell which platform {path.name} is from: say --platform {'|'.join(PLATFORMS)}")
+    unsure = f"cannot tell which platform {path.name} is from: say --platform {'|'.join(PLATFORMS)}"
     export = Export(path, platform, [], unknown, [])
     if not any(name in where for name in ("id", "link", "title", "caption")):
+        if not platform and "day" not in where:
+            raise ValueError(unsure)
         export.notes.append("left out: no column names a video (a daily overview is not a per-video export)")
         return export
 
@@ -271,11 +275,27 @@ def read_export(path: str | Path, platform: str | None = None, columns: dict | N
                 break
         if any(video.get(name) for name in ("id", "link", "title", "caption")):
             export.videos.append(video)
+    if _per_day(export.videos):
+        export.videos = []
+        export.notes.append("left out: a video is on several dates (a daily overview is not a per-video export)")
+        return export
+    if not platform:
+        raise ValueError(unsure)
     export.notes += [f"{len(found)} value(s) in {names[i]!r} could not be read and were left out "
                      f"(first: {found[0][:40]!r})" for i, found in sorted(unread.items())]
     if not export.videos:
         export.notes.append("no video rows")
     return export
+
+
+def _per_day(videos: list[Video]) -> bool:
+    """Is one video on rows of different `Date`s: a row per video per day, not per video?"""
+    days: dict = {}
+    for video in videos:
+        key = video.get("id") or video.get("link") or video.get("title")
+        if key and video.get("day"):
+            days.setdefault(key, set()).add(video.get("day"))
+    return any(len(found) > 1 for found in days.values())
 
 
 def merge(exports: list[Export]) -> list[Video]:
@@ -441,6 +461,9 @@ def rank(videos: list[Video], min_views: int = MIN_VIEWS, min_videos: int = MIN_
     cache: dict = {}
     for video in videos:
         views = video.get("views")
+        if video.platform == "shorts" and (_length(video, cache) or 0) > SHORT_MAX:
+            video.why_not = "longer than a Short"
+            continue
         if not views:
             video.why_not = "no view count"
             continue
@@ -495,7 +518,7 @@ def report(exports: list[Export], videos: list[Video], notes: list[str]) -> str:
              "percentiles known for a video; a video with one of the two is ranked on that one.", "",
              "## Files read", ""]
     for export in exports:
-        lines.append(f"- {export.path.name}: {export.platform}, {len(export.videos)} video row(s)")
+        lines.append(f"- {export.path.name}: {export.platform or 'unknown platform'}, {len(export.videos)} video row(s)")
         if export.unknown:
             lines.append(f"  - unknown columns, not used: {', '.join(map(_cell, export.unknown))}")
         lines += [f"  - {note}" for note in export.notes]

@@ -99,6 +99,26 @@ class Parsers(Folder):
         self.assertEqual(export.videos, [])
         self.assertIn("daily overview", export.notes[0])
 
+    def test_a_daily_overview_needs_no_platform(self):
+        good = self.csv("y.csv", YOUTUBE + "abc,Rain,2026-12-01,30,500,,50,1\n")
+        overview = self.csv("o.csv", "Date,Video Views,Profile Views,Shares\n2026-12-01,50,2,1\n")
+        code, said = self.run_cli(good, overview, "--kits", self.folder / "none", "--min-videos", "1",
+                                  "-o", self.folder / "out")
+        self.assertEqual(code, 0, said)
+        self.assertIn("o.csv: unknown platform, 0 video row(s)", said)
+        self.assertIn("daily overview", said)
+
+    def test_a_row_per_video_per_day_is_not_videos(self):
+        for name, head in (("a.csv", "Date,Content,Video title,Views\n"),           # no platform can be told
+                           ("b.csv", "Date,Content,Video title,Video publish time,Views\n")):
+            extra = ",2026-11-01" if name == "b.csv" else ""
+            rows = "".join(f"2026-12-0{day},abc,Rain{extra},200\n" for day in (1, 2))
+            export = analytics.read_export(self.csv(name, head + rows))
+            self.assertEqual(export.videos, [])
+            self.assertIn("daily overview", export.notes[0])
+        dated = self.csv("c.csv", "Date,Content,Video title,Views\n2026-12-01,a,One,200\n2026-12-02,b,Two,200\n")
+        self.assertEqual(len(analytics.read_export(dated, "shorts").videos), 2)
+
     def test_overlapping_exports_are_one_video(self):
         old = self.csv("a.csv", YOUTUBE + "abc,Rain,2026-12-01,30,100,,50,1\n")
         new = self.csv("b.csv", YOUTUBE + "abc,Rain,2026-12-01,30,300,,60,4\n")
@@ -171,6 +191,14 @@ class Ranking(Folder):
         self.assertEqual((best.score, best.percentiles), (90, {"retention": 90, "share_rate": 90}))
         self.assertEqual((tiny.score, tiny.why_not), (None, "9 views, fewer than 100"))
         self.assertEqual(analytics.percentile(2, [1, 2, 2, 3]), 50)
+
+    def test_a_long_youtube_video_is_not_ranked_among_shorts(self):
+        rows = "long,Talk,2026-12-01,600,1000,,99,50\nedge,Edge,2026-12-01,180,1000,,10,1\n"
+        export = analytics.read_export(self.csv("y.csv", self.rows(4) + rows))
+        analytics.rank(export.videos)
+        long, edge = export.videos[4:]
+        self.assertEqual((long.score, long.why_not), (None, "longer than a Short"))
+        self.assertEqual(edge.percentiles["retention"], 10)
 
     def test_too_few_videos_is_skipped_not_passed(self):
         code, said = self.run_cli(self.csv("y.csv", self.rows(3)), "--kits", self.folder / "none")
