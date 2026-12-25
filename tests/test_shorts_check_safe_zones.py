@@ -66,7 +66,8 @@ class Session:
             picture = data[0].transpose(1, 2, 0) * text.STD + text.MEAN
             bright = (picture[:, :, 1] > 0.8) & (picture[:, :, 2] > 0.8)       # white or yellow
             return [bright.astype(np.float32)[None, None]]
-        white = np.median((data[0, 0, 24] + 1) / 2) > 0.5                      # blue along the middle row
+        row = data[0, 0, 24]                                                   # blue along the middle row
+        white = np.median(row[row != 0]) > 0                                   # without the padding
         chances = np.zeros((1, 6, 10), np.float32)                             # blank, 8 listed, space
         chances[0, :, 0] = 1.0
         for step, index in ((1, 1), (2, 1), (4, 2)):                           # H H (blank) I reads as HI
