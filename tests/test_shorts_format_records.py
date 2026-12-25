@@ -46,10 +46,10 @@ class Base(unittest.TestCase):
             return make("_test", assets)
 
 
-def draw_all(assets, options, **meta):
-    photos = [a for a in assets if a.kind == "image"]
+def draw_all(given, options, **meta):
+    photos = [a for a in given if a.kind == "image"]
     return Timeline(clips=[Clip(a.path, i, 1) for i, a in enumerate(photos)],
-                    tracks=[Track(a.path) for a in assets if a.kind == "audio"], meta=dict(meta))
+                    tracks=[Track(a.path) for a in given if a.kind == "audio"], meta=dict(meta))
 
 
 class RecordsTest(Base):
