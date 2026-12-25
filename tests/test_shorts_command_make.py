@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -126,8 +127,9 @@ class Command(Base):
                          (FORMAT, "Three Colors!", "tiktok", 0))
         self.assertEqual(len(meta["timeline"]["clips"]), 3)
         self.assertIs(meta["ai_generated"], True)           # one picture's sidecar says so
-        self.assertEqual(meta["credits"], [{"file": "b.png", "source": "local", "license": "CC0",
-                                            "credit": "A. Maker"}])
+        self.assertEqual(meta["credits"], [{"path": str(self.media / "b.png"), "source": "local", "license": "CC0",
+                                            "credit": "A. Maker", "ai_generated": True}])
+        self.assertNotIn("ai_disclosure", meta)             # never promised for the person who posts
         report = self.read("three-colors-s0.report.json")
         self.assertEqual((report["verdict"], report["platform"]), ("pass", "tiktok"))
         self.assertEqual(Path(report["path"]), self.out / "three-colors-s0.mp4")
@@ -156,6 +158,58 @@ class Command(Base):
         code, printed = self.make("--library", str(self.library))     # asked for, and not there
         self.assertEqual(code, 2)
         self.assertIn("catalog.json", printed)
+
+
+    def test_ai_disclosure_is_recorded_only_when_asked_for(self):
+        self.stand_ins([_check("test.told", lambda media: passed() if media.meta.get("ai_disclosure") is True
+                               else failed("not disclosed"))])
+        self.assertEqual(self.make("--title", "quiet", "--ai")[0], 1)
+        code, printed = self.make("--title", "told", "--ai", "--ai-disclosure")
+        self.assertEqual(code, 0, printed)
+        self.assertIs(self.read("told-s0.meta.json")["ai_disclosure"], True)
+
+
+class Links(Base):
+    def setUp(self):
+        super().setUp()
+        self.stand_ins([_check("test.ok", lambda media: passed())])
+        self.store, self.given = self.out / "store", self.out / "given"
+        self.store.mkdir(parents=True)
+        self.given.mkdir()
+        self.made = self.out / "made"
+
+    def used(self, *extra):
+        code, printed = self.make("--title", "linked", *extra, assets=[self.given], out=self.made)
+        self.assertEqual(code, 0, printed)
+        return json.loads((self.made / "linked-s0.meta.json").read_text(encoding="utf-8"))
+
+    def test_details_beside_a_link_and_beside_its_target_are_both_read(self):
+        shutil.copy(self.media / "a.png", self.store / "0f3a")          # no extension: the link's name has it
+        (self.given / "x.png").symlink_to(self.store / "0f3a")
+        (self.given / "x.meta.json").write_text(json.dumps({"credit": "A. Maker", "license": "CC-BY"}),
+                                                encoding="utf-8")
+        (self.store / "0f3a.meta.json").write_text(json.dumps({"ai_generated": True, "url": "https://example.org/x"}),
+                                                   encoding="utf-8")
+        meta = self.used("--not-ai")
+        self.assertIs(meta["ai_generated"], True)
+        self.assertEqual(meta["credits"], [{"path": str(self.given / "x.png"), "source": "local", "license": "CC-BY",
+                                            "credit": "A. Maker", "url": "https://example.org/x",
+                                            "ai_generated": True}])
+
+    def test_linked_folders_are_searched_once(self):
+        shutil.copy(self.media / "a.png", self.store / "z.png")
+        (self.given / "sub").symlink_to(self.store, target_is_directory=True)
+        (self.given / "again").symlink_to(self.store, target_is_directory=True)
+        (self.store / "up").symlink_to(self.given, target_is_directory=True)
+        self.assertEqual(len(self.used()["timeline"]["clips"]), 1)
+
+    def test_details_beside_a_link_are_never_written_over(self):
+        (self.given / "me-s0.png").symlink_to(self.media / "a.png")
+        (self.given / "me-s0.meta.json").write_text('{"credit": "mine"}', encoding="utf-8")
+        code, printed = self.make("--title", "me", assets=[self.given], out=self.given)
+        self.assertEqual(code, 2, printed)
+        self.assertIn("would overwrite", printed)
+        self.assertEqual((self.given / "me-s0.meta.json").read_text(encoding="utf-8"), '{"credit": "mine"}')
 
 
 class CheckAndFix(Base):
@@ -201,6 +255,18 @@ class Variants(Base):
         firsts = [Path(self.read(f"v-s{seed}.meta.json")["timeline"]["clips"][0]["src"]).name for seed in (4, 5, 6)]
         self.assertEqual(firsts, ["b.png", "c.png", "a.png"])
         self.assertEqual(len(list(self.out.glob("*.mp4"))), 3)
+
+    def test_a_seed_that_breaks_does_not_lose_the_others(self):
+        def build(assets, options):
+            if options["seed"] == 1:
+                raise TypeError("broken for this seed")
+            return _build(assets, options)
+
+        with mock.patch.dict(formats._items, {FORMAT: Format(FORMAT, "stand-in", build, ("image",))}):
+            code, printed = self.make("--variants", "3", "--title", "v")
+        self.assertEqual(code, 2, printed)
+        self.assertIn("error: seed 1: TypeError: broken for this seed", printed)
+        self.assertEqual(sorted(p.name for p in self.out.glob("*.mp4")), ["v-s0.mp4", "v-s2.mp4"])
 
     def test_a_seed_that_changes_nothing_is_not_rendered_again(self):
         code, printed = self.make("--variants", "3", "--option", "same=true")
@@ -248,8 +314,9 @@ class Refusals(Base):
 
 class RealChecks(Base):
     def test_the_quality_library_as_it_is_reports_on_the_video(self):
-        code, printed = self.make("--title", "real", "--seconds", "3.2", "--option", "size=[720,1280]",
-                                  "--option", "fps=24")
+        with mock.patch.dict(os.environ, {"SHORTS_OFFLINE": "1"}):      # a check with a model never downloads it
+            code, printed = self.make("--title", "real", "--seconds", "3.2", "--option", "size=[720,1280]",
+                                      "--option", "fps=24")
         self.assertIn(code, (0, 1), printed)
         report = self.read("real-s0.report.json")
         self.assertEqual(code, 1 if report["verdict"] in ("fail", "unchecked") else 0)

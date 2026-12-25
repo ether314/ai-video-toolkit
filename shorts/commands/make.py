@@ -10,11 +10,15 @@ Builds the format's Timeline, renders it, runs the quality checks, tries the fix
 
 <name> is the title (or the format) and the seed. "timeline" in the meta is the plan before any fix changed the file.
 
---assets takes files and folders (searched recursively, hidden ones left out). What is known about each comes
-from its <name>.meta.json and credits.json, as `ingest` reads them, from --ai / --not-ai, and, for a file with the
-same bytes as one in the catalog of --library (default ./library, when it has one), from that record. An AI flag
-that is true anywhere stays true. "ai_generated" in the output's meta is true when anything used is, false only
-when everything used is known not to be, and null otherwise.
+--assets takes files and folders (searched recursively, linked folders too, hidden ones left out). What is known
+about each comes from its <name>.meta.json and credits.json, as `ingest` reads them (beside the name given and, for
+a link, beside the file it leads to), from --ai / --not-ai, and, for a file with the same bytes as one in the catalog
+of --library (default ./library, when it has one), from that record. An AI flag that is true anywhere stays true.
+"ai_generated" in the output's meta is true when anything used is, false only when everything used is known not to
+be, and null otherwise.
+
+--ai-disclosure records "ai_disclosure": true in the meta: you will turn on the platform's AI label when you post.
+It is never set without being asked for, and until then the checks fail a video that uses AI-made material.
 
 --variants N builds seeds --seed, --seed+1, ... A seed whose plan equals an earlier one is not rendered again.
 --option KEY=VALUE hands the format its own options; VALUE is read as JSON when it is JSON, else as text.
@@ -58,6 +62,8 @@ def register(sub):
     ai.add_argument("--ai", dest="ai_generated", action="store_true", default=None, help="the assets are AI-generated")
     ai.add_argument("--not-ai", dest="ai_generated", action="store_false",
                     help="they are not (fills in only what nothing else says)")
+    p.add_argument("--ai-disclosure", action="store_true",
+                   help="you will label the post as AI-made: record that in the meta")
     p.add_argument("-o", "--out", type=Path, help="folder to write into (default: shorts-out/<format>)")
     p.set_defaults(run=run)
 
@@ -81,14 +87,34 @@ def _options(args) -> dict:
     return options
 
 
-def _files(paths: list[Path]) -> list[Path]:
-    """The media files named, folders expanded, each once, in the order given."""
-    files = []
+def _inside(folder: Path) -> list[Path]:
+    """Everything under a folder that is not hidden, linked folders followed, as `ingest` walks it."""
+    def unlisted(error: OSError):       # os.walk would skip the folder without a word
+        print(f"left out: {error.filename}: {error.strerror}")
+
+    found, walked = [], set()           # real folders: a link back up must not loop
+    for here, subfolders, names in os.walk(folder, onerror=unlisted, followlinks=True):
+        real = os.path.realpath(here)
+        if real in walked:
+            subfolders.clear()
+            continue
+        walked.add(real)
+        subfolders[:] = sorted((d for d in subfolders if not d.startswith(".")),     # linked ones last
+                               key=lambda d: (os.path.islink(os.path.join(here, d)), d))
+        found += [Path(here) / name for name in names if not name.startswith(".")]
+    return sorted(found)
+
+
+def _files(paths: list[Path]) -> dict[Path, list[Path]]:
+    """The media files named, folders expanded, in the order given: each file once, with the names it was found
+    under. Links are not followed in those names: a link's name says what it is and may have the details beside it."""
+    found: dict[Path, list[Path]] = {}
     for path in paths:
-        path = path.expanduser()
+        path = path.expanduser().absolute()
+        files = []
         if path.is_dir():
-            for inside in sorted(path.rglob("*")):
-                if any(part.startswith(".") for part in inside.relative_to(path).parts) or not inside.is_file():
+            for inside in _inside(path):
+                if not inside.is_file():
                     continue
                 if kind_of(inside):
                     files.append(inside)
@@ -100,7 +126,21 @@ def _files(paths: list[Path]) -> list[Path]:
             raise ValueError(f"{path.name} is not a video, photo or sound file")
         else:
             files.append(path)
-    return list(dict.fromkeys(file.resolve() for file in files))
+        for file in files:
+            found.setdefault(Path(os.path.realpath(file)), []).append(file)
+    return found
+
+
+def _beside(places: list[Path], ai_generated: bool | None) -> dict:
+    """What the sidecars and credits.json beside these paths say. Earlier paths speak first."""
+    info, *others = [_known_about(place, {"ai_generated": ai_generated}) for place in places]
+    for other in others:
+        for key in ("source", *PROVENANCE):
+            info[key] = info[key] or other[key]
+        if other["ai_generated"] is True or info["ai_generated"] is None:
+            info["ai_generated"] = other["ai_generated"]
+        info["tags"] = sorted({*info["tags"], *other["tags"]})
+    return info
 
 
 def _catalog(folder: Path | None) -> dict:
@@ -117,14 +157,20 @@ def _catalog(folder: Path | None) -> dict:
     return found
 
 
-def load_assets(paths: list[Path], *, library: Path | None = None, ai_generated: bool | None = None) -> list[Asset]:
-    """The files as formats take them, with what is known about each."""
+def load_assets(paths: list[Path], *, library: Path | None = None, ai_generated: bool | None = None,
+                sidecars: set | None = None) -> list[Asset]:
+    """The files as formats take them, with what is known about each. `sidecars`, when given, is filled with
+    every place the details of these files are or would be read from."""
     files = _files(paths)
     catalog = _catalog(library)
     assets = []
-    for file in files:
-        info = _known_about(file, {"ai_generated": ai_generated})
-        digest = sha256(file)
+    for real, names in files.items():
+        places = list(dict.fromkeys((*names, real)))
+        if sidecars is not None:        # in real folders, to compare with where a video is to be written
+            sidecars.update(Path(os.path.realpath(place.parent), place.with_suffix(".meta.json").name)
+                            for place in places)
+        info = _beside(places, ai_generated)
+        digest = sha256(real)
         record = catalog.get(digest)
         if record:
             for key in ("source", *PROVENANCE):
@@ -133,7 +179,7 @@ def load_assets(paths: list[Path], *, library: Path | None = None, ai_generated:
                 info["ai_generated"] = record.ai_generated
             info["tags"] = sorted({*info["tags"], *record.tags})
         info["source"] = info["source"] or "local"
-        assets.append(Asset(str(file), kind_of(file), sha256=digest, **info))
+        assets.append(Asset(str(names[0]), kind_of(names[0]), sha256=digest, **info))
     return assets
 
 
@@ -143,8 +189,8 @@ def _describe(timeline: Timeline, assets: list[Asset], options: dict) -> None:
     meta["platform"], meta["seed"] = options["platform"], options["seed"]
     if options.get("title"):
         meta["title"] = options["title"]
-    known = {asset.path: asset for asset in assets}
-    sources = dict.fromkeys(str(Path(item.src).resolve()) for item in (*timeline.clips, *timeline.tracks))
+    known = {os.path.realpath(asset.path): asset for asset in assets}
+    sources = dict.fromkeys(os.path.realpath(item.src) for item in (*timeline.clips, *timeline.tracks))
     used = [known[src] for src in sources if src in known]
     flags = [asset.ai_generated for asset in used]
     if meta.get("ai_generated") is True or True in flags:
@@ -156,8 +202,10 @@ def _describe(timeline: Timeline, assets: list[Asset], options: dict) -> None:
     credits = list(meta.get("credits") or [])
     for asset in used:
         terms = {key: getattr(asset, key) for key in PROVENANCE if getattr(asset, key)}
-        if terms:
-            credits.append({"file": Path(asset.path).name, "source": asset.source, **terms})
+        if terms:                                       # "path" is what the rights check and post kits read
+            if asset.ai_generated is not None:
+                terms["ai_generated"] = asset.ai_generated
+            credits.append({"path": asset.path, "source": asset.source, **terms})
     if credits:
         meta["credits"] = credits
 
@@ -234,10 +282,9 @@ def run(args) -> int:
         broken = "; ".join(f"{module} did not load: {why}" for module, why in formats.broken.items())
         raise ValueError(f"no format called {args.format!r}; {broken}")
     formats.get(args.format)                       # a wrong name is told before any file is read
-    assets = load_assets(args.assets, library=args.library, ai_generated=args.ai_generated)
+    taken: set[Path] = set()      # a video's .meta.json must not replace the one that holds an asset's credits
+    assets = load_assets(args.assets, library=args.library, ai_generated=args.ai_generated, sidecars=taken)
     out = (args.out or Path("shorts-out") / args.format).expanduser().resolve()
-    # a video's .meta.json must not replace the one that holds an asset's credits
-    taken = {Path(asset.path).with_suffix(".meta.json") for asset in assets}
 
     plans: dict[str, int] = {}
     codes = []
@@ -250,13 +297,15 @@ def run(args) -> int:
                 continue
             timeline.meta.setdefault("format", args.format)
             _describe(timeline, assets, {**options, "seed": seed})
+            if args.ai_disclosure:
+                timeline.meta["ai_disclosure"] = True
             dest = out / f"{_name(timeline.meta.get('title'), args.format)}-s{seed}.mp4"
             if dest.with_suffix(".meta.json") in taken:
                 raise ValueError(f"{dest.name} would overwrite an asset or its details; choose another --out")
             out.mkdir(parents=True, exist_ok=True)
             data = _finish(timeline, dest, args.platform)
-        except (OSError, ValueError, KeyError, RuntimeError) as error:   # one bad variant must not lose the others
-            print(f"error: seed {seed}: {error.args[0] if isinstance(error, KeyError) else error}")
+        except Exception as error:                                      # one bad variant must not lose the others
+            print(f"error: seed {seed}: {type(error).__name__}: {error}")
             codes.append(2)
             continue
         plans[plan] = seed
