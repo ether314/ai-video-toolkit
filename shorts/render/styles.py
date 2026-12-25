@@ -338,9 +338,18 @@ def _chips(parts: list[str], font_file: str | None, size: int, width: int):
     pad, gap, border = round(size * 0.45), round(size * 0.3), max(1, round(size / 16))
     chips = []
     for part in parts:
-        text, _ = _block(part.split(), font, size, width - 2 * pad, INK)
-        height = text.height + pad
-        chip = _pill((text.width + 2 * max(pad, height // 2), height), HIGHLIGHT, WHITE, border)
+        side = pad
+        text, boxes = _block(part.split(), font, size, width - 2 * side, INK)
+        one_line = len({top for _, top, _, _ in boxes}) == 1
+        if one_line:                                     # the round ends need more room than `pad` at the sides
+            side = max(pad, (text.height + pad) // 2)
+            if text.width + 2 * side > width:
+                text, boxes = _block(part.split(), font, size, width - 2 * side, INK)
+                one_line = len({top for _, top, _, _ in boxes}) == 1
+                if not one_line:
+                    side = pad
+        chip = _pill((text.width + 2 * side, text.height + pad), HIGHLIGHT, WHITE, border,
+                     None if one_line else pad)          # round ends would cut the corners of a block of lines
         _center(chip, text)
         chips.append(chip)
     rows: list = []

@@ -204,6 +204,33 @@ class BadgesAndTimers(unittest.TestCase):
         columns = np.unique(ink(frame)[:, 1])
         self.assertEqual(int((np.diff(columns) > 3).sum()), 1, "two chips with a gap between them")
 
+    def test_a_long_chip_label_wraps_at_the_role_s_letter_size(self):
+        chips, center = styles._chips, styles._center
+        sizes, placed = [], []
+
+        def keep_size(parts, font_file, size, width):
+            sizes.append(size)
+            return chips(parts, font_file, size, width)
+
+        def keep(panel, art):
+            placed.append((np.asarray(panel).copy(), np.asarray(art).copy()))
+            center(panel, art)
+
+        for style in ("chip", "timer"):
+            for label in ("save this for your", "save this for your next trip to the coast",
+                          "save this for your next long weekend trip to the coast and share it"):
+                sizes.clear()
+                placed.clear()
+                with self.subTest(style=style, label=label), mock.patch.object(styles, "_chips", keep_size), \
+                        mock.patch.object(styles, "_center", keep):
+                    drawn(Text(label, 0, 1.0, role="caption", position="center", style=style), 0.8)
+                    self.assertEqual(len(set(sizes)), 1, f"shrunk to fit: {sizes}")
+                    panel, art = placed[-1]
+                    self.assertLessEqual(panel.shape[1], HALF[2] - HALF[0])
+                    top, left = (panel.shape[0] - art.shape[0]) // 2, (panel.shape[1] - art.shape[1]) // 2
+                    under = panel[top:top + art.shape[0], left:left + art.shape[1]][art[:, :, 3] > 128]
+                    self.assertEqual(int((under != styles.HIGHLIGHT).any(axis=1).sum()), 0, "letters off the fill")
+
     def timer(self, text: str, duration: float):
         return draw._Text(Text(text, 0, duration, role="title", style="timer"), FPS, WIDTH, HEIGHT, ZONE).styled
 
