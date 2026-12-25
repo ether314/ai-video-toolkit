@@ -403,6 +403,29 @@ class KitTest(unittest.TestCase):
             self.assertEqual(checks["compliance.ai_disclosure"][0], "skip", unread)
             self.assertEqual(checks["compliance.rights"][0], "pass", unread)
 
+    def test_a_kit_of_a_kit_never_makes_unread_data_a_plain_not_ai(self):
+        record = {"path": "v.wav", "ai_generated": False}
+        plan = {"clips": [], "meta": {"ai_generated": False, "assets": [record], "credits": [record]}}
+        (self.folder / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        for timeline in (plan, "plan.json"):
+            kit, known, _ = self.compliance(ai_generated="maybe", timeline=timeline)
+            self.assertEqual(known["timeline"]["meta"], {"assets": [{"path": "v.wav"}], "credits": [{"path": "v.wav"}]})
+            again = postkit.build(kit.folder / "video.mp4", self.out, day=date(2026, 12, 24))
+            self.assertIsNone(again.post.ai_generated, timeline)
+            self.assertNotIn("Declared as not AI-made", (again.folder / "post.md").read_text(encoding="utf-8"))
+
+    def test_a_script_is_still_checked_when_other_words_are_said(self):
+        advice = "You should buy this stock now."
+        planned = {"timeline": {"clips": [], "meta": {"say": "Watch."}}}
+        for given, meta in (({"say": "Watch."}, {}), (None, planned)):
+            self.sidecar.write_text(json.dumps({"script": advice, "ai_persona": True, **meta}), encoding="utf-8")
+            kit = postkit.build(self.good, self.out, given=given, day=date(2026, 12, 24))
+            known = json.loads((kit.folder / "video.meta.json").read_text(encoding="utf-8"))
+            self.assertEqual((known["say"], known["script"]), ("Watch.", advice), meta)
+            again = run_checks(postkit.Media(kit.folder / "video.mp4"), only=["compliance"])
+            for report in (kit.report, again):
+                self.assertEqual(report.results["compliance.expert_advice"].status, "fail", meta)
+
     def test_post_limits_are_judged_on_the_text_that_is_posted(self):
         caption = "word " * 500 + "#a #b #c #d #e #f #g"
         kit, known, _ = self.compliance(title="Long title " * 20, caption=caption, ai_generated=False)

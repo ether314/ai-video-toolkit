@@ -136,6 +136,15 @@ def _without_no(records):
             for r in records]
 
 
+def _unvouched(data: dict) -> dict:
+    """A meta without any "not AI-made" mark: its own, and those of its asset and credit records."""
+    cut = _without_no([data])[0]
+    for key in ("assets", "credits"):
+        if key in cut:
+            cut[key] = _without_no(cut[key])
+    return cut
+
+
 def _plan_files(plan) -> list[str]:
     """The files a timeline draws or plays, each once, from whatever of it can be read."""
     if not isinstance(plan, dict):
@@ -239,13 +248,13 @@ def read_post(meta: dict, folder: Path, given: dict | None = None) -> Post:
     if odd:
         post.notes.append("SKIPPED the asset records were not understood (use a list of records)")
     post.ai_unread = bool(garbled) or odd or unplanned
-    said = meta.get("say") not in _EMPTY               # else a script travels as "say", once
     post.carried = {"assets": _portable(meta.get("assets"), names),
                     # a plan file that could not be read is left out (post.md says so)
                     "timeline": None if isinstance(plan, str) else _portable_plan(plan, names),
                     "ai_persona": True if persona else meta.get("ai_persona"),
                     "ai_disclosure": meta.get("ai_disclosure"), "narration": meta.get("narration"),
-                    "script": meta.get("script") if said else None}
+                    # a script that is the words written as "say" travels once; any other is still checked
+                    "script": meta.get("script") if _text(meta.get("script")) != post.say else None}
     if post.ai_generated and _flag(given.get("ai_generated")) is False:
         post.notes.append("the video's own data says it is AI-made, so the AI label stays on")
     return post
@@ -712,9 +721,10 @@ def build(video: Path, out: Path, *, platform: str = "default", given: dict | No
         known = {"title": post.title, "caption": post.caption, "hashtags": post.hashtags, "format": post.format,
                  "ai_generated": post.ai_generated, "credits": post.credit_records, **post.carried}
         if post.ai_unread and not post.ai_generated:
-            del known["ai_generated"]             # an unchecked "no" must not travel on as a plain one,
-            for key in ("assets", "credits"):     # nor as records that add up to one
-                known[key] = _without_no(known.get(key))
+            known = _unvouched(known)             # an unchecked "no" must not travel on as a plain one,
+            plan = known.get("timeline")          # not in the plan's meta either: a later kit reads it
+            if isinstance(plan, dict) and isinstance(plan.get("meta"), dict):
+                known["timeline"] = {**plan, "meta": _unvouched(plan["meta"])}
         if post.say_from == "script":
             known["say"] = post.say
         known = {k: v for k, v in known.items() if v not in _EMPTY}
