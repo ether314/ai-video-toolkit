@@ -34,7 +34,7 @@ def build(assets, options):
                          '--text "first line | second line"')
     seed = options.get("seed", 0)
     rng = random.Random(seed)
-    lengths = [min(4.0, max(2.0, 1.2 + 0.3 * len(line.split()))) for line in lines]
+    lengths = [max(2.0, _stills.reading_s(line)) for line in lines]
     lengths = _stills.stretched(lengths, options, LEAST_S)
     cuts, tracks, meta = _stills.on_the_beat(lengths, assets, seed, LEAST_S)
 

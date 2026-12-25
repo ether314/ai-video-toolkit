@@ -8,7 +8,7 @@ order, else in the order given. The year is --option year, else the one year the
 another year are left out.
 
 The story line under each photo is --text ("|" between them) or --option lines, one per photo shown, in the order
-shown. Without them it is the month each photo is from, so every photo then needs a date; photos of one month in a
+shown, and a longer line keeps its photo up longer. Without them it is the month each photo is from, so every photo then needs a date; photos of one month in a
 row share one caption. At most --option max_photos (15) are shown when there are no lines, spread evenly from the
 first to the last. Whatever is left out is named in meta["left_out"] and in a warning.
 
@@ -90,6 +90,7 @@ def build(assets, options):
         shown.sort(key=lambda item: item[1])           # stable: a tie keeps the order given
 
     lines = _stills.story_lines(options)
+    given_lines = bool(lines)
     most = _whole(options, "max_photos", 3, 1000) or MOST_PHOTOS
     if not lines and len(shown) > most:
         keep = {round(i * (len(shown) - 1) / (most - 1)) for i in range(most)}
@@ -110,6 +111,10 @@ def build(assets, options):
     seed = options.get("seed", 0)
     rng = random.Random(seed)
     lengths = [FIRST_S] + [EACH_S] * (len(paths) - 2) + [LAST_S]
+    if given_lines:                                    # sentences need longer than month names
+        lengths = [max(length, _stills.reading_s(line)) for length, line in zip(lengths, lines)]
+    if options.get("title"):
+        lengths[0] = max(lengths[0], _stills.reading_s(str(options["title"])))
     lengths = _stills.stretched(lengths, options, LEAST_S)
     cuts, tracks, meta = _stills.on_the_beat(lengths, assets, seed, LEAST_S)
 

@@ -90,6 +90,11 @@ def seconds(options: dict) -> float | None:
     return float(value)
 
 
+def reading_s(line: str) -> float:
+    """How long a line of text is left up to be read: longer for more words, 4 s at most. A design guess."""
+    return min(4.0, 1.2 + 0.3 * len(line.split()))
+
+
 def stretched(lengths: list[float], options: dict, least: float) -> list[float]:
     """The slide lengths scaled to add up to options["seconds"], when that is given."""
     total = seconds(options)
@@ -120,7 +125,9 @@ class Song:
     def tracks(self, source_in: float, total: float) -> list[Track]:
         out, at = [], 0.0
         while at < total - 0.05:
-            out.append(Track(self.path, role="music", start=round(at, 4), source_in=round(source_in, 4)))
+            # the duration ends a lap where the next one starts, even when the file holds more than it states
+            out.append(Track(self.path, role="music", start=round(at, 4), source_in=round(source_in, 4),
+                             duration=round(self.length - source_in, 4)))
             at += self.length - source_in
             source_in = 0.0
         return out

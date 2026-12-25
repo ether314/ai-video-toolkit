@@ -6,7 +6,8 @@ after, held.
 Two photos. Which is which: --option before=NAME / after=NAME, else the word "before" or "after" in a file name, else
 the order given.
 
-On screen: a hook over the glimpse (0 to about 1 s), then "Before" and "After" on their photos. --text ("|" between
+On screen: a hook from the start, over the glimpse (about 1 s) and on into the before for as long as its words take
+to read (never past the reveal), and "Before" and "After" on their photos. --text ("|" between
 them) or --option lines adds the story: two lines go under the before and the after, three start with the hook. The
 default hook is "Wait for the after".
 
@@ -128,7 +129,9 @@ def build(assets, options):
     how = "blur" if "blur" in fits else fits.pop()
     clips = _stills.clips([after, before, after], cuts, [how] * 3, ["zoom_in", "zoom_in", "zoom_out"],
                           ["cut", "cut", rng.choice(REVEALS)])
-    texts = [Text(hook, 0.0, clips[0].duration, role="hook", position="upper")]
+    # long enough to read, into the before if need be, and gone by the reveal
+    hook_s = round(min(cuts[2], max(cuts[1], _stills.reading_s(hook))), 4)
+    texts = [Text(hook, 0.0, hook_s, role="hook", position="upper")]
     for label, clip in (("Before", clips[1]), ("After", clips[2])):
         texts.append(Text(label, clip.start, clip.duration, role="label", position="top"))
     texts += [Text(line, clip.start, clip.duration, role="caption", position="lower")

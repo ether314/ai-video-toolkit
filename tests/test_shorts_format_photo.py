@@ -173,6 +173,14 @@ class Slideshow(Base):
         self.assertEqual([c.start for c in timeline.clips], [c.start for c in self.make().clips])
         self.assertEqual([t.role for t in timeline.tracks], ["music"])
 
+    def test_looped_copies_never_play_at_once_when_the_song_holds_more_than_it_states(self):
+        assets = self.assets() + [self.drums("long.wav", 8)]
+        stated = mock.Mock(return_value=mock.Mock(audio=True, duration=3.0))
+        with mock.patch.dict(sys.modules, {"editkit.beats": None}), mock.patch.object(_stills, "Media", stated), \
+                self.assertWarnsRegex(UserWarning, "not cut to the beat"):
+            timeline = self.make(assets, seconds=9)
+        self.assertEqual([(t.start, t.duration) for t in timeline.tracks], [(0, 3), (3, 3), (6, 3)])
+
     @unittest.skipUnless(BEATS, "needs the packages of requirements-edit.txt")
     def test_the_changes_land_on_the_beat_and_a_short_song_starts_over(self):
         timeline = self.make(self.assets() + [self.drums("beat.wav", 4)], seconds=10.3)
@@ -247,6 +255,12 @@ class YearRecap(Base):
         with self.assertRaisesRegex(ValueError, "one story line per photo"):
             self.make(plain, year=2026, text="only one")
 
+    def test_a_sentence_stays_up_longer_than_a_month_name(self):
+        long = "We finally moved into the house by the lake"
+        timeline = self.make(text=f"We left | {long} | We stayed | We rested")
+        self.assertEqual([c.duration for c in timeline.clips], [1.8, 3.9, 1.8, 2.5])
+        self.assertEqual([c.duration for c in self.make().clips], [1.5, 1.2, 1.2, 2.5])
+
     def test_too_many_photos_are_thinned_from_first_to_last(self):
         many = [self.photo(f"m/2026-{month:02d}-{day:02d}.png", size=(90, 160))
                 for month in range(1, 11) for day in (3, 17)]
@@ -303,6 +317,13 @@ class BeforeAfter(Base):
         self.assertEqual(len([t for t in three.texts if t.role == "caption"]), 2)
         with self.assertRaisesRegex(ValueError, "two story lines"):
             self.make(text="only one")
+
+    def test_the_hook_stays_long_enough_to_be_read_and_is_gone_by_the_reveal(self):
+        long = "I painted the whole kitchen myself in one weekend"
+        for options, hook_s in (({"title": long}, 3.9), ({"title": "Look"}, 1.5), ({"title": long, "seconds": 5.5}, 2.5)):
+            timeline = self.make(**options)
+            self.assertAlmostEqual(timeline.texts[0].duration, hook_s, places=3, msg=str(options))
+            self.assertEqual(timeline.validate(), [])
 
     def test_which_photo_is_the_before(self):
         self.assertEqual(pair(["x/after.jpg", "x/before.jpg"], {}), ("x/before.jpg", "x/after.jpg"))
