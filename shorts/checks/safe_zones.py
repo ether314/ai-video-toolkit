@@ -3,9 +3,10 @@ safe zone warns, outside the hard one fails (the `safe_zone` boxes of platforms.
 section 1). The zones are for 9:16; other shapes are skipped.
 
 A problem has to show in two samples in a row (see shorts/vision/text.py). Only what the reader makes out as at least
-two letters or digits counts (with more confidence when it is only two), so patterns the detector mistakes for text do not fail a video, and neither does writing
-the model cannot read. Text in the footage itself (a sign, a label) counts like a caption: the check cannot tell
-which text matters. Skipped, never passed, when a model is missing or no text can be judged.
+two letters or digits counts (with more confidence when it is only two), so patterns the detector mistakes for text do
+not fail a video, and neither does writing the model cannot read. Text in the footage itself (a sign, a label) counts
+like a caption: the check cannot tell which text matters. Skipped, never passed, when a model is missing or no text can
+be judged.
 
 All thresholds are guesses to tune on real results, overridable in platforms.json.
 
