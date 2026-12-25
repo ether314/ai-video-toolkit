@@ -57,10 +57,14 @@ def apply(name: str, video: Path, out: Path, meta: dict | None = None) -> bool:
     return registry.get(name).apply(Media(video, meta=meta or {}), out)
 
 
-def quiet_seconds(video: Path) -> float:
+def longest_quiet(video: Path) -> float:
     sound = Media(video).samples()[:, 0]
     blocks = sound[:len(sound) // 960 * 960].reshape(-1, 960)
-    return float((np.abs(blocks).max(axis=1) < 0.01).sum()) * 0.02
+    longest = run = 0
+    for quiet in np.abs(blocks).max(axis=1) < 0.01:
+        run = run + 1 if quiet else 0
+        longest = max(longest, run)
+    return longest * 0.02
 
 
 def pitch(video: Path) -> float:
@@ -78,7 +82,8 @@ class PacingFixTest(unittest.TestCase):
     def setUpClass(cls):
         cls._tmp = tempfile.TemporaryDirectory()
         cls.tmp = Path(cls._tmp.name)
-        cls.pause = film(cls.tmp / "pause.mp4", [(MOVING, 12)], "lt(t,4)+gte(t,8)")
+        # a tone with a breath every half second, as speech has, and nothing at all from second 4 to 8
+        cls.pause = film(cls.tmp / "pause.mp4", [(MOVING, 12)], "(lt(t,4)+gte(t,8))*lt(mod(t,0.5),0.4)")
         cls.frozen = film(cls.tmp / "frozen.mp4", [(FROZEN, 9)], "1")
         cls.lull = film(cls.tmp / "lull.mp4", [(color("red"), 1.5), (color("blue"), 1.5), (MOVING, 6),
                                                (color("green"), 1.5), (color("white"), 1.5)])
@@ -105,7 +110,7 @@ class PacingFixTest(unittest.TestCase):
         before = self.pause.read_bytes()
         self.assertTrue(apply("pacing.jump_cuts", self.pause, self.out))
         self.assertAlmostEqual(8.3, Media(self.out).duration, delta=0.2)      # 12 s less a 4 s pause, 0.15 s each side
-        self.assertLess(quiet_seconds(self.out), 0.5)
+        self.assertLess(longest_quiet(self.out), 0.6)
         self.assertEqual(before, self.pause.read_bytes())
 
     def test_the_loop_keeps_jump_cuts_that_end_a_long_speech_pause(self):
