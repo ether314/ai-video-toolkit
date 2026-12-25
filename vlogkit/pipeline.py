@@ -4,6 +4,10 @@ plan -> voice (measure) -> direct (timecoded prompt) -> [probe] -> video -> fini
 
 Muse performs the dialogue itself, so the Cartesia track is its voice reference and the timing plan.
 `finish` listens to what was actually said (speech-to-text word timestamps) before it places text.
+
+A Muse submission may be paid for once OpenRouter accepts it, even if its reply never arrives. So
+<label>.unconfirmed.json is written before the POST and removed only when the job id is saved or the
+request is refused (HTTP 4xx). While it is there, the step submits again only with --resubmit.
 """
 from __future__ import annotations
 
@@ -268,16 +272,56 @@ def _redacted(payload: dict) -> dict:
     return clean
 
 
+def _marker(run: Run, label: str) -> Path:
+    return run.p(f"{label}.unconfirmed.json")
+
+
+def _unconfirmed(marker: Path) -> bool:
+    """True if a submission went out and nothing says whether OpenRouter took it."""
+    label = marker.name.removesuffix(".unconfirmed.json")
+    return marker.is_file() and not marker.with_name(f"{label}.job.json").is_file()
+
+
+def _maybe_bought(marker: Path) -> str:
+    return (
+        "\nThis job may already be bought: a submission went out and no usable reply came back."
+        "\nCheck openrouter.ai/activity before trying again. If it is not there, or you accept paying again,"
+        f"\nrun the command with --resubmit.  (marker: {marker})"
+    )
+
+
+def _guard_unconfirmed(marker: Path, resubmit: bool) -> None:
+    """--yes agrees to a price, not to paying twice: only --resubmit gets past an unconfirmed job."""
+    if not _unconfirmed(marker):
+        return
+    if not resubmit:
+        say(_maybe_bought(marker))
+        raise SystemExit(5)
+    say(f"  note: --resubmit: going ahead although {marker.name} in {marker.parent.name} was never confirmed.")
+
+
+def guard_new_run(*, resubmit: bool) -> None:
+    """`run` starts a new folder each time, so it looks for unconfirmed jobs in all of them."""
+    for marker in sorted(RUNS_DIR.glob("*/*.unconfirmed.json")):
+        _guard_unconfirmed(marker, resubmit)
+
+
+def _kept_note(run: Run, name: str) -> str:
+    dest = run.p(name)
+    return f" The current {name} is kept as {muse.backup_path(dest).name}." if dest.exists() else ""
+
+
 def _generate(
     st: Settings, run: Run, *, prompt: str, duration: int, aspect: str, audio_source: Path | None,
     audio_url: str | None, out_name: str, label: str,
 ) -> dict:
-    pending = run.p(f"{label}.job.json")
+    pending, marker = run.p(f"{label}.job.json"), _marker(run, label)
     if pending.is_file():
         # Submitted earlier and never collected (a dropped connection, a closed window): collect it.
         job = run.read_json(pending.name)
         mode = job.get("voice_reference", "unknown")
         say(f"Picking up job {job['id']}, which was already submitted. Nothing new is bought.")
+        marker.unlink(missing_ok=True)
     else:
         face_url = claude.data_url(run.need("face.jpg", "plan"))
         audio_ref, mode = (None, "none")
@@ -288,14 +332,23 @@ def _generate(
         )
         run.write_json(f"{label}.request.json", _redacted(payload))
         say(f"Submitting {duration}s to {st.muse_model} (voice reference: {mode})...")
+        st.openrouter()     # a missing key must stop here, before anything counts as sent
+        attempt = {"at": datetime.now().isoformat(timespec="seconds"), "seconds": duration}
+        run.write_json(marker.name, attempt)    # before the POST: a killed process leaves it behind too
         try:
             job = muse.submit(st, payload)
         except ApiError as err:
+            if not 400 <= err.status < 500:     # network error, 5xx, unreadable reply
+                run.write_json(marker.name, {**attempt, "error": str(err)})
+                say(f"\n{err}{_maybe_bought(marker)}")
+                raise SystemExit(5) from None
+            marker.unlink()                     # refused, so nothing was bought
             if err.status != 402:
                 raise
             say(f"\n{err}{GUIDE_CREDITS}")
             raise SystemExit(4) from None
         run.write_json(pending.name, {"id": job["id"], "polling_url": job["polling_url"], "voice_reference": mode})
+        marker.unlink()
         say(f"  job {job['id']} accepted.")
 
     def tick(status: str, elapsed: float) -> None:
@@ -305,10 +358,14 @@ def _generate(
     if done["status"] != "completed":
         pending.unlink(missing_ok=True)
         raise SystemExit(f"Muse job ended as {done['status']}: {done.get('error', 'no detail')}")
-    muse.download(st, done, run.p(out_name))
+    kept = muse.download(st, done, run.p(out_name))
     pending.unlink(missing_ok=True)
     cost = (done.get("usage") or {}).get("cost")
-    run.log({"step": label, "job_id": job["id"], "voice_reference": mode, "cost_usd": cost, "file": out_name})
+    entry = {"step": label, "job_id": job["id"], "voice_reference": mode, "cost_usd": cost, "file": out_name}
+    if kept:
+        say(f"  the earlier {out_name} is now {kept.name}")
+        entry["previous_file"] = kept.name
+    run.log(entry)
     say(f"  saved {out_name}" + (f"  (billed ${cost})" if cost is not None else ""))
     return {"mode": mode, "cost": cost}
 
@@ -329,7 +386,7 @@ Muse (or its provider) rejected the audio reference. Two ways forward:
 Nothing was spent on a video. (--allow-native-voice generates with Muse's own voice instead.)"""
 
 
-def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> None:
+def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool, resubmit: bool = False) -> None:
     """A 4-second, ~$0.32 test: does Muse accept the face + voice references, and does it lip-sync?"""
     meta, plan = run.read_json("run.json"), run.read_json("plan.json")
     spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
@@ -338,9 +395,11 @@ def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> N
     prompt = pb.fallback_video_prompt(
         plan, spans, duration=4, aspect=meta["aspect"], audio_ref=True, only_first_line=True
     )
+    _guard_unconfirmed(_marker(run, "probe"), resubmit)
     price = muse.price_per_second(st)
     if not run.p("probe.job.json").is_file():       # a job already submitted costs nothing more to collect
-        confirm(yes, f"Probe: 4s of Muse Video 2 at ${price:.2f}/s = about ${4 * price:.2f}.")
+        confirm(yes, f"Probe: 4s of Muse Video 2 at ${price:.2f}/s = about ${4 * price:.2f}."
+                + _kept_note(run, "probe.mp4"))
     try:
         _generate(
             st, run, prompt=prompt, duration=4, aspect=meta["aspect"], audio_source=run.p("probe_audio.mp3"),
@@ -359,14 +418,16 @@ def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> N
 
 
 def step_video(
-    st: Settings, run: Run, *, audio_url: str | None, allow_native_voice: bool, yes: bool
+    st: Settings, run: Run, *, audio_url: str | None, allow_native_voice: bool, yes: bool, resubmit: bool = False
 ) -> None:
     meta = run.read_json("run.json")
     duration, aspect = meta["duration"], meta["aspect"]
     prompt = run.need("video_prompt.txt", "direct").read_text(encoding="utf-8")
+    _guard_unconfirmed(_marker(run, "video"), resubmit)
     price = muse.price_per_second(st)
     if not run.p("video.job.json").is_file():       # a job already submitted costs nothing more to collect
-        confirm(yes, f"Full render: {duration}s at ${price:.2f}/s = about ${duration * price:.2f}.")
+        confirm(yes, f"Full render: {duration}s at ${price:.2f}/s = about ${duration * price:.2f}."
+                + _kept_note(run, "muse_raw.mp4"))
     try:
         _generate(
             st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=run.need("voice.mp3", "voice"),
@@ -377,7 +438,10 @@ def step_video(
             say(f"\n{err}{GUIDE_AUDIO}")
             raise SystemExit(3) from None
         say(f"\n{err}\nContinuing without the voice reference, as requested (Muse will voice the speaker itself).")
-        prompt = step_direct(st, run, use_claude=True, audio_ref=False)
+        # No Claude call and no new prompt: nobody asked for either. video_prompt.txt stays as it is.
+        prompt = pb.without_audio_ref(prompt)
+        run.p("video_prompt.native_voice.txt").write_text(prompt, encoding="utf-8")
+        say("  sending your prompt with only the voice-reference wording changed (video_prompt.native_voice.txt).")
         _generate(
             st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=None, audio_url=None,
             out_name="muse_raw.mp4", label="video",

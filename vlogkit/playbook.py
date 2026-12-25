@@ -559,6 +559,20 @@ def _first_sentences(text: str, count: int) -> str:
     return " ".join(re.split(r"(?<=[.!?])\s+", text.strip())[:count])
 
 
+AUDIO_REF_VOICE = (
+    "the speaker's voice is the voice in @Audio1: the same timbre, pitch, accent, "
+    "unhurried pace and small human sounds. "
+)
+NATIVE_VOICE = "a natural, casual adult voice that fits the speaker"
+
+
+def without_audio_ref(prompt: str) -> str:
+    """The same prompt for a render with no voice reference: only the words that point at @Audio1
+    change, so a hand-edited or revised prompt keeps everything else."""
+    prompt = prompt.replace(AUDIO_REF_VOICE, f"{NATIVE_VOICE}. ")
+    return re.sub(r"(?:the voice (?:in|of|from) )?@Audio\d*", NATIVE_VOICE, prompt, flags=re.I)
+
+
 def fallback_video_prompt(
     plan: dict,
     spans: list[dict],
@@ -598,13 +612,7 @@ def fallback_video_prompt(
             f"The speaker says, over about {max(span['end'] - span['start'], 0.3):.1f}s, lips in sync: "
             f"{muse_dialogue(line['text'])}"
         )
-    if audio_ref:
-        voice = (
-            "the speaker's voice is the voice in @Audio1: the same timbre, pitch, accent, "
-            "unhurried pace and small human sounds. "
-        )
-    else:
-        voice = "a natural, casual adult voice that fits the speaker. "
+    voice = AUDIO_REF_VOICE if audio_ref else f"{NATIVE_VOICE}. "
     ambience = _first_sentences(plan["sfx"], 2) if only_first_line else plan["sfx"]
     reveal_note = "" if only_first_line else f"REVEAL DIRECTION: {REVEALS[plan['reveal']]['direction']}\n"
     loop = "" if only_first_line else " The last frame matches the first, so the video loops."
