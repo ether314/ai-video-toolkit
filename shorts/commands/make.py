@@ -18,7 +18,7 @@ a link, beside the file it leads to), from --ai / --not-ai, and, for a file with
 of --library (default ./library, when it has one), from that record. Files given with the same bytes share a
 credit, license or url that one of them lacks. An AI flag that is true anywhere stays true.
 "ai_generated" in the output's meta is true when anything used is, false only when everything used is known not to
-be, and null otherwise.
+be, and null otherwise. Sounds a format synthesized in code (its meta lists them as "generated") are not counted.
 
 --ai-disclosure records "ai_disclosure": true in the meta: you will turn on the platform's AI label when you post.
 It is never set without being asked for, and until then the checks fail a video that uses AI-made material.
@@ -224,7 +224,10 @@ def _describe(timeline: Timeline, assets: list[Asset], options: dict) -> None:
     if options.get("title"):
         meta["title"] = options["title"]
     known = {os.path.realpath(asset.path): asset for asset in assets}
+    # sounds the format synthesized in code are not material anyone could have made with AI; an asset always counts
+    made = {os.path.realpath(path) for path in meta.get("generated") or []} - set(known)
     sources = dict.fromkeys(os.path.realpath(item.src) for item in (*timeline.clips, *timeline.tracks))
+    sources = [src for src in sources if src not in made]
     used = [known[src] for src in sources if src in known]
     flags = [asset.ai_generated for asset in used]
     if meta.get("ai_generated") is True or True in flags:
