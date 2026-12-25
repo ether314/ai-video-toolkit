@@ -137,7 +137,7 @@ class ColdOpenTest(unittest.TestCase):
     def test_the_last_second_moved_when_the_sound_runs_on_past_the_picture(self):
         base = film(self.dir / "last.mp4", [(STILL, 6, 0.02), (MOVING, 1, 0.6)])
         longer = self.dir / "longer.mp4"
-        ffmpeg("-i", str(base), "-f", "lavfi", "-t", "8.5", "-i", "aevalsrc='0.02*sin(2*PI*440*t)':s=48000",
+        ffmpeg("-i", str(base), "-f", "lavfi", "-t", "8.5", "-i", "aevalsrc='0.002*sin(2*PI*440*t)':s=48000",
                "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=longest:normalize=0[a]", "-map", "0:v",
                "-map", "[a]", "-c:v", "copy", "-c:a", "aac", str(longer))
         self.assertTrue(apply("hook.cold_open", longer, self.out))
