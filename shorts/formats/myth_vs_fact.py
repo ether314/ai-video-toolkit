@@ -29,7 +29,7 @@ def _round(item: dict, number: int) -> dict:
     why = [] if why in (None, "", []) else why if isinstance(why, list) else [why]
     if len(why) > 2:
         raise ValueError(f"{where}: why takes at most two lines")
-    return {"claim": games.words(item["claim"], f"{where}: the claim", 56), "verdict": verdict.upper(),
+    return {"claim": games.words(item["claim"], f"{where}: the claim", 48), "verdict": verdict.upper(),
             "why": [games.words(line, f"{where}: why", 44) for line in why], "image": item.get("image")}
 
 
@@ -53,7 +53,7 @@ def build(assets, options):
             game.sound("pop", 0.0)
         start = game.now + lead
         reveal = round(start + ask, 3)
-        role = "caption" if len(item["claim"]) <= 28 else "label"
+        role = "caption" if len(item["claim"]) <= 24 else "label"
         game.text(item["claim"], start, ask + hold, role, "top")
         game.text(_QUESTION, start, ask, "caption", "center")
         game.countdown(start + READ_S, "bottom")

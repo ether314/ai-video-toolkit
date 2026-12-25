@@ -22,7 +22,7 @@ _SLOTS = ("upper", "center", "lower")
 
 def _round(item: dict, number: int) -> dict:
     where = f"round {number}"
-    question = games.words(item["question"], f"{where}: the question", 56)
+    question = games.words(item["question"], f"{where}: the question", 48)
     choices = item.get("options")
     if choices is None:
         answer = games.words(item["answer"], f"{where}: the answer", 28)
@@ -62,7 +62,7 @@ def build(assets, options):
             game.sound("pop", 0.0)
         start = game.now + lead
         reveal = round(start + ask, 3)
-        role = "caption" if len(item["question"]) <= 28 else "label"
+        role = "caption" if len(item["question"]) <= 24 else "label"
         game.text(item["question"], start, ask + hold, role, "top")
         for slot, choice in zip(_SLOTS, item["options"]):
             game.text(choice, start, ask, "label", slot)

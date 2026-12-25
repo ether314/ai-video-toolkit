@@ -43,11 +43,11 @@ ROUNDS = {"quiz": QUIZ, "this_or_that": PAIRS, "myth_vs_fact": MYTHS}
 # the longest of everything each format lets through, in wide letters
 _W = lambda n: ("Wm wmw " * 20)[:n].strip().ljust(n, "w")
 LONGEST = {
-    "quiz": [{"question": _W(56), "options": [_W(24), "M" + _W(23), "W" + _W(23)], "answer": "c"},
-             {"question": _W(28), "answer": _W(28)}],
+    "quiz": [{"question": _W(48), "options": [_W(24), "M" + _W(23), "W" + _W(23)], "answer": "c"},
+             {"question": _W(24), "answer": _W(28)}],
     "this_or_that": [{"a": _W(28), "b": _W(28), "pick": "a"}, {"a": _W(28), "b": _W(28)}],
-    "myth_vs_fact": [{"claim": _W(56), "verdict": "myth", "why": [_W(44), _W(44)]},
-                     {"claim": _W(28), "verdict": "fact", "why": _W(44)}],
+    "myth_vs_fact": [{"claim": _W(48), "verdict": "myth", "why": [_W(44), _W(44)]},
+                     {"claim": _W(24), "verdict": "fact", "why": _W(44)}],
 }
 
 
@@ -180,7 +180,7 @@ class PlanTest(Base):
             ("quiz", [{"question": "Q?", "anwser": "x"}], "unknown keys"),
             ("quiz", [{"question": "Q?"}], "needs answer"),
             ("quiz", [{"question": "Q?", "options": ["a1", "b1"], "answer": "z"}], "none of the options"),
-            ("quiz", [{"question": "Q" * 57, "answer": "x"}], "at most 56"),
+            ("quiz", [{"question": "Q" * 49, "answer": "x"}], "at most 48"),
             ("quiz", [{"question": "Q?", "answer": "x", "image": "nope.png"}], "called 'nope.png'"),
             ("quiz", QUIZ * 6, "1 to 10"),
             ("this_or_that", [{"a": "x", "b": "y", "pick": "c"}], "pick must be"),
