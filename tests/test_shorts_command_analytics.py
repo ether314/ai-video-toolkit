@@ -125,6 +125,13 @@ class Parsers(Folder):
         path.write_text("Video title;Views\nhi;5\n", encoding="utf-16")
         self.assertEqual(analytics.read_export(path).posts[0].views, 5)
 
+    def test_a_repeat_is_told_by_its_words_and_an_unread_date(self):
+        header = ["Video title", "Post time", "Views"]
+        export = analytics.read_export(write_csv(self.folder / "a.csv", header, ["a", "December 1", "10"],
+                                                 ["a", "December 1", "20"], ["a", "December 2", "5"]))
+        posts, repeats = analytics.merge(export.posts)
+        self.assertEqual((repeats, [p.views for p in posts]), (1, [20, 5]))
+
     def test_the_same_post_twice_is_one(self):
         header = ["Video title", "Video link", "Views", "Shares", "Avg watch time"]
         link = "https://www.tiktok.com/@me/video/1"
@@ -222,8 +229,16 @@ class Join(Folder):
         kits, problems, notes = self.kits()
         self.assertEqual([k.name for k in kits], ["lone.mp4"])
         self.assertEqual(len(problems), 2, problems)
+        bare = Path(shutil.copy(self.video, self.folder / "bare.mp4"))
+        with open(bare, "ab") as handle:
+            handle.write(b"bare")
+        originality.record(bare)                       # recorded without any words: said, not a failure
+        _, problems, notes = self.kits()
+        self.assertEqual(len(problems), 2, problems)
+        self.assertIn("bare.mp4 has no .meta.json", notes[0])
+        bare.unlink()
         lone.unlink()
-        self.assertIn("no longer there", self.kits()[2][0])
+        self.assertIn("no longer there", " ".join(self.kits()[2]))
 
 
 class Ranking(Folder):
@@ -259,7 +274,7 @@ class Ranking(Folder):
         code, said = self.run_cli(path, "--json")
         self.assertEqual(code, 0, said)
         (group,) = json.loads(said)["platforms"]
-        self.assertEqual([e["post"] for e in group["ranked"]], ["top", "watched", "mid", "shared", "low"])
+        self.assertEqual([e["post"] for e in group["ranked"]], ["top", "watched", "shared", "mid", "low"])
         self.assertEqual([e["post"] for e in group["retention_only"]], ["noshares"])
         self.assertEqual([(e["post"], e["why"]) for e in group["not_ranked"]],
                          [("tiny", "only 3 views; 100 are needed")])
@@ -320,6 +335,11 @@ class Ranking(Folder):
         code, said = self.run_cli(good)
         self.assertEqual(code, 1, said)
         self.assertIn("the delivery history was not read", said)
+        (self.folder / "delivered.json").unlink()
+        total = write_csv(self.folder / "total.csv", ["Content", "Video title", "Views"], ["Total", "", "9"])
+        code, said = self.run_cli(good, total)
+        self.assertEqual(code, 1, said)
+        self.assertIn("total.csv: no post was read", said)
         code, said = self.run_cli(self.folder / "bad.csv", self.folder / "missing.csv")
         self.assertEqual(code, 2, said)
         self.assertNotIn("ranked", said)

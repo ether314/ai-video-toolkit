@@ -293,7 +293,8 @@ def read_export(path: str | Path, platform: str | None = None) -> Export:
                 continue
             try:
                 if key == "published":
-                    item.published_text, item.published = value, parse_date(value, day_first)
+                    item.published_text = value              # kept even unread: it tells a repeated row
+                    item.published = parse_date(value, day_first)
                 elif key in _COUNTS:
                     setattr(item, key, parse_count(value))
                 elif key == "percent_viewed":
@@ -322,8 +323,10 @@ def read_export(path: str | Path, platform: str | None = None) -> Export:
 
 def _key(item: Item):
     if item.link:
-        return item.platform, "link", item.link.split("?")[0].split("#")[0].rstrip("/") \
-            if "watch?" not in item.link else item.link
+        link = item.link.split("#")[0]
+        if "watch?" not in link:                    # there the query names the video; elsewhere it tracks
+            link = link.split("?")[0]
+        return item.platform, "link", link.rstrip("/")
     if item.id:
         return item.platform, "id", item.id
     words = " ".join((item.title or item.description).casefold().split())
@@ -430,7 +433,8 @@ def find_kits(folder: Path | None, history: list) -> tuple[list, list, list]:
     for video, is_kit in found.items():
         name = video.parent.name if is_kit else video.name
         if not video.with_suffix(".meta.json").is_file():
-            problems.append(f"{name} has no .meta.json, so no words to match it by")
+            # a kit always has one; a video made elsewhere and only recorded need not
+            (problems if is_kit else notes).append(f"{name} has no .meta.json, so no words to match it by")
             continue
         try:
             digest = sha256(video)
@@ -560,7 +564,8 @@ def rank(items: list, matches: list, min_posts: int = MIN_POSTS, min_views: int 
             if audience is None:
                 unranked.append({**entry, "why": "no views or reach to judge by"})
             elif audience < min_views:
-                unranked.append({**entry, "why": f"only {audience} views; {min_views} are needed"})
+                unit = "views" if item.views is not None else "people reached"
+                unranked.append({**entry, "why": f"only {audience} {unit}; {min_views} are needed"})
             else:
                 judged.append((item, entry))
         basis = ("reach" if sum(i.shares_per_reach is not None for i, _ in judged)
@@ -609,6 +614,8 @@ def analyze(paths: list, kits: Path | None, platform: str | None = None, min_pos
                         "columns_not_read": export.not_read})
         problems += [f"{path.name}: {p}" for p in export.problems]
         notes += [f"{path.name}: {n}" for n in export.notes]
+        if not export.posts:
+            problems.append(f"{path.name}: no post was read from it")
         items += export.posts
     items, repeats = merge(items)
     if repeats:
@@ -662,8 +669,8 @@ def to_markdown(report: dict) -> str:
     lines = ["# Your posts, ranked", "",
              f"{report['posts']} post(s) from {len(report['exports'])} export(s); "
              f"{report['joined']} joined to a post kit or recorded video.", "",
-             "p80 means above 80% of this account's own posts on that platform (ties count half). The score is the "
-             "mean of the two. These compare your posts with each other, not with anyone else's.", ""]
+             "p0 to p100 places a value among this account's own posts on that platform, not anyone else's (equal "
+             "values share the middle). The score is the mean of the percentiles the row shows.", ""]
     for e in report["exports"]:
         unread = f"; columns not read: {', '.join(e['columns_not_read'])}" if e["columns_not_read"] else ""
         lines.append(f"- {e['file']}: {e['platform']}, {e['posts']} post(s){unread}")
