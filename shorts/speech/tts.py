@@ -195,12 +195,18 @@ def _meta_of(wav: str) -> str:
 
 
 def _earlier(folder: Path) -> list:
-    """The sound files an earlier run wrote here, as its lines.json lists them."""
+    """The sound files an earlier run wrote here, as its lines.json lists them. ValueError when a lines.json is there
+    that speak() did not write."""
     manifest = folder / MANIFEST
-    if not manifest.exists():
+    if not os.path.lexists(manifest):      # a link that leads nowhere is not ours to replace
         return []
     try:
-        names = [line["file"] for line in json.loads(manifest.read_text(encoding="utf-8"))["lines"]]
+        record = json.loads(manifest.read_text(encoding="utf-8"))
+        lines = record["lines"]
+        # speak() always lists a line, and names its engine or (while it moves the files) says "incomplete"
+        if not (isinstance(lines, list) and lines and ("engine" in record or record.get("incomplete") is True)):
+            raise ValueError("speak() did not write it")
+        names = [line["file"] for line in lines]
         if not all(isinstance(name, str) and _OURS.fullmatch(name) for name in names):
             raise ValueError("it lists other files")
     except (OSError, ValueError, KeyError, TypeError) as error:

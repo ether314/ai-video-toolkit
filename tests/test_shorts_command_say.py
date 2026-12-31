@@ -141,8 +141,13 @@ class ToneTest(Folder):
 
     def test_a_file_that_is_not_ours_is_never_overwritten(self):
         self.out.mkdir()
+        listed = '[{"file": "line-001.wav"}]'
+        foreign = ("[1, 2]", '{"engine": "tone", "lines": [{"file": "../script.txt"}]}',
+                   '{"lines": [], "title": "mine"}', '{"engine": "tone", "lines": []}',
+                   '{"engine": "tone", "lines": {}}', '{"incomplete": true, "lines": ""}',
+                   '{"lines": %s}' % listed, '{"incomplete": false, "lines": %s}' % listed)
         for name, content in (("line-001.wav", "a recording"), ("line-001.meta.json", '{"credit": "me"}'),
-                              ("lines.json", "[1, 2]"), ("lines.json", '{"lines": [{"file": "../script.txt"}]}')):
+                              *(("lines.json", content) for content in foreign)):
             path = self.out / name
             path.write_text(content, encoding="utf-8")
             code, printed = run("One.", "--engine", "tone", "-o", str(self.out))
@@ -150,6 +155,14 @@ class ToneTest(Folder):
             self.assertEqual(self.files(), [name])
             self.assertEqual(path.read_text(encoding="utf-8"), content)
             path.unlink()
+
+    def test_a_link_called_lines_json_that_leads_nowhere_is_kept(self):
+        self.out.mkdir()
+        (self.out / "lines.json").symlink_to(self.tmp / "not-there.json")
+        code, printed = run("One.", "--engine", "tone", "-o", str(self.out))
+        self.assertEqual(code, 2, printed)
+        self.assertEqual(self.files(), ["lines.json"])
+        self.assertTrue((self.out / "lines.json").is_symlink())
 
 
 class StoppedWriteTest(Folder):
