@@ -31,7 +31,10 @@ can warn or fail, but never pass, since the sound itself was not read. A plan wi
 skipped: words heard there are a song's. A video whose meta names another language ("language" or "lang") is not
 transcribed, and one whose captions or script are mostly not in Latin letters is skipped. Coverage only fails
 against a plan's texts, and only on words heard with some confidence: captions read in the frames are sampled twice
-a second, so short ones are missed, and it only warns.
+a second, so short ones are missed, and it only warns. A plan whose texts hold no caption (a hook, a title) does
+not say what else is on screen, so the frames are read too: captions burned in after the plan was drawn
+(shorts/fixes/captions.py) count. They can only lift the verdict, to a pass or a warning, when with them the share
+reaches fail_below_share.
 
 Garbled writing fails for broken encoding (a replacement character, "Ã©") in the plan's texts. In the frames, text
 that the reader cannot make out, or words no language would spell, only warn: the reader knows Latin, Chinese and
@@ -148,6 +151,11 @@ def _planned(media) -> list[Shown]:
         if _tidy(said) and length > 0:
             found.append(Shown(_tidy(said), start, start + length))
     return sorted(found, key=lambda shown: shown.start)
+
+
+def has_planned_captions(media) -> bool:
+    """Whether a text of the plan is a caption (the role a Text has when it names none)."""
+    return any(item.get("role", "caption") == "caption" for item in _records(_plan(media), "texts"))
 
 
 # --------------------------------------------------------------------------- what the frames show
@@ -625,6 +633,17 @@ def _run_together(said: list, index: int, captions: list) -> bool:
     return False
 
 
+def _missed(heard: list, captions: list) -> list:
+    """(word, start) of each heard (word, start, end, probability) that no caption near its time shows."""
+    said = [_key(item[0]) for item in heard]
+    missed = []
+    for index, (word, start, end, _) in enumerate(heard):
+        near = [c for c in captions if c.start - WORD_SLACK < end and start < c.end + WORD_SLACK]
+        if not (_word_shown(word, near) or _run_together(said, index, near)):
+            missed.append((word, start))
+    return missed
+
+
 def _other_language(media) -> str:
     """Why the sound is not to be transcribed by an English-only model, or ""."""
     for name in ("language", "lang"):
@@ -698,12 +717,15 @@ def caption_coverage(media):
         return result(f"the captions have only {share:.0%} of the script's words ({how}){seen}",
                       measured=round(share, 3), expected=expected)
 
-    said = [_key(item[0]) for item in heard]
-    missed = []
-    for index, (word, start, end, _) in enumerate(heard):
-        near = [c for c in captions if c.start - WORD_SLACK < end and start < c.end + WORD_SLACK]
-        if not (_word_shown(word, near) or _run_together(said, index, near)):
-            missed.append((word, start))
+    missed = _missed(heard, captions)
+    if planned and missed and not has_planned_captions(media):
+        try:
+            also = _missed(heard, captions + _on_screen(media))
+        except models.ModelUnavailable:
+            also = missed                                   # the frames cannot be read: the plan alone decides
+        if len(also) < len(missed) and 1 - len(also) / len(heard) >= bad:
+            missed, planned = also, False
+            seen = f"; captions were read {text.FPS:g} times a second, so short ones may be missed"
     share = 1 - len(missed) / len(heard)
     if share >= least:
         return passed(measured=round(share, 3), expected=expected)
