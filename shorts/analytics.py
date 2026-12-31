@@ -11,7 +11,8 @@ Meta Business Suite's content export and rows from the Instagram insights API. H
 FIELDS, in English. Every column that is not read is named. A file without a post column (title, caption, link or
 ID), without a metric column, or with one row per day is refused. XLSX is not read: save it as CSV.
 
-A value that cannot be read is left empty and named, never taken as zero. A numeric date such as 03/04/2026 is read
+A value that cannot be read is left empty and named, never taken as zero. A count or a millisecond time such as
+"1.000" is not read: the dot may separate thousands. A numeric date such as 03/04/2026 is read
 month first unless another date of the same file shows the day comes first, and that reading is noted. The export
 headers come from third-party descriptions, not from real samples: they are guesses to confirm.
 
@@ -74,6 +75,11 @@ FIELDS = {
                   "average watch time (ms)", "ig reels avg watch time"),
 }
 _MILLISECONDS = ("average watch time (ms)", "ig reels avg watch time")
+# links whose path names the post, so that the query only tracks; anywhere else the query may be what names it
+_NAMED_BY_PATH = re.compile(
+    r"(?:^|//|\.)(?:tiktok\.com/@[^/]*/(?:video|photo)|instagram\.com/(?:[^/]+/)?(?:p|reel|reels|tv)"
+    r"|youtube\.com/(?:shorts|live)|youtu\.be|facebook\.com/(?:reel|[^/]+/(?:videos|posts))|fb\.watch)/[^/]",
+    re.IGNORECASE)
 _COUNTS = ("views", "reach", "shares", "likes", "comments", "saves", "follows")
 _BLANK = ("", "-", "--", "n/a", "na", "null", "none")
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
@@ -129,7 +135,7 @@ def _header(name: str) -> str:
 
 def parse_count(text: str) -> int | None:
     """A whole number, with or without comma thousands separators. ValueError for anything else."""
-    if re.fullmatch(r"\d+(\.0+)?|\d{1,3}(,\d{3})+", text):
+    if re.fullmatch(r"\d+(\.0{1,2})?|\d{1,3}(,\d{3})+", text):      # "1.000" may be a thousand, so not read
         return int(float(text.replace(",", "")))
     raise ValueError(text)
 
@@ -302,6 +308,8 @@ def read_export(path: str | Path, platform: str | None = None) -> Export:
                 else:
                     seconds = parse_seconds(value)
                     if key == "avg_watch" and names[where[key]] in _MILLISECONDS:
+                        if re.fullmatch(r"\d{1,3}\.\d{3}", value):      # 7.500 ms may be 7500
+                            raise ValueError(value)
                         seconds /= 1000
                     setattr(item, key, seconds)
             except ValueError:
@@ -324,9 +332,10 @@ def read_export(path: str | Path, platform: str | None = None) -> Export:
 def _key(item: Item):
     if item.link:
         link = item.link.split("#")[0]
-        if "watch?" not in link:                    # there the query names the video; elsewhere it tracks
-            link = link.split("?")[0]
-        return item.platform, "link", link.rstrip("/")
+        path, _, query = link.partition("?")
+        if query and not _NAMED_BY_PATH.search(path):     # watch/?v=, permalink.php?story_fbid= and the like
+            return item.platform, "link", path.rstrip("/"), query
+        return item.platform, "link", path.rstrip("/")
     if item.id:
         return item.platform, "id", item.id
     words = " ".join((item.title or item.description).casefold().split())

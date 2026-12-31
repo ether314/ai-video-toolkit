@@ -99,6 +99,19 @@ class Parsers(Folder):
         self.assertEqual((post.views, post.shares, post.published, post.avg_watch), (None, None, None, None))
         self.assertEqual(len(export.problems), 3, export.problems)
 
+    def test_a_dot_before_three_digits_is_not_read_as_a_decimal(self):
+        path = self.folder / "eu.csv"
+        path.write_text("Video title;Views;Shares;ig_reels_avg_watch_time\n"
+                        "a;1.000;5;7.500\nb;12.000;40;7500\nc;120.000;1.000;7500.5\nd;3.00;1.0;900\n",
+                        encoding="utf-8")
+        export = analytics.read_export(path)
+        self.assertEqual([p.views for p in export.posts], [None, None, None, 3])
+        self.assertEqual([p.shares for p in export.posts], [5, 40, None, 1])
+        self.assertEqual([p.avg_watch for p in export.posts], [None, 7.5, 7.5005, 0.9])
+        self.assertEqual(len(export.problems), 5, export.problems)
+        self.assertIn("row 2: Views '1.000' was not read", export.problems)
+        self.assertIn("row 2: ig_reels_avg_watch_time '7.500' was not read", export.problems)
+
     def test_a_cut_off_row_is_not_a_post(self):
         path = self.folder / "cut.csv"
         path.write_text("Video title,Views,Shares\nwhole,10,1\ncut,10", encoding="utf-8")
@@ -141,6 +154,27 @@ class Parsers(Folder):
         (post,), repeats = analytics.merge(old.posts + new.posts)
         self.assertEqual((repeats, post.views, post.shares, post.avg_watch), (1, 200, 6, 9.0))
         self.assertAlmostEqual(post.shares_per_view, 0.03)
+
+
+    def test_links_that_name_the_post_in_the_query_stay_apart(self):
+        facebook = "https://www.facebook.com/"
+        for one, other in (("watch/?v=111", "watch/?v=222"), ("watch?v=111", "watch?v=222"),
+                           ("permalink.php?story_fbid=1&id=9", "permalink.php?story_fbid=2&id=9"),
+                           ("story.php?story_fbid=1&id=9", "story.php?story_fbid=2&id=9"),
+                           ("photo/?fbid=1", "photo/?fbid=2"), ("video.php?v=1", "video.php?v=2")):
+            with self.subTest(one):
+                posts, repeats = analytics.merge([item(platform="facebook", link=facebook + tail)
+                                                  for tail in (one, other, one)])
+                self.assertEqual((repeats, [p.link for p in posts]), (1, [facebook + one, facebook + other]))
+
+    def test_a_query_after_a_path_that_names_the_post_only_tracks(self):
+        for link in ("https://www.tiktok.com/@me/photo/1", "https://instagram.com/p/x/",
+                     "https://www.instagram.com/me/reel/x", "https://youtube.com/shorts/x", "youtu.be/x",
+                     "https://m.facebook.com/reel/1", "https://www.facebook.com/me/videos/1/",
+                     "https://www.facebook.com/me/posts/1", "https://fb.watch/x/"):
+            with self.subTest(link):
+                posts, repeats = analytics.merge([item(link=link), item(link=link + "?si=abc")])
+                self.assertEqual((len(posts), repeats), (1, 1))
 
 
 class Join(Folder):
