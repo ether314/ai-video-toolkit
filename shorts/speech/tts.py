@@ -8,7 +8,9 @@ speak() writes line-001.wav, line-002.wav, ... (mono, 16 bit), a <name>.meta.jso
 library keep the AI flag) and lines.json with the text, start and duration of every line. Every line is spoken
 before any is written: one the engine cannot say, or that comes out silent, stops the run and leaves the folder as
 it was. A folder's earlier lines are replaced, and a file of the same name that lines.json does not list is never
-overwritten. The new files are written aside first (a .say-* folder inside), then moved into place. While they are
+overwritten. A <name>.meta.json describes every media file of that name, so a folder with another one (a line-001.mp3
+beside where line-001.wav goes, or went) is refused: its details would be written over or removed. The new files are
+written aside first (a .say-* folder inside), then moved into place. While they are
 moved, lines.json says "incomplete" and lists every file of both runs, so a run that stops there can be run again;
 and no WAV stands without its own .meta.json.
 
@@ -42,6 +44,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from shorts.assets import kind_of
 from shorts.timeline import Timeline, Track
 
 MODEL = "hf://gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce43110b87852f"    # the one ptts 0.10.2 names
@@ -215,6 +218,17 @@ def _earlier(folder: Path) -> list:
     return names
 
 
+def _shares_meta(folder: Path, wavs: set) -> Path | None:
+    """A media file in `folder`, not one of `wavs`, that the .meta.json of one of them describes too. Letter case is
+    ignored: on some disks the two names are one file."""
+    if not folder.is_dir():
+        return None
+    metas = {_meta_of(wav).casefold() for wav in wavs}
+    return next((other for other in sorted(folder.iterdir())
+                 if other.name not in wavs and kind_of(other) and not other.is_dir()
+                 and _meta_of(other.name).casefold() in metas), None)
+
+
 def _sound(engine: TTSBackend, number: int, text: str) -> tuple:
     """(16-bit samples, rate) of one line, or TTSFailed."""
     import numpy as np
@@ -258,6 +272,10 @@ def speak(texts: list, folder: str | Path, engine: TTSBackend, *, gap: float = G
         if name not in ours and os.path.lexists(folder / name):
             raise ValueError(f"{folder / name} is already there and {MANIFEST} does not list it: "
                              "choose another folder, or move it away")
+    other = _shares_meta(folder, {*names, *earlier})
+    if other:
+        raise ValueError(f"{other} goes by {_meta_of(other.name)}, which this run would write or remove: "
+                         "choose another folder, or move it away")
 
     engine.load()
     sounds = [_sound(engine, number, text) for number, text in enumerate(texts, 1)]

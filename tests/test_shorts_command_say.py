@@ -156,6 +156,38 @@ class ToneTest(Folder):
             self.assertEqual(path.read_text(encoding="utf-8"), content)
             path.unlink()
 
+    def test_a_line_that_would_share_its_meta_with_another_media_file_is_refused(self):
+        self.out.mkdir()
+        for name in ("line-001.mp3", "line-001.mp4", "line-001.PNG", "LINE-001.flac"):      # sound, video, picture
+            (self.out / name).write_bytes(b"theirs")
+            for engine in ("tone", "phonon"):
+                asked = self.ptts()
+                code, printed = run("One.", "--engine", engine, "-o", str(self.out))
+                self.assertEqual(code, 2, printed)
+                self.assertIn(name, printed)
+                self.assertEqual(asked["loads"], [])
+            self.assertEqual(self.files(), [name])
+            (self.out / name).unlink()
+
+    def test_the_meta_a_copy_of_an_earlier_line_goes_by_is_neither_replaced_nor_removed(self):
+        self.ptts()
+        self.assertEqual(run("One.", "Two.", "-o", str(self.out))[0], 0)
+        for copy, script in (("line-001.mp3", ["New."]), ("line-002.mp3", ["New."])):      # rewritten, removed
+            (self.out / copy).write_bytes(b"a copy")
+            before = {name: (self.out / name).read_bytes() for name in self.files()}
+            code, printed = run(*script, "--engine", "tone", "-o", str(self.out))
+            self.assertEqual(code, 2, printed)
+            self.assertIn(copy, printed)
+            self.assertEqual({name: (self.out / name).read_bytes() for name in self.files()}, before)
+            (self.out / copy).unlink()
+
+    def test_other_files_beside_the_lines_do_not_stop_a_run(self):
+        self.out.mkdir()
+        for name in ("line-001.txt", "line-002.mp3", "line-001.take2.mp3"):
+            (self.out / name).write_bytes(b"theirs")
+        code, printed = run("One.", "--engine", "tone", "-o", str(self.out))
+        self.assertEqual(code, 0, printed)
+
     def test_a_link_called_lines_json_that_leads_nowhere_is_kept(self):
         self.out.mkdir()
         (self.out / "lines.json").symlink_to(self.tmp / "not-there.json")
