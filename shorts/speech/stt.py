@@ -42,6 +42,7 @@ MIN_MATCH = 0.6
 MIN_DENSITY = 0.5
 SHORT_S = 0.5            # this much less sound than the file says it has is a warning
 _DASHES = re.compile(r"[-\u2010-\u2015/]+")
+_BRACKETED = re.compile(r"\[[^\]]*\]|[\[\]]")          # a cue, or a bracket left without its pair
 
 
 @dataclass(frozen=True)
@@ -153,19 +154,21 @@ def _parts(text: str, whole: set) -> list:
 
 
 def _heard(words: tuple) -> list:
-    """The heard words, a piece that starts with a hyphen ("well", "-known") put back on the one before it."""
+    """The heard words, a piece that starts with a hyphen ("well", "-known") put back on the one before it, with
+    the times of each piece kept."""
     joined = []
     for w in words:
         if joined and len(w.text) > 1 and _DASHES.match(w.text) and w.text[1].isalnum():
-            joined[-1] = {"word": joined[-1]["word"] + w.text, "start": joined[-1]["start"], "end": w.end}
+            joined[-1]["word"] += w.text
+            joined[-1]["times"].append((w.start, w.end))
         elif script_align.norm(w.text):
-            joined.append({"word": w.text, "start": w.start, "end": w.end})
+            joined.append({"word": w.text, "times": [(w.start, w.end)]})
     return joined
 
 
 def align(transcript: Transcript, script: str) -> Alignment:
     """The words of a known script, timed by what was heard. Cues in [brackets] are not words."""
-    lines = [{"id": number, "text": text} for number, text in enumerate(script.splitlines(), 1)]
+    lines = [{"id": number, "text": _BRACKETED.sub(" ", text)} for number, text in enumerate(script.splitlines(), 1)]
     plan = {"lines": lines}
     wanted = script_align.script_words(plan)
     if not wanted:
@@ -180,10 +183,12 @@ def align(transcript: Transcript, script: str) -> Alignment:
     said = {script_align.norm(word["word"]) for word in joined}
     heard = []
     for word in joined:
-        parts = _parts(word["word"], written)
-        step = (word["end"] - word["start"]) / len(parts)
-        heard += [{"word": part, "start": word["start"] + k * step, "end": word["start"] + (k + 1) * step}
-                  for k, part in enumerate(parts)]
+        parts, times = _parts(word["word"], written), word["times"]
+        if len(parts) != len(times):          # not one heard time for each part: share the whole time evenly
+            start = times[0][0]
+            step = (times[-1][1] - start) / len(parts)
+            times = [(start + k * step, start + (k + 1) * step) for k in range(len(parts))]
+        heard += [{"word": part, "start": start, "end": end} for part, (start, end) in zip(parts, times)]
     pieces = {"lines": [{"id": number, "text": " ".join(_parts(word["word"], said))}
                         for number, word in enumerate(wanted)]}
     timed, _ = script_align.align(pieces, heard)

@@ -276,6 +276,22 @@ class Transcribe(unittest.TestCase):
         word = stt.align(heard("A", "well", "-known", "trick."), "A well-known trick.").words[1]
         self.assertEqual((word.start, word.end), (1.0, 2.8))
 
+    def test_a_cue_in_brackets_is_never_a_word(self):
+        heard = stt.Transcript(tuple(stt.Word(t, float(i), i + 0.8)
+                                     for i, t in enumerate(("hello", "there", "my", "friend"))), 10.0, "tiny.en")
+        for cue in ("[off-screen]", "[sotto-voce]", "[off-screen voice]", "[beat 2]", "[a very long stage direction]",
+                    "[", "]"):
+            with self.subTest(cue=cue):
+                lined = stt.align(heard, f"Hello there {cue} my friend")
+                self.assertEqual([w.text for w in lined.words], ["Hello", "there", "my", "friend"])
+                self.assertEqual((lined.matched, lined.warnings), (1.0, ()))
+
+    def test_a_piece_heard_with_a_hyphen_keeps_its_own_time(self):
+        heard = stt.Transcript((stt.Word("went", 1.0, 1.3), stt.Word("-and", 4.0, 4.3),
+                                stt.Word("stopped", 4.3, 4.8)), 10.0, "tiny.en")
+        lined = stt.align(heard, "went and stopped")
+        self.assertEqual([(w.start, w.end) for w in lined.words], [(1.0, 1.3), (4.0, 4.3), (4.3, 4.8)])
+
     def test_script_words_that_cannot_be_matched_are_named(self):
         self.whisper()
         lined = stt.align(stt.transcribe(self.video), "Hello there, big world \u043f\u0440\u0438\u0432\u0435\u0442 -")
