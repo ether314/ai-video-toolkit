@@ -190,7 +190,7 @@ def align(transcript: Transcript, script: str) -> Alignment:
     grouped = [[] for _ in wanted]
     for piece in timed:
         grouped[piece["line_id"]].append(piece)
-    found = [all(piece["heard"] for piece in group) for group in grouped]
+    found = [all(piece.get("heard") for piece in group) for group in grouped]      # none at all: no key
     hits = sum(found)
     matched = round(hits / len(wanted), 3)
     if matched < MIN_MATCH:
