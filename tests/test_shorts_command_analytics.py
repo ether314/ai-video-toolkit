@@ -2,16 +2,21 @@
 from __future__ import annotations
 
 import csv
+import json
+import os
+import shutil
 import sys
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from shorts import analytics
+from shorts import analytics, originality, postkit
+from shorts_media import make_video
 
 YOUTUBE = ["Content", "Video title", "Video publish time", "Duration", "Views", "Engaged views",
            "Average view duration", "Average percentage viewed (%)", "Thumbnail impressions", "Shares"]
@@ -32,6 +37,10 @@ class Folder(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name).resolve()
+
+
+def item(title="", platform="tiktok", **known) -> analytics.Item:
+    return analytics.Item(platform, "a.csv", 2, title=title, **known)
 
 
 class Parsers(Folder):
@@ -122,6 +131,96 @@ class Parsers(Folder):
         (post,), repeats = analytics.merge(old.posts + new.posts)
         self.assertEqual((repeats, post.views, post.shares, post.avg_watch), (1, 200, 6, 9.0))
         self.assertAlmostEqual(post.shares_per_view, 0.03)
+
+
+class Join(Folder):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.video = make_video(Path(cls.tmp.name) / "source.mp4", size="270x480", seconds=3)
+
+    def setUp(self):
+        super().setUp()
+        self.outbox = self.folder / "outbox"
+        self.history = self.folder / "delivered.json"
+        patch = mock.patch.dict(os.environ, {"SHORTS_HISTORY": str(self.history)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def kit(self, name: str, **meta) -> Path:
+        folder = self.outbox / name
+        folder.mkdir(parents=True)
+        shutil.copy(self.video, folder / "video.mp4")
+        (folder / "video.meta.json").write_text(json.dumps(meta), encoding="utf-8")
+        (folder / "post.md").write_text("x", encoding="utf-8")
+        with open(folder / "video.mp4", "ab") as handle:
+            handle.write(name.encode())                # each kit its own bytes
+        return folder / "video.mp4"
+
+    def kits(self):
+        return analytics.find_kits(self.outbox, originality.load())
+
+    def test_a_kit_that_build_wrote_is_found_by_what_it_said_to_paste(self):
+        source = Path(shutil.copy(self.video, self.folder / "made.mp4"))
+        built = postkit.build(source, self.outbox, day=date(2026, 12, 1),
+                              given={"title": "Cats at noon", "caption": "Watch the cat", "hashtags": ["cats"]})
+        kits, problems, _ = self.kits()
+        self.assertEqual(problems, [])
+        matches = analytics.join([item("Watch the cat #cats"), item("Cats at noon", "youtube")], kits)
+        self.assertEqual([m.kit and m.kit.name for m in matches], [built.folder.name] * 2)
+        self.assertAlmostEqual(matches[0].kit.duration, 3.0, delta=0.2)
+
+    def test_words_length_and_date_decide(self):
+        self.kit("2026-12-01-list-facts", caption="Ten facts about the deep sea, part 1")
+        kits, _, _ = self.kits()
+        long = "Ten facts about the deep sea, part 1"
+        for post, joined in ((item(long), True),
+                             (item(long + " (more soon)"), True),            # words added after pasting
+                             (item("Ten facts about the deep sea, p…"), True),           # cut off by the export
+                             (item(long + "0"), False),                      # part 10 is another video
+                             (item("Ten facts"), False),                     # too short to be sure
+                             (item(long, duration=30.0), False),
+                             (item(long, published=date(2026, 11, 1)), False),
+                             (item(""), False)):
+            with self.subTest(post.title, duration=post.duration, published=post.published):
+                (match,) = analytics.join([post], kits)
+                self.assertEqual(match.kit is not None, joined, match.why)
+                self.assertTrue(joined or match.why)
+
+    def test_the_history_picks_between_variants(self):
+        self.kit("2026-12-01-list-a", title="Same words")
+        posted = self.kit("2026-12-01-list-b", title="Same words")
+        kits, _, _ = self.kits()
+        (match,) = analytics.join([item("Same words")], kits)
+        self.assertIsNone(match.kit)
+        self.assertIn("several kits fit", match.why)
+        originality.record(posted, day=date(2026, 12, 2))
+        kits, _, _ = self.kits()
+        (match,) = analytics.join([item("Same words", published=date(2026, 12, 2))], kits)
+        self.assertEqual((match.kit.name, match.kit.recorded, match.kit.posted),
+                         ("2026-12-01-list-b", True, date(2026, 12, 2)))
+
+    def test_two_posts_do_not_share_a_kit_on_one_platform(self):
+        self.kit("2026-12-01-list-a", title="Same words")
+        kits, _, _ = self.kits()
+        both = analytics.join([item("Same words"), item("Same words")], kits)
+        self.assertEqual([m.kit for m in both], [None, None])
+        elsewhere = analytics.join([item("Same words"), item("Same words", "youtube")], kits)
+        self.assertTrue(all(m.kit for m in elsewhere))
+
+    def test_a_recorded_video_outside_the_kits_and_what_cannot_be_read(self):
+        lone = Path(shutil.copy(self.video, self.folder / "lone.mp4"))
+        (self.folder / "lone.meta.json").write_text(json.dumps({"title": "On its own"}), encoding="utf-8")
+        originality.record(lone)
+        self.kit("2026-12-01-broken", title="x").with_suffix(".meta.json").write_text("{", encoding="utf-8")
+        (self.outbox / "2026-12-01-empty").mkdir()
+        (self.outbox / "2026-12-01-empty" / "post.md").write_text("x", encoding="utf-8")
+        kits, problems, notes = self.kits()
+        self.assertEqual([k.name for k in kits], ["lone.mp4"])
+        self.assertEqual(len(problems), 2, problems)
+        lone.unlink()
+        self.assertIn("no longer there", self.kits()[2][0])
 
 
 if __name__ == "__main__":

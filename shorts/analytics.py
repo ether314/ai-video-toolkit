@@ -2,6 +2,8 @@
 
     export = read_export(path)              # one file -> Export (posts, columns not read, problems)
     posts, repeats = merge(export.posts)    # the same post in two exports is one post
+    kits, problems, notes = find_kits(Path("outbox"), originality.load())
+    matches = join(posts, kits)             # one Match per post: its kit, or why it has none
 
 Which files (docs/research/platforms.md section 6): YouTube Studio "Table data.csv", TikTok Studio's Content export,
 Meta Business Suite's content export and rows from the Instagram insights API. Headers are matched by the aliases in
@@ -11,19 +13,34 @@ ID), without a metric column, or with one row per day is refused. XLSX is not re
 A value that cannot be read is left empty and named, never taken as zero. A numeric date such as 03/04/2026 is read
 month first unless another date of the same file shows the day comes first, and that reading is noted. The export
 headers come from third-party descriptions, not from real samples: they are guesses to confirm.
+
+The kits are the folders `shorts.py kit` and `factory` wrote (post.md and video.mp4), and the videos recorded with
+`shorts.py delivered add`, which are read through the .meta.json beside them. A post belongs to a kit when its title
+or caption is the text the kit gives to paste, or starts with it (PREFIX characters or more). A length more than
+SECONDS_APART from the video's, or a publish date before the kit was made, rules a kit out. Among several, the one
+recorded as posted, then posted within a day of the publish date, then of the same length wins; still several, or two
+posts for one kit, is left unjoined and said. Nothing is joined by date or length alone. The limits are guesses.
 """
 from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from shorts import postkit
+from shorts.assets import sha256
+from shorts.media import Media
+
 PLATFORMS = ("tiktok", "youtube", "instagram", "facebook")
+PREFIX = 30                  # characters two texts must share when one only starts with the other
+SECONDS_APART = 2.0          # a post and a video whose lengths differ by more are not the same
+_POST_NAMES = {"tiktok": "tiktok", "youtube": "shorts", "instagram": "reels"}      # as shorts/platforms.py has them
 
 # field -> the headers it is read from, the preferred one first
 FIELDS = {
@@ -326,3 +343,165 @@ def merge(items: list) -> tuple[list, int]:
                 setattr(best, name, value)
         kept[seen[key]] = best
     return kept, repeats
+
+
+# --------------------------------------------------------------------------- the kits
+@dataclass
+class Kit:
+    """A delivered video: a post kit, or a video recorded as posted."""
+    name: str
+    video: Path
+    texts: dict                            # "tiktok" | "shorts" | "reels" -> {(text, cut off)}
+    format: str = ""
+    duration: float | None = None
+    made: date | None = None               # from the kit folder's name
+    posted: date | None = None             # from the delivery history
+    recorded: bool = False
+
+
+@dataclass
+class Match:
+    kit: Kit | None = None
+    why: str = ""                          # why there is no kit
+
+
+def _norm(text: str) -> tuple[str, bool]:
+    """(the text as it is compared, whether it was cut off with an ellipsis)."""
+    words = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+    cut = words.endswith("...")            # NFKC writes the one-character ellipsis as three dots
+    return (words[:-3].rstrip() if cut else words), cut
+
+
+def _read_kit(video: Path, is_kit: bool, notes: list) -> Kit:
+    meta = json.loads(video.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    post = postkit.read_post(meta, video.parent)
+    texts = {}
+    for name in _POST_NAMES.values():
+        fitted = postkit.fit(post, name)
+        found = (_norm(t) for t in (fitted.title, fitted.text, post.title, post.caption))
+        texts[name] = {pair for pair in found if pair[0]}
+    kit = Kit(video.parent.name if is_kit else video.name, video, texts, post.format)
+    if is_kit and (stamp := re.match(r"\d{4}-\d{2}-\d{2}", video.parent.name)):
+        try:
+            kit.made = date.fromisoformat(stamp.group(0))
+        except ValueError:
+            pass
+    try:
+        kit.duration = Media(video).duration or None
+    except (OSError, RuntimeError, ValueError) as error:
+        notes.append(f"the length of {kit.name} was not read: {error}")
+    return kit
+
+
+def find_kits(folder: Path | None, history: list) -> tuple[list, list, list]:
+    """The kits under `folder` and the videos in `history` (originality.load()). Returns (kits, problems, notes):
+    a problem is a kit that could not be read, a note one that is gone or only partly read."""
+    problems: list = []
+    notes: list = []
+    found: dict = {}                       # video path -> is it a kit
+    if folder and folder.is_dir():
+        for sub in sorted(folder.iterdir()):
+            if sub.name.startswith(".") or not (sub / "post.md").is_file():
+                continue
+            if (sub / "video.mp4").is_file():
+                found[(sub / "video.mp4").resolve()] = True
+            else:
+                problems.append(f"kit {sub.name} has no video.mp4")
+    for post in history:
+        there = [Path(p) for p in post.paths if Path(p).is_file()]
+        for path in there:
+            found.setdefault(path.resolve(), path.name == "video.mp4" and (path.parent / "post.md").is_file())
+        if not there:
+            notes.append(f"recorded as posted on {post.date} but no longer there: {post.paths[0]}")
+
+    by_path = {str(Path(p).resolve()): post for post in history for p in post.paths}
+    by_hash = {post.sha256: post for post in history}
+    kits: dict = {}                        # sha256 -> Kit: copies of one video are one
+    for video, is_kit in found.items():
+        name = video.parent.name if is_kit else video.name
+        if not video.with_suffix(".meta.json").is_file():
+            problems.append(f"{name} has no .meta.json, so no words to match it by")
+            continue
+        try:
+            digest = sha256(video)
+            kit = _read_kit(video, is_kit, notes)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            problems.append(f"{name} was not read: {error}")
+            continue
+        post = by_hash.get(digest) or by_path.get(str(video))
+        if post:
+            kit.recorded = True
+            try:
+                kit.posted = date.fromisoformat(post.date)
+            except (TypeError, ValueError):
+                problems.append(f"{name}: the delivery history's date {post.date!r} was not understood")
+        kits.setdefault(digest, kit)
+    return list(kits.values()), problems, notes
+
+
+def _level(words: list, texts: set) -> int:
+    """2: the post's words are the kit's. 1: one starts with the other. 0: neither."""
+    best = 0
+    for said, said_cut in words:
+        for kept, kept_cut in texts:
+            if said == kept:
+                return 2
+            short, long, cut = (said, kept, said_cut) if len(said) < len(kept) else (kept, said, kept_cut)
+            # whole words only ("part 1" is not the start of "part 10"), unless the shorter one was cut off
+            if len(short) >= PREFIX and long.startswith(short) and (cut or long[len(short)] == " "):
+                best = 1
+    return best
+
+
+def _near(item: Item, kit: Kit) -> bool:
+    return bool(item.published and kit.posted and abs((item.published - kit.posted).days) <= 1)
+
+
+def _match(item: Item, kits: list) -> tuple[Match, int]:
+    words = [pair for pair in (_norm(item.title), _norm(item.description)) if pair[0]]
+    if not words:
+        return Match(why="the export gives no title or caption to match by"), 0
+    name = _POST_NAMES.get(item.platform)
+    fits = []
+    ruled_out = 0
+    for kit in kits:
+        texts = kit.texts[name] if name else set().union(*kit.texts.values())
+        if not (level := _level(words, texts)):
+            continue
+        longer = item.duration and kit.duration and abs(item.duration - kit.duration) > SECONDS_APART
+        early = item.published and kit.made and item.published < kit.made - timedelta(days=1)
+        if longer or early:
+            ruled_out += 1
+        else:
+            fits.append((level, kit))
+    if not fits:
+        why = (f"{ruled_out} kit(s) have these words but another length, or were made after it was published"
+               if ruled_out else "no kit has this title or caption")
+        return Match(why=why), 0
+    for better in (lambda f: f[0] == 2, lambda f: f[1].recorded, lambda f: _near(item, f[1]),
+                   lambda f: bool(item.duration and f[1].duration and abs(item.duration - f[1].duration) <= 0.5)):
+        fits = [f for f in fits if better(f)] or fits
+    if len(fits) > 1:
+        return Match(why="several kits fit: " + ", ".join(sorted(kit.name for _, kit in fits))), 0
+    return Match(fits[0][1]), fits[0][0]
+
+
+def join(items: list, kits: list) -> list[Match]:
+    """One Match per item, in order. A kit goes to one post per platform."""
+    found = [_match(item, kits) for item in items]
+    claims: dict = {}                      # (platform, kit) -> the items that want it
+    for index, (match, _) in enumerate(found):
+        if match.kit:
+            claims.setdefault((items[index].platform, match.kit.video), []).append(index)
+    matches = [match for match, _ in found]
+    for wanted in claims.values():
+        if len(wanted) == 1:
+            continue
+        best = wanted
+        for better in (lambda i: found[i][1] == 2, lambda i: _near(items[i], matches[i].kit)):
+            best = [i for i in best if better(i)] or best
+        name = matches[wanted[0]].kit.name
+        for index in wanted:
+            if len(best) > 1 or index != best[0]:
+                matches[index] = Match(why=f"{len(wanted)} posts fit the kit {name}")
+    return matches
