@@ -1,7 +1,12 @@
-"""End-to-end tests against local mocks. No network, no spend.   python -m unittest discover -s tests -v"""
+"""End-to-end tests against local mocks. No network, no spend.   python -m unittest discover -s tests -v
+
+A full-size finish takes several times as long as one at the render's own size, so only the full-run test makes
+1080x1920 cuts. A test that does not check the output size passes --no-upscale (upscale=False).
+"""
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +23,8 @@ def ffmpeg(*args: str) -> None:
 
 
 class PipelineTest(unittest.TestCase):
+    filmed: Path | None = None      # see filmed_run()
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -62,6 +69,35 @@ class PipelineTest(unittest.TestCase):
 
     def latest_run(self) -> Path:
         return sorted(self.runs.glob("*"))[-1]
+
+    def filmed_run(self) -> Path:
+        """A run of this test's own, planned, voiced, directed and filmed, ready to be finished. Those four
+        steps run once in a process; every later caller starts from a copy of what they left."""
+        if self.filmed:
+            return Path(shutil.copytree(self.filmed, self.runs / self.filmed.name))
+        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"],
+                     ["video", "--yes"]):
+            out = self.cli(*step)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run = self.latest_run()
+        type(self).filmed = Path(shutil.copytree(run, Path(self.tmp.name) / "filmed" / run.name))   # before any finish
+        return run
+
+    def finish_revoiced(self, run: Path, *, new_strain: float, first_strain: float):
+        """Finish `run` with --revoice, in process, as if the video said line 1 30% faster and line 10 20% slower
+        than the voice track, and the new takes needed `new_strain` of stretching against the first ones'
+        `first_strain`. Returns the mock that stood in for the pipeline's say()."""
+        from unittest import mock as umock
+        from vlogkit import align, pipeline as pl
+        from vlogkit.config import Settings
+
+        with umock.patch.dict(os.environ, self.env, clear=True), \
+                umock.patch.object(align, "pace_is_measurable", return_value=True), \
+                umock.patch.object(align, "line_pace", return_value={1: 1.3, 2: 1.05, 10: 0.8}), \
+                umock.patch.object(align, "strain", side_effect=[new_strain, first_strain]), \
+                umock.patch.object(pl, "say") as said:
+            pl.step_finish(Settings.from_env(), pl.Run(run), revoice=True, upscale=False)
+        return said
 
     # ------------------------------------------------------------------
     def test_full_run_with_claude_trim_probe_and_critique(self):
@@ -239,18 +275,15 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual(ref["audio_url"]["url"], url)
 
     def test_sample_plan_fits_30_seconds_without_any_claude_call(self):
-        out = self.cli("run", "--face", str(self.face), "--sample", "--no-claude", "--yes")
+        out = self.cli("run", "--face", str(self.face), "--sample", "--no-claude", "--yes", "--no-upscale")
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(self.state.chat, [])
         self.assertTrue((self.latest_run() / "final_joe.mp4").is_file())
 
     def test_finish_options_can_turn_the_phone_extras_off(self):
-        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"],
-                     ["video", "--yes"]):
-            self.assertEqual(self.cli(*step).returncode, 0)
+        run = self.filmed_run()
         out = self.cli("finish", "--captions", "punch", "--no-receipt", "--badge-from", "start", "--no-stt", "--no-upscale")
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        run = self.latest_run()
         self.assertEqual(self.state.stt, [])
         shape = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
                                 "-of", "csv=p=0", str(run / "final_native.mp4")], capture_output=True, text=True).stdout.strip()
@@ -263,10 +296,7 @@ class PipelineTest(unittest.TestCase):
         self.assertIn(",0:00:00.00,", badge)
 
     def test_finish_can_work_from_an_edited_copy_and_leaves_the_first_cuts_alone(self):
-        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"],
-                     ["video", "--yes"]):
-            self.assertEqual(self.cli(*step).returncode, 0)
-        run = self.latest_run()
+        run = self.filmed_run()
         first = self.cli("finish", "--no-stt", "--no-upscale")
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         original = (run / "final_native.mp4").read_bytes()
@@ -299,9 +329,7 @@ class PipelineTest(unittest.TestCase):
 
     def test_lines_are_re_recorded_when_the_video_speaks_at_another_pace(self):
         import json
-        from unittest import mock as umock
-        from vlogkit import align, pipeline as pl
-        from vlogkit.config import Settings
+        from vlogkit import align
 
         # A line's pace is read off the speeds its phrases needed, longer phrases counting for more.
         fitted = [{"line_id": 1, "words_s": 1.0, "tempo": 1.25, "guessed": False},
@@ -312,17 +340,9 @@ class PipelineTest(unittest.TestCase):
         self.assertFalse(align.pace_is_measurable([-30.0] * 500))            # no silences: word lengths are not trusted
         self.assertTrue(align.pace_is_measurable([-30.0] * 300 + [-70.0] * 200))
 
-        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"],
-                     ["video", "--yes"]):
-            self.assertEqual(self.cli(*step).returncode, 0)
-        run, first_takes = self.latest_run(), len(self.state.tts)
-        # The video says line 1 30% faster and line 10 20% slower than the voice track.
-        with umock.patch.dict(os.environ, self.env, clear=True), \
-                umock.patch.object(align, "pace_is_measurable", return_value=True), \
-                umock.patch.object(align, "line_pace", return_value={1: 1.3, 2: 1.05, 10: 0.8}), \
-                umock.patch.object(align, "strain", side_effect=[0.1, 0.5]), \
-                umock.patch.object(pl, "say") as said:      # the new takes needed less stretching (0.1) than the first (0.5)
-            pl.step_finish(Settings.from_env(), pl.Run(run), revoice=True)
+        run = self.filmed_run()
+        first_takes = len(self.state.tts)
+        said = self.finish_revoiced(run, new_strain=0.1, first_strain=0.5)    # the new takes needed less stretching
         self.assertEqual(sorted(call["generation_config"]["speed"] for call in self.state.tts[first_takes:]), [0.8, 1.3])
         self.assertTrue(any("re-recorded line 1, 10" in str(call) for call in said.call_args_list))
         report = json.loads((run / "sync_report.json").read_text())
@@ -330,23 +350,24 @@ class PipelineTest(unittest.TestCase):
         self.assertTrue(report["fitted"])
         self.assertEqual([call["of_video"] for call in self.state.stt], [False, True, False])   # track, video, re-recorded track
 
-        # New takes that need more stretching than the first ones are not used.
-        with umock.patch.dict(os.environ, self.env, clear=True), \
-                umock.patch.object(align, "pace_is_measurable", return_value=True), \
-                umock.patch.object(align, "line_pace", return_value={1: 1.3, 2: 1.05, 10: 0.8}), \
-                umock.patch.object(align, "strain", side_effect=[0.5, 0.1]), \
-                umock.patch.object(pl, "say") as said:
-            pl.step_finish(Settings.from_env(), pl.Run(run), revoice=True)
+        # Re-recording is opt-in: a plain finish never asks for new takes.
+        takes = len(self.state.tts)
+        self.assertEqual(self.cli("finish", "--no-upscale").returncode, 0)
+        self.assertEqual(len(self.state.tts), takes)
+
+    def test_new_takes_that_need_more_stretching_than_the_first_ones_are_not_used(self):
+        import json
+
+        run = self.filmed_run()
+        said = self.finish_revoiced(run, new_strain=0.5, first_strain=0.1)
         self.assertEqual(json.loads((run / "sync_report.json").read_text())["voice_source"], "voice.wav")
         self.assertTrue(any("first takes are used" in str(call) for call in said.call_args_list))
 
-        # Re-recording is opt-in: a plain finish never asks for new takes.
-        takes = len(self.state.tts)
-        self.assertEqual(self.cli("finish").returncode, 0)
-        self.assertEqual(len(self.state.tts), takes)
+    def test_fitting_switched_off_lays_the_track_over_the_picture_as_it_is(self):
+        import json
 
-        # Switched off: the track is laid over the picture as it is, with nothing under it.
-        out = self.cli("finish", "--no-fit", "--dry-voice")
+        run = self.filmed_run()
+        out = self.cli("finish", "--no-fit", "--dry-voice", "--no-upscale")     # with nothing under the voice either
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertFalse(json.loads((run / "sync_report.json").read_text())["fitted"])
         self.assertIn("not moved", out.stdout)
