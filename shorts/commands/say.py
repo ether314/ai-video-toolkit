@@ -10,8 +10,9 @@ that come with the model; a wrong name lists them. --gap is the pause between li
 Writes into DIR (default shorts-out/narration): line-001.wav, ..., a .meta.json beside each, and lines.json with the
 text, start and duration of every line. shorts/speech/tts.py says what is and is not measured.
 
-Exit 0: every line was written. 1: nothing was written, because the engine is not available here (skipped) or a line
-gave no usable sound. 2: the request was wrong.
+Exit 0: every line was written. 1: the engine is not available here (skipped) or a line gave no usable sound, and
+nothing was written; or the files could not be written, and the message says whether the folder is now incomplete.
+2: the request was wrong.
 """
 from __future__ import annotations
 
@@ -56,6 +57,9 @@ def run(args) -> int:
         return 1
     except tts.TTSFailed as error:
         print(f"failed, nothing was written: {error}")
+        return 1
+    except tts.TTSWriteFailed as error:
+        print(f"failed: {error}")
         return 1
     except OSError as error:
         print(f"error: {error}")

@@ -100,10 +100,20 @@ class ToneTest(Folder):
         spoken = tts.speak(["One two.", "Three."], self.out, tts.backend("tone"))
         picture = self.tmp / "picture.png"
         picture.write_bytes(b"x")
-        timeline = Timeline([Clip(str(picture), 0.0, 3.0)], tracks=spoken.tracks(at=1.0))
+        timeline = Timeline([Clip(str(picture), 0.0, 3.0)])
+        spoken.add_to(timeline, at=1.0)
         self.assertEqual(timeline.validate(), [])
         self.assertEqual([(t.role, t.start, t.duration) for t in timeline.tracks],
                          [("voice", 1.0, 0.6), ("voice", 1.85, 0.3)])
+        self.assertNotIn("ai_generated", timeline.meta)        # beeps say nothing about the rest
+
+    def test_an_ai_voice_marks_the_timeline_ai_made(self):
+        self.ptts()
+        spoken = tts.speak(["Hello."], self.out, tts.backend("phonon"))
+        for meta in ({}, {"ai_generated": False}):
+            timeline = Timeline([], meta=meta)
+            spoken.add_to(timeline)
+            self.assertIs(timeline.meta["ai_generated"], True, meta)
 
     def test_a_file_of_lines_leaves_out_the_empty_ones(self):
         script = self.tmp / "script.txt"
@@ -140,6 +150,76 @@ class ToneTest(Folder):
             self.assertEqual(self.files(), [name])
             self.assertEqual(path.read_text(encoding="utf-8"), content)
             path.unlink()
+
+
+class StoppedWriteTest(Folder):
+    """A write or a move that stops partway, by a full disk or Ctrl-C."""
+
+    def say(self, *lines: str) -> tuple[int, str]:
+        return run(*lines, "--engine", "tone", "-o", str(self.out))
+
+    def contents(self) -> dict:
+        return {name: (self.out / name).read_bytes() for name in self.files()}
+
+    def stop_at(self, target, name: str, matches, error: BaseException):
+        real = getattr(target, name)
+
+        def stopping(*args, **options):
+            if matches(*args):
+                raise error
+            return real(*args, **options)
+
+        return mock.patch.object(target, name, stopping)
+
+    def test_a_sound_that_cannot_be_written_leaves_the_folder_as_it_was(self):
+        for before in ([], ["Old one.", "Old two."]):
+            if before:
+                self.assertEqual(self.say(*before)[0], 0)
+            kept = self.contents()
+            with self.stop_at(tts.wave, "open", lambda path, *_: path.endswith("line-002.wav"),
+                              OSError("disk full")):
+                code, printed = self.say("One.", "Two.", "Three.")
+            self.assertEqual(code, 1, printed)
+            self.assertIn("nothing was written", printed)
+            self.assertIn("disk full", printed)
+            self.assertEqual(self.contents(), kept)
+
+    def test_a_move_that_stops_leaves_a_folder_the_next_run_takes_over(self):
+        targets = ("lines.json", "line-001.meta.json", "line-001.wav", "line-002.meta.json", "line-003.wav")
+        for error in (OSError("disk full"), KeyboardInterrupt()):
+            for target in targets:
+                with self.subTest(target=target, error=type(error).__name__):
+                    self.out = self.tmp / f"{type(error).__name__}-{target}"
+                    self.assertEqual(self.say("Old one.", "Old two.")[0], 0)
+                    seen = []
+
+                    def last(source, destination, target=target):
+                        if Path(destination).name != target:
+                            return False
+                        seen.append(destination)          # lines.json is moved twice: stop at the final one
+                        return target != "lines.json" or len(seen) == 2
+
+                    with self.stop_at(tts.os, "replace", last, error):
+                        if isinstance(error, OSError):
+                            code, printed = self.say("One.", "Two.", "Three.")
+                            self.assertEqual(code, 1, printed)
+                            self.assertIn("incomplete", printed)
+                        else:
+                            with self.assertRaises(KeyboardInterrupt):
+                                self.say("One.", "Two.", "Three.")
+                    self.assertTrue(self.manifest()["incomplete"])
+                    for sound in self.out.glob("*.wav"):
+                        self.assertTrue(sound.with_suffix(".meta.json").is_file(), sound.name)
+                    code, printed = self.say("Again.")
+                    self.assertEqual(code, 0, printed)
+                    self.assertEqual(self.files(), ["line-001.meta.json", "line-001.wav", "lines.json"])
+
+    def test_a_stopped_run_never_leaves_an_ai_voice_marked_as_not_ai(self):
+        self.ptts()
+        self.assertEqual(run("Spoken.", "-o", str(self.out))[0], 0)
+        with self.stop_at(tts.os, "replace", lambda source, path: path.name == "line-001.wav", OSError("stop")):
+            self.assertEqual(self.say("Beep.")[0], 1)
+        self.assertEqual(self.files(), ["line-001.meta.json", "lines.json"])
 
 
 class PhononTest(Folder):

@@ -2,13 +2,15 @@
 
     spoken = tts.speak(["First line.", "Second line."], Path("narration"), tts.backend("phonon"))
     spoken.lines[1].start, spoken.lines[1].duration     # seconds, from the samples in the file
-    timeline.tracks += spoken.tracks(at=1.0)            # "voice" tracks for the renderer
+    spoken.add_to(timeline, at=1.0)                     # "voice" tracks, and the AI flag, for the renderer
 
 speak() writes line-001.wav, line-002.wav, ... (mono, 16 bit), a <name>.meta.json beside each (so `make` and the
 library keep the AI flag) and lines.json with the text, start and duration of every line. Every line is spoken
 before any is written: one the engine cannot say, or that comes out silent, stops the run and leaves the folder as
 it was. A folder's earlier lines are replaced, and a file of the same name that lines.json does not list is never
-overwritten.
+overwritten. The new files are written aside first (a .say-* folder inside), then moved into place. While they are
+moved, lines.json says "incomplete" and lists every file of both runs, so a run that stops there can be run again;
+and no WAV stands without its own .meta.json.
 
 The engine is a TTSBackend, so it can be swapped: subclass it and add the class to BACKENDS.
 
@@ -33,13 +35,14 @@ import json
 import math
 import os
 import re
+import tempfile
 import unicodedata
 import wave
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from shorts.timeline import Track
+from shorts.timeline import Timeline, Track
 
 MODEL = "hf://gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce43110b87852f"    # the one ptts 0.10.2 names
 GAP_S = 0.25                 # the pause between one line and the next
@@ -56,6 +59,10 @@ class TTSUnavailable(RuntimeError):
 
 class TTSFailed(RuntimeError):
     """The engine ran and did not give usable sound."""
+
+
+class TTSWriteFailed(RuntimeError):
+    """The files could not be written. The message says whether the folder was changed."""
 
 
 class TTSBackend:
@@ -168,15 +175,19 @@ class Spoken:
     lines: tuple
     warnings: tuple
     manifest: Path
+    ai_generated: bool
 
     @property
     def duration(self) -> float:
         return round(self.lines[-1].start + self.lines[-1].duration, 3)
 
-    def tracks(self, at: float = 0.0) -> list:
-        """The lines as "voice" tracks of a timeline, the first one `at` seconds in."""
-        return [Track(str(line.path), role="voice", start=round(at + line.start, 3), duration=line.duration)
-                for line in self.lines]
+    def add_to(self, timeline: Timeline, at: float = 0.0) -> None:
+        """Put the lines on `timeline` as "voice" tracks, the first one `at` seconds in. An AI voice marks the
+        timeline AI-made: the renderer reads timeline.meta, not the .meta.json beside a track."""
+        timeline.tracks += [Track(str(line.path), role="voice", start=round(at + line.start, 3),
+                                  duration=line.duration) for line in self.lines]
+        if self.ai_generated:
+            timeline.meta["ai_generated"] = True
 
 
 def _meta_of(wav: str) -> str:
@@ -219,7 +230,8 @@ def _sound(engine: TTSBackend, number: int, text: str) -> tuple:
 
 def speak(texts: list, folder: str | Path, engine: TTSBackend, *, gap: float = GAP_S) -> Spoken:
     """Say each text as one line into `folder`. ValueError: the request is wrong. TTSUnavailable: the engine cannot
-    run here. TTSFailed: a line gave no usable sound. In all three, nothing is written."""
+    run here. TTSFailed: a line gave no usable sound. In all three, nothing is written. TTSWriteFailed: the files
+    could not be written."""
     folder = Path(folder).expanduser().resolve()
     texts = [" ".join(str(text).split()) for text in texts]
     if not texts:
@@ -254,26 +266,51 @@ def speak(texts: list, folder: str | Path, engine: TTSBackend, *, gap: float = G
         lines.append(Line(text, folder / name, round(at, 3), round(duration, 3)))
         at += duration + gap
 
-    folder.mkdir(parents=True, exist_ok=True)
-    for wav in set(earlier) - set(names):
-        (folder / wav).unlink(missing_ok=True)
-        (folder / _meta_of(wav)).unlink(missing_ok=True)
-    for line, (pcm, rate) in zip(lines, sounds):
-        line.path.unlink(missing_ok=True)       # a link is replaced, not written through
-        with wave.open(str(line.path), "wb") as out:
-            out.setnchannels(1)
-            out.setsampwidth(2)
-            out.setframerate(rate)
-            out.writeframes(pcm.tobytes())
-        details = {"ai_generated": engine.ai_generated, "source": "tts", "engine": engine.name,
-                   "narration": line.text, "tags": ["narration" if engine.speech else "tone"]}
-        line.path.with_suffix(".meta.json").write_text(json.dumps(details, indent=2) + "\n", encoding="utf-8")
-
-    spoken = Spoken(tuple(lines), tuple(warnings), folder / MANIFEST)
+    spoken = Spoken(tuple(lines), tuple(warnings), folder / MANIFEST, engine.ai_generated)
     record = {"engine": engine.name, "model": MODEL if engine.name == Phonon.name else None, "voice": engine.voice,
               "speech": engine.speech, "ai_generated": engine.ai_generated, "gap_s": gap,
               "duration": spoken.duration, "warnings": warnings,
               "lines": [{"text": line.text, "file": line.path.name, "start": line.start, "duration": line.duration}
                         for line in lines]}
-    spoken.manifest.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _write(folder, earlier, spoken, sounds, engine, record)
     return spoken
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _write(folder: Path, earlier: list, spoken: Spoken, sounds: list, engine: TTSBackend, record: dict) -> None:
+    """Write everything aside, then move it into place (the module docstring says what a stop leaves)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    changed = False
+    try:
+        with tempfile.TemporaryDirectory(prefix=".say-", dir=folder) as temporary:
+            stage = Path(temporary)
+            for line, (pcm, rate) in zip(spoken.lines, sounds):
+                details = {"ai_generated": engine.ai_generated, "source": "tts", "engine": engine.name,
+                           "narration": line.text, "tags": ["narration" if engine.speech else "tone"]}
+                _write_json(stage / _meta_of(line.path.name), details)
+                with wave.open(str(stage / line.path.name), "wb") as out:
+                    out.setnchannels(1)
+                    out.setsampwidth(2)
+                    out.setframerate(rate)
+                    out.writeframes(pcm.tobytes())
+            _write_json(stage / MANIFEST, record)
+
+            new = {line.path.name for line in spoken.lines}
+            every = sorted(new.union(earlier))
+            _write_json(stage / "pending.json", {"incomplete": True, "lines": [{"file": wav} for wav in every]})
+            os.replace(stage / "pending.json", spoken.manifest)
+            changed = True
+            for wav in every:
+                (folder / wav).unlink(missing_ok=True)      # first: a WAV never stands beside another one's meta
+                if wav in new:
+                    os.replace(stage / _meta_of(wav), folder / _meta_of(wav))
+                    os.replace(stage / wav, folder / wav)
+                else:
+                    (folder / _meta_of(wav)).unlink(missing_ok=True)
+            os.replace(stage / MANIFEST, spoken.manifest)
+    except OSError as error:
+        state = f"{folder} is now incomplete, run it again" if changed else "nothing was written"
+        raise TTSWriteFailed(f"the files could not be written, {state}: {error}") from error
