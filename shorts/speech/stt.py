@@ -5,6 +5,8 @@
     heard.words                                   # (Word(text, start, end, probability), ...), seconds
     lined = stt.align(heard, script_text)         # the script's own words, with the times they were said
 
+Times are on the file's own timeline: a sound track that starts late is counted from the start of the file.
+
 faster-whisper is optional (requirements-shorts.txt) and its model is downloaded on first use, from the pinned
 commit in shorts/models.py. Without either, transcribe() raises models.ModelUnavailable: the caller says
 skipped. A silent file has no words and needs neither. The model's voice activity filter is on, so that it is
@@ -28,6 +30,7 @@ from shorts import models
 from shorts.media import Media
 from shorts.speech import vad
 from vlogkit import align as script_align
+from vlogkit import playbook
 
 SIZES = ("tiny.en", "base.en")
 UNSURE = 0.5
@@ -63,8 +66,9 @@ def _sound(media: Media):
     """(mono 16 kHz samples, warnings). ffmpeg goes on past damage and still exits 0, so what it says is kept."""
     import numpy as np
 
-    out = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(media.path), "-map", "0:a:0", "-ac", "1",
-                          "-ar", str(vad.RATE), "-f", "f32le", "-"], capture_output=True)
+    out = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(media.path), "-map", "0:a:0",
+                          "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(vad.RATE), "-f", "f32le",
+                          "-"], capture_output=True)
     if out.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {out.stderr.decode(errors='replace').strip()[-400:]}")
     sound = np.frombuffer(out.stdout[:len(out.stdout) // 4 * 4], "<f4")
@@ -75,13 +79,14 @@ def _sound(media: Media):
         warnings.append("the file has decoding errors, so words may be missing: "
                         + out.stderr.decode(errors="replace").strip().splitlines()[-1][-200:])
     stream = next(s for s in media.probe["streams"] if s.get("codec_type") == "audio")
-    try:
-        stated = float(stream.get("duration", 0))
-    except ValueError:
+    try:                                               # where the header says the sound ends
+        late = float(stream.get("start_time", 0)) - float(media.probe["format"].get("start_time", 0))
+        stated = max(late, 0.0) + float(stream["duration"])
+    except (KeyError, ValueError):                     # not stated: nothing to compare with
         stated = 0.0
     seconds = len(sound) / vad.RATE
     if stated - seconds > SHORT_S:
-        warnings.append(f"only {seconds:.1f}s of the {stated:.1f}s of sound could be read")
+        warnings.append(f"only {seconds:.1f}s of the {stated:.1f}s the file states could be read")
     return sound, warnings
 
 
@@ -141,7 +146,7 @@ def align(transcript: Transcript, script: str) -> Alignment:
     if not wanted:
         raise ValueError("the script has no words that can be matched (letters a to z, or digits)")
     warnings = []
-    lost = [token for line in lines for token in script_align.pb.spoken_text(line["text"]).split()
+    lost = [token for line in lines for token in playbook.spoken_text(line["text"]).split()
             if not script_align.norm(token) and any(c.isalnum() for c in token)]
     if lost:
         warnings.append(f"left out of the script, only English can be matched: {' '.join(lost[:8])}")

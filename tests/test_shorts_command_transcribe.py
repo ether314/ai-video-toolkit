@@ -177,6 +177,17 @@ class Transcribe(unittest.TestCase):
             self.assertTrue(said.startswith("error:"), said)
         self.assertEqual(fake.asked, [])
 
+    def test_times_count_from_the_start_of_the_file(self):
+        fake = self.whisper()
+        late = self.folder / "late.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=c=gray:size=270x480:rate=10:duration=3", "-itsoffset", "1", "-f", "lavfi",
+               "-i", "sine=frequency=440:duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt",
+               "yuv420p", "-c:a", "aac", str(late))
+        heard = stt.transcribe(late)
+        self.assertAlmostEqual(heard.duration, 3.0, delta=0.15)       # 1 s before the sound starts, then 2 s of it
+        self.assertAlmostEqual(fake.asked[0][0], 48000, delta=2400)
+        self.assertEqual(heard.warnings, ())
+
     def test_a_cut_off_file_warns(self):
         self.whisper()
         whole = self.folder / "whole.m4a"
