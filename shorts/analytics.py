@@ -392,10 +392,14 @@ def _repeat_of(row: dict, by_words: bool, candidates: list, seen_rows: list) -> 
         return [other for other in seen_rows[at] if (other["file"] or other["source"]) == here]
 
     if not by_words:
-        when = row["published"] or row["published_text"]      # one file gives a post one publish time
-        return next((at for at in candidates
-                     if not any(when and (then := other["published"] or other["published_text"]) and then != when
-                                for other in of_this_file(at))), None)
+        def when(of: dict):
+            return of["published"] or of["published_text"]
+
+        # one file gives a post one publish time; of several posts left, the one published then
+        fits = [at for at in candidates
+                if not any(when(row) and when(other) and when(other) != when(row) for other in of_this_file(at))]
+        then = [at for at in fits if any(when(other) == when(row) for other in seen_rows[at])]
+        return next(iter(then or fits), None)
     # words and a day can be shared by several posts: in one file only an identical row is a repeat
     for at in candidates:
         if any({**other, "row": 0} == {**row, "row": 0} for other in of_this_file(at)):

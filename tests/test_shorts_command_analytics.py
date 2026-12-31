@@ -221,6 +221,10 @@ class Parsers(Folder):
         export = self.read(["Post ID", "Title", "Publish time", "Views"], ["TBD", "one", "2026-12-01", "500"],
                            ["TBD", "two", "2026-12-02", "500"])
         self.assertEqual(len(analytics.merge(export.posts)[0]), 2)
+        other = self.read(["Post ID", "Title", "Publish time", "Views"], ["TBD", "two", "2026-12-02", "600"],
+                          ["TBD", "one", "2026-12-01", "700"], name="b.csv")
+        posts, _ = analytics.merge(export.posts + other.posts)
+        self.assertEqual([(p.title, p.views) for p in posts], [("one", 700), ("two", 600)])
 
     def test_a_placeholder_title_is_not_shared_words(self):
         export = self.read(["Title", "Description", "Publish time", "Views"],
