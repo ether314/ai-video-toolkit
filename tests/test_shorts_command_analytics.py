@@ -141,9 +141,13 @@ class Parsers(Folder):
     def test_a_repeat_is_told_by_its_words_and_an_unread_date(self):
         header = ["Video title", "Post time", "Views"]
         export = analytics.read_export(write_csv(self.folder / "a.csv", header, ["a", "December 1", "10"],
-                                                 ["a", "December 1", "20"], ["a", "December 2", "5"]))
-        posts, repeats = analytics.merge(export.posts)
-        self.assertEqual((repeats, [p.views for p in posts]), (1, [20, 5]))
+                                                 ["a", "December 1", "20"], ["a", "December 2", "5"]), "tiktok")
+        posts, repeated = analytics.merge(export.posts)
+        self.assertEqual((repeated, [p.views for p in posts]), ([], [10, 20, 5]))
+        later = analytics.read_export(write_csv(self.folder / "b.csv", header, ["a", "December 1", "40"],
+                                                ["a", "December 1", "30"]), "tiktok")
+        posts, repeated = analytics.merge(export.posts + later.posts)
+        self.assertEqual((len(repeated), [p.views for p in posts]), (2, [40, 30, 5]))
 
     def test_the_same_post_twice_is_one(self):
         header = ["Video title", "Video link", "Views", "Shares", "Avg watch time"]
@@ -151,8 +155,8 @@ class Parsers(Folder):
         old = analytics.read_export(write_csv(self.folder / "old.csv", header, ["a", link, "100", "4", "9"]))
         new = analytics.read_export(write_csv(self.folder / "new.csv", header,
                                               ["a", link + "?from=x", "200", "6", ""]))
-        (post,), repeats = analytics.merge(old.posts + new.posts)
-        self.assertEqual((repeats, post.views, post.shares, post.avg_watch), (1, 200, 6, 9.0))
+        (post,), repeated = analytics.merge(old.posts + new.posts)
+        self.assertEqual((len(repeated), post.views, post.shares, post.avg_watch), (1, 200, 6, 9.0))
         self.assertAlmostEqual(post.shares_per_view, 0.03)
 
 
@@ -163,9 +167,9 @@ class Parsers(Folder):
                            ("story.php?story_fbid=1&id=9", "story.php?story_fbid=2&id=9"),
                            ("photo/?fbid=1", "photo/?fbid=2"), ("video.php?v=1", "video.php?v=2")):
             with self.subTest(one):
-                posts, repeats = analytics.merge([item(platform="facebook", link=facebook + tail)
-                                                  for tail in (one, other, one)])
-                self.assertEqual((repeats, [p.link for p in posts]), (1, [facebook + one, facebook + other]))
+                posts, repeated = analytics.merge([item(platform="facebook", link=facebook + tail)
+                                                   for tail in (one, other, one)])
+                self.assertEqual((len(repeated), [p.link for p in posts]), (1, [facebook + one, facebook + other]))
 
     def test_a_query_after_a_path_that_names_the_post_only_tracks(self):
         for link in ("https://www.tiktok.com/@me/photo/1", "https://instagram.com/p/x/",
@@ -173,8 +177,87 @@ class Parsers(Folder):
                      "https://m.facebook.com/reel/1", "https://www.facebook.com/me/videos/1/",
                      "https://www.facebook.com/me/posts/1", "https://fb.watch/x/"):
             with self.subTest(link):
-                posts, repeats = analytics.merge([item(link=link), item(link=link + "?si=abc")])
-                self.assertEqual((len(posts), repeats), (1, 1))
+                posts, repeated = analytics.merge([item(link=link), item(link=link + "?si=abc")])
+                self.assertEqual((len(posts), len(repeated)), (1, 1))
+
+    def test_a_tracking_parameter_beside_the_one_that_names_the_post(self):
+        for one, other, count in (("youtube.com/watch?v=1", "youtube.com/watch?feature=share&v=1", 1),
+                                  ("facebook.com/permalink.php?story_fbid=1&id=9",
+                                   "facebook.com/permalink.php?id=9&story_fbid=1&ref=x", 1),
+                                  ("facebook.com/photo.php?id=9&pid=1", "facebook.com/photo.php?id=9&pid=2", 2),
+                                  ("facebook.com/photo/?fbid=1&id=9", "facebook.com/photo/?fbid=1&id=8", 2)):
+            with self.subTest(one):
+                self.assertEqual(len(analytics.merge([item(link=one), item(link=other)])[0]), count)
+
+    def read(self, header: list, *rows: list, name="a.csv") -> analytics.Export:
+        (self.folder / name).parent.mkdir(exist_ok=True)
+        return analytics.read_export(write_csv(self.folder / name, header, *rows), "instagram")
+
+    def test_an_id_or_link_that_names_no_post_merges_nothing(self):
+        header = ["Post ID", "Permalink", "Title", "Publish time", "Views"]
+        for column, value in [(0, v) for v in ("1.79E+16", "1,79E+16", "1.79e16", "2E+16", "17900000000000000",
+                                               "17,900,000,000,000,000", "17912345678901236.0", "-", "N/A", "#N/A",
+                                               "\u2014", "0", "?", "none")] + [
+                              (1, v) for v in ("-", "N/A", "none", "View post", "https://www.facebook.com/")]:
+            rows = [["", "", title, "2026-12-01", "500"] for title in ("one", "two", "three")]
+            for row in rows:
+                row[column] = value
+            with self.subTest(value, column=column):
+                export = self.read(header, *rows)
+                self.assertEqual(export.problems, [])
+                posts, repeated = analytics.merge(export.posts)
+                self.assertEqual(([p.title for p in posts], repeated), (["one", "two", "three"], []))
+
+    def test_rounded_ids_are_said_and_whole_ones_still_tell_a_post(self):
+        header = ["id", "caption", "timestamp", "views"]
+        export = self.read(header, ["1.79E+16", "one", "2026-12-01", "500"])
+        self.assertIn("1 ID(s) such as '1.79E+16' look rounded", export.notes[0])
+        whole = "17912345678901234"
+        old = self.read(header, [whole, "one", "2026-12-01", "500"], name="old.csv")
+        new = self.read(header, [whole, "one, edited", "2026-12-02", "600"], name="new.csv")
+        self.assertEqual((old.notes, len(analytics.merge(old.posts + new.posts)[0])), ([], 1))
+
+    def test_one_file_does_not_give_a_post_two_publish_times(self):
+        export = self.read(["Post ID", "Title", "Publish time", "Views"], ["TBD", "one", "2026-12-01", "500"],
+                           ["TBD", "two", "2026-12-02", "500"])
+        self.assertEqual(len(analytics.merge(export.posts)[0]), 2)
+
+    def test_a_placeholder_title_is_not_shared_words(self):
+        export = self.read(["Title", "Description", "Publish time", "Views"],
+                           ["-", "one", "2026-12-01", "500"], ["-", "two", "2026-12-01", "500"])
+        self.assertEqual([p.label for p in export.posts], ["one", "two"])
+
+    def test_without_link_or_id_only_identical_rows_of_one_file_are_one(self):
+        header = ["Video title", "Post time", "Views", "Sound"]
+        export = self.read(header, ["#fyp", "2026-12-03", "1200", "a"], ["#fyp", "2026-12-03", "1300", "a"],
+                           ["#fyp", "2026-12-03", "1300", "b"], ["#fyp", "2026-12-03", "1200", "a"])
+        posts, repeated = analytics.merge(export.posts)
+        self.assertEqual(([p.views for p in posts], [p.row for p in repeated]), ([1200, 1300, 1300], [5]))
+
+    def test_two_downloads_of_one_name_are_two_files(self):
+        header = ["Video title", "Post time", "Views"]
+        old = self.read(header, ["#fyp", "2026-12-03", "10"], ["#fyp", "2026-12-03", "20"], name="old/content.csv")
+        new = self.read(header, ["#fyp", "2026-12-03", "20"], name="new/content.csv")
+        posts, repeated = analytics.merge(old.posts + new.posts)     # the unchanged row finds its own
+        self.assertEqual(([p.views for p in posts], len(repeated)), ([10, 20], 1))
+
+    def test_a_row_per_post_per_day_is_refused(self):
+        for column in ("Date", "Day"):
+            header = ["Post ID", "Title", "Publish time", column, "Views"]
+            with self.subTest(column), self.assertRaisesRegex(ValueError, "day-by-day"):
+                self.read(header, ["1", "a", "2026-12-01", "2026-12-01", "500"],
+                          ["1", "a", "2026-12-01", "2026-12-02", "300"])
+            with self.subTest(column), self.assertRaisesRegex(ValueError, "day-by-day"):
+                self.read(["Title", column, "Views"], ["a", "2026-12-01", "500"])
+            export = self.read(header, ["1", "a", "2026-12-01", "Lifetime", "500"],
+                               ["2", "b", "2026-12-02", "Lifetime", "300"])
+            self.assertEqual(len(export.posts), 2)
+
+    def test_total_wording_of_every_count(self):
+        export = self.read(["Video title", "Total views", "Total likes", "Total comments", "Total shares"],
+                           ["a", "500", "3", "2", "1"])
+        (post,) = export.posts
+        self.assertEqual((post.views, post.likes, post.comments, post.shares, export.not_read), (500, 3, 2, 1, []))
 
 
 class Join(Folder):
@@ -327,6 +410,13 @@ class Ranking(Folder):
         self.assertIn("### By retention and shares", said)
         self.assertIn("| 1 | ", said)
         self.assertEqual((self.folder / "out" / "report.md").read_text(encoding="utf-8"), said)
+
+    def test_the_rows_folded_away_are_named(self):
+        old = self.export(("a", "500", "5", "50"), name="old.csv")
+        new = self.export(("a", "600", "6", "50"), name="new.csv")
+        _, said = self.run_cli(old, new)
+        self.assertIn("1 row(s) repeated a post", said)
+        self.assertIn("folded into it: old.csv row 2 (a)", said)
 
     def test_too_few_posts_is_not_a_ranking(self):
         code, said = self.run_cli(self.export(("a", "500", "5", "50"), ("b", "500", "6", "60")))

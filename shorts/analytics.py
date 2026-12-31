@@ -9,12 +9,18 @@
 Which files (docs/research/platforms.md section 6): YouTube Studio "Table data.csv", TikTok Studio's Content export,
 Meta Business Suite's content export and rows from the Instagram insights API. Headers are matched by the aliases in
 FIELDS, in English. Every column that is not read is named. A file without a post column (title, caption, link or
-ID), without a metric column, or with one row per day is refused. XLSX is not read: save it as CSV.
+ID), without a metric column, or with one row per day (a Date or Day column and no publish time, or one post with
+several dates) is refused. XLSX is not read: save it as CSV.
 
 A value that cannot be read is left empty and named, never taken as zero. A count or a millisecond time such as
 "1.000" is not read: the dot may separate thousands. A numeric date such as 03/04/2026 is read
 month first unless another date of the same file shows the day comes first, and that reading is noted. The export
 headers come from third-party descriptions, not from real samples: they are guesses to confirm.
+
+Two rows are one post when their links, else their IDs, are the same, unless one file gives them two publish times.
+A placeholder, a link with nothing after the host and an ID a spreadsheet rounded (1.79E+16) tell nothing. Without
+a link or ID, the same words and publish time make one post across files, paired in the order listed, and within a
+file only when the rows are identical. The rows folded away are named.
 
 The kits are the folders `shorts.py kit` and `factory` wrote (post.md and video.mp4), and the videos recorded with
 `shorts.py delivered add`, which are read through the .meta.json beside them. A post belongs to a kit when its title
@@ -40,7 +46,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from shorts import originality, postkit
 from shorts.assets import sha256
@@ -64,9 +70,9 @@ FIELDS = {
     "duration": ("duration", "duration (sec)", "duration (seconds)", "duration (s)", "video duration"),
     "views": ("views", "video views", "total views", "plays"),
     "reach": ("reach", "accounts reached"),
-    "shares": ("shares",),
-    "likes": ("likes",),
-    "comments": ("comments", "comments added"),
+    "shares": ("shares", "total shares"),
+    "likes": ("likes", "total likes"),
+    "comments": ("comments", "comments added", "total comments"),
     "saves": ("saves", "saved"),
     "follows": ("follows", "new followers"),
     "percent_viewed": ("average percentage viewed (%)", "average percentage viewed"),
@@ -81,7 +87,10 @@ _NAMED_BY_PATH = re.compile(
     r"|youtube\.com/(?:shorts|live)|youtu\.be|facebook\.com/(?:reel|[^/]+/(?:videos|posts))|fb\.watch)/[^/]",
     re.IGNORECASE)
 _COUNTS = ("views", "reach", "shares", "likes", "comments", "saves", "follows")
-_BLANK = ("", "-", "--", "n/a", "na", "null", "none")
+_NO_WORDS = ("-", "--", "\u2013", "\u2014", "n/a", "#n/a")          # placeholders no title or caption would be
+_BLANK = ("", *_NO_WORDS, "na", "null", "none")
+_DAY_COLUMNS = ("date", "day")
+_QUERY_NAMES = ("v", "story_fbid", "fbid")                          # the query parameters that name a post
 _MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
            "november", "december")
 _HOSTS = {"tiktok.com": "tiktok", "instagram.com": "instagram", "youtube.com": "youtube", "youtu.be": "youtube",
@@ -112,6 +121,8 @@ class Item:
     avg_watch: float | None = None         # seconds
     shares_per_view: float | None = None   # both taken from one row, so from one moment
     shares_per_reach: float | None = None
+    file: str = ""                         # the export's full path: two downloads often have one name
+    cells: tuple = ()                      # the row as written
 
     @property
     def label(self) -> str:
@@ -270,7 +281,8 @@ def read_export(path: str | Path, platform: str | None = None) -> Export:
         raise ValueError(f"not a per-post export (no title, caption, link or ID column); its columns: {listed}")
     if not {"views", "reach", "shares", "percent_viewed", "avg_watch"} & set(where):
         raise ValueError(f"no views, reach, shares or watch time column; its columns: {listed}")
-    if "date" in names and "published" not in where:
+    day_columns = [i for i, name in enumerate(names) if name in _DAY_COLUMNS]
+    if day_columns and "published" not in where:
         raise ValueError("this looks like a day-by-day export (a Date column and no publish time): "
                          "use the per-post table")
     if not body:
@@ -280,6 +292,7 @@ def read_export(path: str | Path, platform: str | None = None) -> Export:
                     [h.strip() for i, h in enumerate(headers) if h.strip() and i not in where.values()])
     problems = export.problems
     day_first = False
+    days: dict = {}                        # what a row says the post is -> the dates beside it
     if "published" in where:
         column = where["published"]
         day_first = _day_order([row[column].strip() for row in body if len(row) > column], export.notes, problems)
@@ -289,11 +302,14 @@ def read_export(path: str | Path, platform: str | None = None) -> Export:
             problems.append(f"row {number} was skipped: it has {len(row)} cells and the header {len(headers)}")
             continue
         cells = {key: row[column].strip() for key, column in where.items()}
+        for keys, blank in ((("id", "link"), _BLANK), (("title", "description"), _NO_WORDS)):
+            cells.update({k: "" for k in keys if cells.get(k, "").casefold() in blank})
         first = next((cells[k] for k in ("id", "title", "description") if cells.get(k)), "")
         if first.casefold() == "total" and not cells.get("published") and not cells.get("link"):
             export.notes.append(f"row {number} is the total of the table, not a post")
             continue
-        item = Item("", path.name, number, **{k: cells.get(k, "") for k in ("id", "title", "description", "link")})
+        item = Item("", path.name, number, **{k: cells.get(k, "") for k in ("id", "title", "description", "link")},
+                    file=str(path.resolve()), cells=tuple(cell.strip() for cell in row))
         for key, value in cells.items():
             if key in ("id", "title", "description", "link") or value.casefold() in _BLANK:
                 continue
@@ -323,20 +339,44 @@ def read_export(path: str | Path, platform: str | None = None) -> Export:
         if item.shares is not None and item.reach:
             item.shares_per_reach = item.shares / item.reach
         export.posts.append(item)
+        day = tuple(row[i].strip() for i in day_columns)
+        if any(value.casefold() not in _BLANK for value in day):
+            said = item.id, item.link, item.title, item.description, item.published_text
+            days.setdefault(said, set()).add(day)
 
+    if any(len(found) > 1 for found in days.values()):
+        raise ValueError("this looks like a day-by-day export (one post has several dates): use the per-post table")
+    if rounded := [p.id for p in export.posts if _rounded(p.id)]:
+        export.notes.append(f"{len(rounded)} ID(s) such as {rounded[0][:40]!r} look rounded by a spreadsheet, so "
+                            "they were not used to tell posts apart: keep the file as it was downloaded")
     found = sorted({p.platform for p in export.posts})
     export.platform = found[0] if len(found) == 1 else ", ".join(found) or export.platform or "unknown"
     return export
 
 
+def _rounded(post_id: str) -> bool:
+    """Whether a spreadsheet has rounded this ID. It keeps 15 digits: 1.79E+16, or 17900000000000000."""
+    if re.fullmatch(r"\d+([.,]\d+)?[Ee]\+\d+|\d+[.,]\d+[Ee]\d+", post_id):
+        return True
+    digits = post_id.replace(",", "")
+    if not re.fullmatch(r"\d{16,}(\.0*)?", digits):
+        return False
+    return "." in digits or set(digits[15:]) == {"0"}       # "….0": it went through a floating-point number
+
+
 def _key(item: Item):
-    if item.link:
-        link = item.link.split("#")[0]
+    """What tells the post, or None when nothing does."""
+    link = item.link.split("#")[0]
+    # a host and then something: "View post" or a bare home page names no post
+    if re.match(r"(?:https?://)?[^/\s?]+\.[^/\s?]+(?:/+[^/\s?]|/*\?.)", link, re.IGNORECASE):
         path, _, query = link.partition("?")
         if query and not _NAMED_BY_PATH.search(path):     # watch/?v=, permalink.php?story_fbid= and the like
+            pairs = parse_qsl(query)
+            if any(name in _QUERY_NAMES for name, _ in pairs):      # the rest only tracks; "id" is the page
+                query = tuple(sorted(pair for pair in pairs if pair[0] in (*_QUERY_NAMES, "id")))
             return item.platform, "link", path.rstrip("/"), query
         return item.platform, "link", path.rstrip("/")
-    if item.id:
+    if re.search(r"[1-9A-Za-z]", item.id) and not _rounded(item.id):
         return item.platform, "id", item.id
     words = " ".join((item.title or item.description).casefold().split())
     if words and item.published_text:
@@ -344,27 +384,54 @@ def _key(item: Item):
     return None
 
 
-def merge(items: list) -> tuple[list, int]:
+def _repeat_of(row: dict, by_words: bool, candidates: list, seen_rows: list) -> int | None:
+    """Which of the posts with this row's key it repeats, if any. `seen_rows` has the rows each post was made of."""
+    here = row["file"] or row["source"]
+
+    def of_this_file(at: int) -> list:
+        return [other for other in seen_rows[at] if (other["file"] or other["source"]) == here]
+
+    if not by_words:
+        when = row["published"] or row["published_text"]      # one file gives a post one publish time
+        return next((at for at in candidates
+                     if not any(when and (then := other["published"] or other["published_text"]) and then != when
+                                for other in of_this_file(at))), None)
+    # words and a day can be shared by several posts: in one file only an identical row is a repeat
+    for at in candidates:
+        if any({**other, "row": 0} == {**row, "row": 0} for other in of_this_file(at)):
+            return at
+    free = [at for at in candidates if not of_this_file(at)]      # the nth of one file is the nth of another
+    unplaced = ("row", "source", "file", "cells")
+    same = [at for at in free
+            if any(all(other[k] == row[k] for k in row if k not in unplaced) for other in seen_rows[at])]
+    return next(iter(same or free), None)
+
+
+def merge(items: list) -> tuple[list, list]:
     """One Item per post: the row with the most views (the later download), its gaps filled from the others.
-    Returns (items, how many rows were repeats). A post is told by its link, else its ID, else words and time."""
+    Returns (items, the rows folded into another). A post is told by its link, else its ID, else words and time."""
     kept: list = []
-    seen: dict = {}
-    repeats = 0
+    seen_rows: list = []                   # for each of `kept`, its rows as they were read
+    seen: dict = {}                        # key -> indexes into `kept`
+    repeated: list = []
     for item in items:
-        key = _key(item)
-        if key is None or key not in seen:
+        key, row = _key(item), dict(vars(item))
+        at = None if key is None else _repeat_of(row, key[1] == "words", seen.get(key, []), seen_rows)
+        if at is None:
             if key is not None:
-                seen[key] = len(kept)
+                seen.setdefault(key, []).append(len(kept))
             kept.append(item)
+            seen_rows.append([row])
             continue
-        repeats += 1
-        old = kept[seen[key]]
+        old = kept[at]
         best, other = (item, old) if (item.views or 0) > (old.views or 0) else (old, item)
         for name, value in vars(other).items():
             if getattr(best, name) in (None, ""):
                 setattr(best, name, value)
-        kept[seen[key]] = best
-    return kept, repeats
+        kept[at] = best
+        seen_rows[at].append(row)
+        repeated.append(other)
+    return kept, repeated
 
 
 # --------------------------------------------------------------------------- the kits
@@ -630,9 +697,12 @@ def analyze(paths: list, kits: Path | None, platform: str | None = None, min_pos
         if not export.posts:
             problems.append(f"{path.name}: no post was read from it")
         items += export.posts
-    items, repeats = merge(items)
-    if repeats:
-        notes.append(f"{repeats} row(s) repeated a post: the one with the most views was kept")
+    items, repeated = merge(items)
+    if repeated:
+        named = "; ".join(f"{i.source} row {i.row} ({_cell(i.label, 40)})" for i in repeated[:10])
+        more = f"; and {len(repeated) - 10} more" if len(repeated) > 10 else ""
+        notes.append(f"{len(repeated)} row(s) repeated a post: the one with the most views was kept, and these "
+                     f"were folded into it: {named}{more}")
     try:
         history = originality.load()
     except (OSError, ValueError) as error:
