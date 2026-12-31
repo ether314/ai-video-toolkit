@@ -268,6 +268,67 @@ def _redacted(payload: dict) -> dict:
     return clean
 
 
+def _unconfirmed(run: Run, label: str) -> Path:
+    """Marker for a paid submission whose outcome is not known. It exists from just before the POST until
+    the job id is saved or the request is refused, so a lost reply, a crash or a closed window all leave it."""
+    return run.p(f"{label}.unconfirmed.json")
+
+
+def _stop_blind_rebuy(run: Run, label: str, resubmit: bool) -> str:
+    """Refuse to submit again while an earlier submission may have been bought. --yes does not pass this.
+    Returns a warning for the spend prompt."""
+    marker = _unconfirmed(run, label)
+    if not marker.is_file() or run.p(f"{label}.job.json").is_file():
+        return ""
+    if not resubmit:
+        say(f"\nAn earlier {label} job was sent and no usable reply was saved, so it may already have been bought."
+            f"{GUIDE_UNCONFIRMED}\n(marker: {marker})")
+        raise SystemExit(5)
+    return " An earlier submission may already have been bought (--resubmit)."
+
+
+def stop_new_episode_after_lost_reply(resubmit: bool) -> None:
+    """`run` starts a new run folder, where the marker of an earlier one would go unseen."""
+    markers = sorted(RUNS_DIR.glob("*/*.unconfirmed.json")) if RUNS_DIR.is_dir() else []
+    if not markers or resubmit:
+        return
+    listed = "\n".join(f"  {m}" for m in markers)
+    say(f"\nAn earlier run sent a paid job and saved no usable reply, so it may already have been bought:\n{listed}\n"
+        "Check https://openrouter.ai/activity first. To finish that episode, run `python vlog.py video` (or `probe`) "
+        "with --run <its folder> --resubmit. To start a new episode anyway, add --resubmit here, or delete the "
+        "marker once you have checked it.")
+    raise SystemExit(5)
+
+
+def _submit(st: Settings, run: Run, payload: dict, *, label: str, mode: str) -> None:
+    """Send the paid request once and save its job id, keeping the marker unless the outcome is certain."""
+    st.openrouter()     # a missing key stops here: nothing is sent, so nothing is marked
+    marker = _unconfirmed(run, label)
+    earlier = marker.read_bytes() if marker.is_file() else None
+    run.write_json(marker.name, {
+        "submitted_at": datetime.now().isoformat(timespec="seconds"), "model": payload["model"],
+        "duration_s": payload["duration"], "voice_reference": mode,
+    })
+    try:
+        job = muse.submit(st, payload)
+    except ApiError as err:
+        if not muse.refused(err):
+            say(f"\n{err}\nThe {label} job may have been bought anyway.{GUIDE_UNCONFIRMED}\n(marker: {marker})")
+            raise SystemExit(5) from None
+        # Refused, so this attempt bought nothing. It says nothing about an earlier unconfirmed one.
+        if earlier is None:
+            marker.unlink()
+        else:
+            marker.write_bytes(earlier)
+        if err.status != 402:
+            raise
+        say(f"\n{err}{GUIDE_CREDITS}")
+        raise SystemExit(4) from None
+    run.write_json(f"{label}.job.json", {"id": job["id"], "polling_url": job["polling_url"], "voice_reference": mode})
+    marker.unlink()
+    say(f"  job {job['id']} accepted.")
+
+
 def _generate(
     st: Settings, run: Run, *, prompt: str, duration: int, aspect: str, audio_source: Path | None,
     audio_url: str | None, out_name: str, label: str,
@@ -278,6 +339,7 @@ def _generate(
         job = run.read_json(pending.name)
         mode = job.get("voice_reference", "unknown")
         say(f"Picking up job {job['id']}, which was already submitted. Nothing new is bought.")
+        _unconfirmed(run, label).unlink(missing_ok=True)
     else:
         face_url = claude.data_url(run.need("face.jpg", "plan"))
         audio_ref, mode = (None, "none")
@@ -288,15 +350,8 @@ def _generate(
         )
         run.write_json(f"{label}.request.json", _redacted(payload))
         say(f"Submitting {duration}s to {st.muse_model} (voice reference: {mode})...")
-        try:
-            job = muse.submit(st, payload)
-        except ApiError as err:
-            if err.status != 402:
-                raise
-            say(f"\n{err}{GUIDE_CREDITS}")
-            raise SystemExit(4) from None
-        run.write_json(pending.name, {"id": job["id"], "polling_url": job["polling_url"], "voice_reference": mode})
-        say(f"  job {job['id']} accepted.")
+        _submit(st, run, payload, label=label, mode=mode)
+        job = run.read_json(pending.name)
 
     def tick(status: str, elapsed: float) -> None:
         say(f"  ... {status} ({int(elapsed)}s)")
@@ -321,6 +376,11 @@ is not published: in one real case a $2.40 render was refused with $4.75 of cred
 Add credits at openrouter.ai/settings/credits, or make the video shorter, then run this step again."""
 
 
+GUIDE_UNCONFIRMED = """
+Check https://openrouter.ai/activity before trying again: submitting again can buy the same video twice.
+If it is not listed there, run this step again with --resubmit."""
+
+
 GUIDE_AUDIO = """
 Muse (or its provider) rejected the audio reference. Two ways forward:
   1. Host voice.mp3 at a public https URL (an unguessable name, deleted afterwards, since it is
@@ -329,7 +389,7 @@ Muse (or its provider) rejected the audio reference. Two ways forward:
 Nothing was spent on a video. (--allow-native-voice generates with Muse's own voice instead.)"""
 
 
-def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> None:
+def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool, resubmit: bool = False) -> None:
     """A 4-second, ~$0.32 test: does Muse accept the face + voice references, and does it lip-sync?"""
     meta, plan = run.read_json("run.json"), run.read_json("plan.json")
     spans = run.read_json(run.need("timings.json", "voice").name)["spans"]
@@ -340,7 +400,8 @@ def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> N
     )
     price = muse.price_per_second(st)
     if not run.p("probe.job.json").is_file():       # a job already submitted costs nothing more to collect
-        confirm(yes, f"Probe: 4s of Muse Video 2 at ${price:.2f}/s = about ${4 * price:.2f}.")
+        warning = _stop_blind_rebuy(run, "probe", resubmit)
+        confirm(yes, f"Probe: 4s of Muse Video 2 at ${price:.2f}/s = about ${4 * price:.2f}.{warning}")
     try:
         _generate(
             st, run, prompt=prompt, duration=4, aspect=meta["aspect"], audio_source=run.p("probe_audio.mp3"),
@@ -359,14 +420,15 @@ def step_probe(st: Settings, run: Run, *, audio_url: str | None, yes: bool) -> N
 
 
 def step_video(
-    st: Settings, run: Run, *, audio_url: str | None, allow_native_voice: bool, yes: bool
+    st: Settings, run: Run, *, audio_url: str | None, allow_native_voice: bool, yes: bool, resubmit: bool = False
 ) -> None:
     meta = run.read_json("run.json")
     duration, aspect = meta["duration"], meta["aspect"]
     prompt = run.need("video_prompt.txt", "direct").read_text(encoding="utf-8")
     price = muse.price_per_second(st)
     if not run.p("video.job.json").is_file():       # a job already submitted costs nothing more to collect
-        confirm(yes, f"Full render: {duration}s at ${price:.2f}/s = about ${duration * price:.2f}.")
+        warning = _stop_blind_rebuy(run, "video", resubmit)
+        confirm(yes, f"Full render: {duration}s at ${price:.2f}/s = about ${duration * price:.2f}.{warning}")
     try:
         _generate(
             st, run, prompt=prompt, duration=duration, aspect=aspect, audio_source=run.need("voice.mp3", "voice"),

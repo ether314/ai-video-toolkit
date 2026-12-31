@@ -213,6 +213,82 @@ class PipelineTest(unittest.TestCase):
             muse.submit(Settings.from_env(), {"input_references": []})
         self.assertEqual(call.call_args.kwargs["tries"], 1)
 
+    def plan_and_direct(self):
+        for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"]):
+            self.assertEqual(self.cli(*step).returncode, 0)
+        return self.latest_run()
+
+    def test_a_lost_submit_reply_is_never_bought_again_without_resubmit(self):
+        run = self.plan_and_direct()
+        marker = run / "video.unconfirmed.json"
+        for how in ("error", "garbled", "drop"):
+            self.state.lose_reply = how
+            bought = len(self.state.video_payloads)
+            out = self.cli("video", "--yes", *([] if how == "error" else ["--resubmit"]))
+            self.assertEqual(out.returncode, 5, how + out.stdout + out.stderr)
+            self.assertIn("openrouter.ai/activity", out.stdout)
+            self.assertNotIn("Traceback", out.stderr)
+            self.assertEqual(len(self.state.video_payloads), bought + 1, how)
+            self.assertTrue(marker.is_file(), how)
+            again = self.cli("video", "--yes")          # --yes alone does not pass the marker
+            self.assertEqual(again.returncode, 5, again.stdout + again.stderr)
+            self.assertIn("may already have been bought", again.stdout)
+            self.assertEqual(len(self.state.video_payloads), bought + 1, how)
+
+        # --resubmit does not stand in for the spend confirmation.
+        out = self.cli("video", "--resubmit")
+        self.assertIn("Refusing to spend", out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 3)
+        # A refused resubmission says nothing about the earlier one: the marker stays.
+        self.state.lose_reply, self.state.refuse_credits = None, True
+        self.assertEqual(self.cli("video", "--yes", "--resubmit").returncode, 4)
+        self.assertTrue(marker.is_file())
+        self.state.refuse_credits = False
+        out = self.cli("video", "--yes", "--resubmit")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertEqual(len(self.state.video_payloads), 4)
+        self.assertFalse(marker.exists())
+        self.assertFalse((run / "video.job.json").exists())
+
+    def test_a_probe_with_a_lost_reply_is_guarded_too(self):
+        run = self.plan_and_direct()
+        self.state.lose_reply = "drop"
+        self.assertEqual(self.cli("probe", "--yes").returncode, 5)
+        self.state.lose_reply = None
+        self.assertEqual(self.cli("probe", "--yes").returncode, 5)
+        self.assertEqual(len(self.state.video_payloads), 1)
+        self.assertTrue((run / "probe.unconfirmed.json").is_file())
+        self.assertEqual(self.cli("probe", "--yes", "--resubmit").returncode, 0)
+        self.assertEqual(len(self.state.video_payloads), 2)
+
+    def test_run_does_not_start_over_while_a_paid_job_is_unconfirmed(self):
+        args = ("run", "--face", str(self.face), "--sample", "--no-claude", "--yes")
+        self.state.lose_reply = "error"
+        self.assertEqual(self.cli(*args).returncode, 5)
+        self.state.lose_reply = None
+        out = self.cli(*args)
+        self.assertEqual(out.returncode, 5, out.stdout + out.stderr)
+        self.assertIn("video.unconfirmed.json", out.stdout)
+        self.assertEqual(len(self.state.video_payloads), 1)
+        self.assertEqual(len(list(self.runs.glob("*"))), 1)     # nothing planned or voiced either
+
+    def test_an_interrupted_submit_stays_marked_and_a_missing_key_marks_nothing(self):
+        from unittest import mock as umock
+        from vlogkit import muse, pipeline as pl
+        from vlogkit.config import Settings
+
+        run = self.plan_and_direct()
+        out = self.cli("video", "--yes", env={**self.env, "OPENROUTER_API_KEY": ""})
+        self.assertIn("OPENROUTER_API_KEY", out.stdout + out.stderr)
+        self.assertFalse((run / "video.unconfirmed.json").exists())
+        with umock.patch.dict(os.environ, self.env, clear=True), \
+                umock.patch.object(muse, "submit", side_effect=KeyboardInterrupt), \
+                umock.patch.object(pl, "say"), self.assertRaises(KeyboardInterrupt):
+            pl.step_video(Settings.from_env(), pl.Run(run), audio_url=None, allow_native_voice=False, yes=True)
+        self.assertTrue((run / "video.unconfirmed.json").is_file())
+        self.assertEqual(self.cli("video", "--yes").returncode, 5)
+        self.assertEqual(self.state.video_payloads, [])
+
     def test_a_credit_refusal_buys_nothing_and_says_what_to_do(self):
         for step in (["plan", "--face", str(self.face), "--sample"], ["voice", "--no-claude"], ["direct", "--no-claude"]):
             self.assertEqual(self.cli(*step).returncode, 0)
@@ -224,6 +300,7 @@ class PipelineTest(unittest.TestCase):
         run = self.latest_run()
         self.assertEqual(self.state.video_payloads, [])
         self.assertFalse((run / "video.job.json").exists())
+        self.assertFalse((run / "video.unconfirmed.json").exists())
         self.assertFalse((run / "muse_raw.mp4").exists())
         # With credits in place the same step goes through.
         self.state.refuse_credits = False

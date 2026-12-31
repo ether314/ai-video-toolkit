@@ -44,6 +44,7 @@ class State:
         self.bloat = True
         self.reject_audio = False
         self.refuse_credits = False   # True: video jobs are refused with 402 before anything is bought
+        self.lose_reply = None    # "error" (502), "garbled" (2xx, not JSON) or "drop": the job is bought, the reply lost
         self.video_pace = 1.0     # above 1: the video speaks the lines faster than the voice track
         self.bad_auth: list[str] = []
 
@@ -158,6 +159,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(402, {"error": {"code": 402, "message": "This request's maximum cost exceeds your available credits."}})
         self.st.video_payloads.append(payload)
         job = f"job{len(self.st.video_payloads)}"
+        if self.st.lose_reply == "error":
+            return self._json(502, {"error": {"message": "upstream timed out"}})
+        if self.st.lose_reply == "garbled":
+            return self._send(202, b"<html>accepted</html>", "text/html")
+        if self.st.lose_reply == "drop":
+            self.close_connection = True
+            return
         self._json(202, {"id": job, "polling_url": f"{self.base}/api/v1/videos/{job}", "status": "pending"})
 
     def _tts(self):

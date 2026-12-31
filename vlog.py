@@ -79,6 +79,8 @@ def build_parser() -> argparse.ArgumentParser:
         add_run(p)
         p.add_argument("--audio-url", help="public https URL of the voice track (the documented form for audio)")
         p.add_argument("--yes", action="store_true", help="skip the spend confirmation")
+        p.add_argument("--resubmit", action="store_true",
+                       help="submit even though an earlier submission may have been bought (check OpenRouter activity first)")
         if name == "video":
             p.add_argument("--allow-native-voice", action="store_true", help="if the voice reference is rejected, render with Muse's own voice")
 
@@ -104,6 +106,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--audio-url", help="public https URL of the voice track")
     p.add_argument("--allow-native-voice", action="store_true")
     p.add_argument("--yes", action="store_true", help="skip spend confirmations")
+    p.add_argument("--resubmit", action="store_true",
+                   help="start although an earlier paid submission is unconfirmed (check OpenRouter activity first)")
     return ap
 
 
@@ -150,10 +154,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "direct":
             pl.step_direct(st, pl.Run.open(args.run), use_claude=not args.no_claude)
         elif args.cmd == "probe":
-            pl.step_probe(st, pl.Run.open(args.run), audio_url=args.audio_url, yes=args.yes)
+            pl.step_probe(st, pl.Run.open(args.run), audio_url=args.audio_url, yes=args.yes, resubmit=args.resubmit)
         elif args.cmd == "video":
             pl.step_video(st, pl.Run.open(args.run), audio_url=args.audio_url,
-                          allow_native_voice=args.allow_native_voice, yes=args.yes)
+                          allow_native_voice=args.allow_native_voice, yes=args.yes, resubmit=args.resubmit)
         elif args.cmd == "retouch":
             pl.step_retouch(st, pl.Run.open(args.run), config=args.config, source=args.source, out=args.out)
         elif args.cmd == "finish":
@@ -161,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "critique":
             pl.step_critique(st, pl.Run.open(args.run))
         elif args.cmd == "run":
+            pl.stop_new_episode_after_lost_reply(args.resubmit)
             run = plan()
             pl.step_voice(st, run, use_claude=not args.no_claude)
             pl.step_direct(st, run, use_claude=not args.no_claude)

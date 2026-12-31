@@ -78,10 +78,21 @@ def submit(st: Settings, payload: dict) -> dict:
         if has_audio and err.status in (400, 422) and "audio" in err.detail.lower():
             raise AudioRefRejected(err.service, err.status, err.detail) from None
         raise
-    job = reply.json()
-    if not job.get("polling_url"):
-        raise http.ApiError("OpenRouter (Muse)", reply.status_code, f"no polling_url in {job}")
+    try:
+        job = reply.json()
+    except ValueError:
+        raise http.ApiError("OpenRouter (Muse)", reply.status_code, "the reply is not JSON") from None
+    if not (isinstance(job, dict) and job.get("id") and job.get("polling_url")):
+        raise http.ApiError("OpenRouter (Muse)", reply.status_code, f"no id or polling_url in {str(job)[:300]}")
     return job
+
+
+def refused(err: http.ApiError) -> bool:
+    """True only when a failed submit certainly bought nothing: the request was turned down (4xx).
+
+    No reply, a timeout (also HTTP 408), a 5xx or a reply that cannot be read can all follow an accepted job.
+    """
+    return 400 <= err.status < 500 and err.status != 408
 
 
 def _same_origin_video_url(st: Settings, link: str) -> str:
