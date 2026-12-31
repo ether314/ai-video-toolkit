@@ -3,13 +3,14 @@
 The words said in a video or sound file, each with its start and end in seconds (shorts/speech/stt.py). English
 only. With --script the words are the script's own, timed by what was heard.
 
---json prints, and -o writes, one object: source, model, status ("ok" or "warn"), duration, matched (the share
+On exit 0, --json prints, and -o writes, one object: source, model, status ("ok" or "warn"), duration, matched (the share
 of the script's words matched to heard ones; null without --script), warnings, and words: word, start, end, and
 probability (without a script) or heard (with one; false means it was not matched to a heard word and the time is guessed).
 
 Exit 0: the words were written or printed, perhaps with warnings. 1: there are none to give: speech to text was
 skipped (faster-whisper or its model is missing), nothing was heard, or the sound does not match the script.
-2: a file could not be read or written. On 1 and 2 nothing is written to -o.
+2: a file could not be read or written. On 1 and 2 nothing is written to -o, and --json prints another object:
+source, status ("skipped", "no_speech", "mismatch" or "error"), reason, and words: an empty list.
 """
 from __future__ import annotations
 

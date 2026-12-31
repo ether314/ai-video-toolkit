@@ -210,6 +210,22 @@ class Transcribe(unittest.TestCase):
         self.assertEqual(self.video.read_bytes(), before)
         self.assertEqual(script.read_text(encoding="utf-8"), "Hello there, big world.")
 
+    def test_every_failure_prints_the_same_fields(self):
+        def failure(expected, *args):
+            code, said = self.run_cli(*args, "--json")
+            result = json.loads(said)
+            self.assertEqual((code, result["status"]), expected, said)
+            self.assertEqual(sorted(result), ["reason", "source", "status", "words"])
+            self.assertEqual(result["words"], [])
+
+        self.whisper()
+        failure((1, "mismatch"), self.video, "--script", self.script("Subscribe for more cooking tips every day"))
+        failure((2, "error"), self.folder / "missing.mp4")
+        with mock.patch.dict(sys.modules, {"faster_whisper": None}):
+            failure((1, "skipped"), self.video)
+        self.whisper((" ", 0.1, 0.2, 0.9))
+        failure((1, "no_speech"), self.video)
+
     def test_script_words_take_the_times_heard(self):
         self.whisper((" hello", 0.2, 0.5, 0.9), (" bear", 0.5, 0.9, 0.9), (" big", 1.0, 1.3, 0.9),
                      (" world", 1.3, 1.8, 0.9))
