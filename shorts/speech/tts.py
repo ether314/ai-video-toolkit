@@ -5,9 +5,10 @@
     timeline.tracks += spoken.tracks(at=1.0)            # "voice" tracks for the renderer
 
 speak() writes line-001.wav, line-002.wav, ... (mono, 16 bit), a <name>.meta.json beside each (so `make` and the
-library keep the AI flag) and lines.json with the text, start and duration of every line. Either every line is
-written or none: a line the engine cannot say, or that comes out silent, stops the run. A folder's earlier lines
-are replaced, and a file of the same name that lines.json does not list is never overwritten.
+library keep the AI flag) and lines.json with the text, start and duration of every line. Every line is spoken
+before any is written: one the engine cannot say, or that comes out silent, stops the run and leaves the folder as
+it was. A folder's earlier lines are replaced, and a file of the same name that lines.json does not list is never
+overwritten.
 
 The engine is a TTSBackend, so it can be swapped: subclass it and add the class to BACKENDS.
 
