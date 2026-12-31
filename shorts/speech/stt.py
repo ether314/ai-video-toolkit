@@ -16,12 +16,16 @@ Only ENGLISH is transcribed. These models cannot tell which language they hear, 
 English-looking words. The one sign of it is a low probability: under `UNSURE` on average (a guess, not
 calibrated) the transcript carries a warning.
 
-Alignment matches the script's words to the heard ones in order (vlogkit/align.py). A script word that was not
-heard gets a time guessed from its neighbors and is marked heard=False. When fewer than `MIN_MATCH` of the
-script's words were heard (a guess too) the sound is taken not to be that script and no times are given.
+Alignment matches the script's words to the heard ones in order (vlogkit/align.py). Hyphenated and dashed
+words are compared part by part, unless the other side writes them as one word. A script word that was not
+matched to a heard word gets a time guessed from its neighbors and is marked heard=False; it may have been said
+and spelled differently (a number in digits, heard as words). The sound is taken not to be the script, and no
+times are given, when fewer than `MIN_MATCH` of the script's words are matched, or when the matches are spread
+thin: under `MIN_DENSITY` of what was heard from the first match to the last. Both limits are guesses.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,7 +39,9 @@ from vlogkit import playbook
 SIZES = ("tiny.en", "base.en")
 UNSURE = 0.5
 MIN_MATCH = 0.6
+MIN_DENSITY = 0.5
 SHORT_S = 0.5            # this much less sound than the file says it has is a warning
+_DASHES = re.compile(r"[-\u2010-\u2015/]+")
 
 
 @dataclass(frozen=True)
@@ -58,8 +64,9 @@ class Transcript:
 @dataclass(frozen=True)
 class Alignment:
     words: tuple                          # the script's words; empty when the sound does not match the script
-    matched: float                        # the share of the script's words that were heard, 0 to 1
+    matched: float                        # the share of the script's words matched to heard ones, 0 to 1
     warnings: tuple = ()
+    mismatch: str = ""                    # why there are no words
 
 
 def _sound(media: Media):
@@ -138,6 +145,24 @@ def transcribe(path: str | Path, *, model: str = "tiny.en") -> Transcript:
     return Transcript(tuple(words), round(len(sound) / vad.RATE, 3), model, tuple(warnings))
 
 
+def _parts(text: str, whole: set) -> list:
+    """The pieces of a hyphenated word, or the word itself when the other side writes it as one (in `whole`)."""
+    if script_align.norm(text) in whole:
+        return [text]
+    return [part for part in _DASHES.split(text) if script_align.norm(part)]
+
+
+def _heard(words: tuple) -> list:
+    """The heard words, a piece that starts with a hyphen ("well", "-known") put back on the one before it."""
+    joined = []
+    for w in words:
+        if joined and len(w.text) > 1 and _DASHES.match(w.text) and w.text[1].isalnum():
+            joined[-1] = {"word": joined[-1]["word"] + w.text, "start": joined[-1]["start"], "end": w.end}
+        elif script_align.norm(w.text):
+            joined.append({"word": w.text, "start": w.start, "end": w.end})
+    return joined
+
+
 def align(transcript: Transcript, script: str) -> Alignment:
     """The words of a known script, timed by what was heard. Cues in [brackets] are not words."""
     lines = [{"id": number, "text": text} for number, text in enumerate(script.splitlines(), 1)]
@@ -150,19 +175,43 @@ def align(transcript: Transcript, script: str) -> Alignment:
             if not script_align.norm(token) and any(c.isalnum() for c in token)]
     if lost:
         warnings.append(f"left out of the script, only English can be matched: {' '.join(lost[:8])}")
-    heard = [{"word": w.text, "start": w.start, "end": w.end} for w in transcript.words if script_align.norm(w.text)]
-    timed, matched = script_align.align(plan, heard)
-    matched = round(matched, 3)
+    joined = _heard(transcript.words)
+    written = {script_align.norm(word["word"]) for word in wanted}
+    said = {script_align.norm(word["word"]) for word in joined}
+    heard = []
+    for word in joined:
+        parts = _parts(word["word"], written)
+        step = (word["end"] - word["start"]) / len(parts)
+        heard += [{"word": part, "start": word["start"] + k * step, "end": word["start"] + (k + 1) * step}
+                  for k, part in enumerate(parts)]
+    pieces = {"lines": [{"id": number, "text": " ".join(_parts(word["word"], said))}
+                        for number, word in enumerate(wanted)]}
+    timed, _ = script_align.align(pieces, heard)
+    grouped = [[] for _ in wanted]
+    for piece in timed:
+        grouped[piece["line_id"]].append(piece)
+    found = [all(piece["heard"] for piece in group) for group in grouped]
+    hits = sum(found)
+    matched = round(hits / len(wanted), 3)
     if matched < MIN_MATCH:
-        return Alignment((), matched, tuple(warnings))
+        return Alignment((), matched, tuple(warnings),
+                         f"only {matched:.0%} of the script's words were matched to heard words, under {MIN_MATCH:.0%}")
+    starts = {piece["start"] for piece in timed if piece["heard"]}
+    places = [place for place, word in enumerate(heard) if word["start"] in starts]
+    used = sum(piece["heard"] for piece in timed)
+    density = used / (places[-1] - places[0] + 1)
+    if density < MIN_DENSITY:
+        return Alignment((), matched, tuple(warnings),
+                         f"the matching words are scattered through other speech: they are {density:.0%} of what "
+                         f"was heard from the first to the last of them, under {MIN_DENSITY:.0%}")
     words = []
-    for word in timed:
-        start = min(max(word["start"], 0.0), transcript.duration)
-        end = min(max(word["end"], start), transcript.duration)
-        words.append(Word(word["word"], round(start, 3), round(end, 3), heard=word["heard"]))
-    hits = sum(word.heard for word in words)
+    for word, group, was_heard in zip(wanted, grouped, found):
+        start = min(max(group[0]["start"], 0.0), transcript.duration)
+        end = min(max(group[-1]["end"], start), transcript.duration)
+        words.append(Word(word["word"], round(start, 3), round(end, 3), heard=was_heard))
     if hits < len(words):
-        warnings.append(f"{len(words) - hits} of {len(words)} script words were not heard: their times are guesses")
-    if len(heard) > hits:
-        warnings.append(f"{len(heard) - hits} heard word(s) are not in the script")
+        warnings.append(f"{len(words) - hits} of {len(words)} script words were not matched to a heard word: "
+                        "their times are guesses")
+    if len(heard) > used:
+        warnings.append(f"{len(heard) - used} heard word(s) are not matched to the script")
     return Alignment(tuple(words), matched, tuple(warnings))

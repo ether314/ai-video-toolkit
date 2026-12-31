@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -221,11 +222,11 @@ class Transcribe(unittest.TestCase):
         self.assertEqual((result["words"][1]["start"], result["words"][1]["end"]), (0.5, 1.0))
         self.assertEqual(result["matched"], 0.75)
         self.assertEqual(result["status"], "warn")
-        self.assertIn("1 of 4 script words were not heard", " ".join(result["warnings"]))
-        self.assertIn("not in the script", " ".join(result["warnings"]))
+        self.assertIn("1 of 4 script words were not matched", " ".join(result["warnings"]))
+        self.assertIn("not matched to the script", " ".join(result["warnings"]))
         code, said = self.run_cli(self.video, "--script", script)
-        self.assertIn("THERE,   (not heard: time guessed)", said)
-        self.assertIn("75% of the script heard", said)
+        self.assertIn("THERE,   (not matched: time guessed)", said)
+        self.assertIn("75% of the script matched", said)
 
     def test_the_wrong_script_gets_no_times(self):
         self.whisper()
@@ -235,6 +236,45 @@ class Transcribe(unittest.TestCase):
         self.assertEqual(code, 1, said)
         self.assertIn("mismatch: only 0%", said)
         self.assertFalse(target.exists())
+
+    def test_a_short_script_is_not_found_in_long_unrelated_speech(self):
+        said = ("so the other day I was at the store and this guy is like the worst and you know it is one of "
+                "those things").split()
+        heard = stt.Transcript(tuple(stt.Word(w, i * 0.5, i * 0.5 + 0.4) for i, w in enumerate(said)), 20.0, "tiny.en")
+        lined = stt.align(heard, "This is the best one")
+        self.assertEqual(lined.words, ())
+        self.assertGreaterEqual(lined.matched, stt.MIN_MATCH)
+        self.assertIn("scattered", lined.mismatch)
+        self.whisper(*((f" {w}", i * 0.08, i * 0.08 + 0.05, 0.9) for i, w in enumerate(said)))
+        target = self.folder / "scattered.json"
+        code, printed = self.run_cli(self.video, "--script", self.script("This is the best one"), "-o", target)
+        self.assertEqual(code, 1, printed)
+        self.assertIn("scattered", printed)
+        self.assertFalse(target.exists())
+
+    def test_a_script_inside_a_longer_recording_is_still_found(self):
+        said = "um okay here we go hello there big world thanks for watching see you".split()
+        heard = stt.Transcript(tuple(stt.Word(w, i * 0.5, i * 0.5 + 0.4) for i, w in enumerate(said)), 10.0, "tiny.en")
+        self.assertEqual([w.start for w in stt.align(heard, "Hello there, big world.").words], [2.5, 3.0, 3.5, 4.0])
+
+    def test_hyphenated_words_match_however_they_are_split(self):
+        def heard(*texts):
+            return stt.Transcript(tuple(stt.Word(t, float(i), i + 0.8) for i, t in enumerate(texts)), 10.0, "tiny.en")
+
+        for script, texts in (("A well-known trick.", ("A", "well", "-known", "trick.")),
+                              ("A well-known trick.", ("A", "well", "known", "trick.")),
+                              ("A well-known trick.", ("A", "wellknown", "trick.")),
+                              ("A well known trick.", ("A", "well", "-known", "trick.")),
+                              ("A well known trick.", ("A", "well-known", "trick.")),
+                              ("A wellknown trick.", ("A", "well", "-known", "trick.")),
+                              ("A well\u2014known trick.", ("A", "well", "known", "trick."))):
+            with self.subTest(script=script, texts=texts):
+                lined = stt.align(heard(*texts), script)
+                self.assertEqual([w.text for w in lined.words], script.split())
+                self.assertTrue(all(w.heard for w in lined.words))
+                self.assertEqual((lined.matched, lined.warnings), (1.0, ()))
+        word = stt.align(heard("A", "well", "-known", "trick."), "A well-known trick.").words[1]
+        self.assertEqual((word.start, word.end), (1.0, 2.8))
 
     def test_script_words_that_cannot_be_matched_are_named(self):
         self.whisper()
@@ -274,7 +314,7 @@ class Pins(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(models.FOLDERS, {"tiny-test": pinned}), \
                 mock.patch.dict(os.environ, {"SHORTS_MODELS": tmp}), \
-                mock.patch("urllib.request.urlopen", urlopen):
+                mock.patch("urllib.request.urlopen", urlopen), mock.patch("time.sleep"):
             os.environ.pop("SHORTS_OFFLINE", None)
             served = {"model.bin": big, "config.json": b"changed"}
             with self.assertRaises(models.ModelUnavailable):
@@ -293,6 +333,31 @@ class Pins(unittest.TestCase):
             os.environ["SHORTS_OFFLINE"] = "1"
             with self.assertRaises(models.ModelUnavailable):
                 models.fetch_folder("tiny-test")
+
+    def test_a_download_cut_short_is_tried_again(self):
+        whole = b"weights"
+        pinned = models.Folder("tiny-test", "someone/tiny", "a" * 40,
+                               (("model.bin", hashlib.sha256(whole).hexdigest(), len(whole)),), "MIT", "a test")
+
+        class Broken(io.BytesIO):
+            def read(self, *_):
+                raise http.client.IncompleteRead(b"wei")
+
+        for first in (lambda: io.BytesIO(whole[:3]), Broken):
+            answers = [first(), io.BytesIO(whole)]
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(models.FOLDERS, {"tiny-test": pinned}), \
+                    mock.patch.dict(os.environ, {"SHORTS_MODELS": tmp}), mock.patch("time.sleep"), \
+                    mock.patch("urllib.request.urlopen", lambda request, timeout: answers.pop(0)):
+                os.environ.pop("SHORTS_OFFLINE", None)
+                self.assertEqual((models.fetch_folder("tiny-test") / "model.bin").read_bytes(), whole)
+                self.assertEqual(answers, [])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(models.FOLDERS, {"tiny-test": pinned}), \
+                mock.patch.dict(os.environ, {"SHORTS_MODELS": tmp}), mock.patch("time.sleep"), \
+                mock.patch("urllib.request.urlopen", lambda request, timeout: Broken()):
+            os.environ.pop("SHORTS_OFFLINE", None)
+            with self.assertRaisesRegex(models.ModelUnavailable, "could not download"):
+                models.fetch_folder("tiny-test", tries=2)
+            self.assertEqual(os.listdir(Path(tmp) / "tiny-test"), [])
 
     def test_the_models_command_lists_them(self):
         out = io.StringIO()

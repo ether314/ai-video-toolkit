@@ -1,5 +1,7 @@
 """The tiny local models the pipeline may use: downloaded once from their publisher, checked against a pinned
-SHA-256, cached in ~/.cache/shorts-models (or $SHORTS_MODELS). Only licenses that allow commercial use.
+SHA-256, cached in ~/.cache/shorts-models (or $SHORTS_MODELS). Only licenses that allow commercial use. One
+exception: the small text files of a model in FOLDERS (config.json, tokenizer.json, vocabulary.txt) are checked
+against their git blob id, a SHA-1, which is what the publisher lists for them.
 
     path = models.fetch("yunet")            # downloads on first use; raises ModelUnavailable if it cannot
     if models.have("yunet"): ...            # never downloads
@@ -13,11 +15,11 @@ repository; fetch_folder() downloads and verifies each file and returns the dire
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import shutil
 import tempfile
 import time
-import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -133,13 +135,14 @@ def _download(name: str, url: str, digest: str, dest: Path, tries: int) -> Path:
                 request = urllib.request.Request(url, headers={"User-Agent": "shorts-models/1.0"})
                 with urllib.request.urlopen(request, timeout=60) as response, open(partial, "wb") as out:
                     shutil.copyfileobj(response, out)
-                break
-            except (urllib.error.URLError, TimeoutError, OSError) as error:
-                if attempt == tries - 1:
-                    raise ModelUnavailable(f"could not download the {name} model: {error}") from error
-                time.sleep(2 ** (attempt + 1))
-        if not _matches(Path(partial), digest):
-            raise ModelUnavailable(f"the downloaded {name} model is not the pinned file; not used")
+                if _matches(Path(partial), digest):        # a body cut short raises nothing: only this tells
+                    break
+                failure, cause = f"the downloaded {name} model is not the pinned file; not used", None
+            except (http.client.HTTPException, OSError) as error:    # URLError and TimeoutError are OSErrors
+                failure, cause = f"could not download the {name} model: {error}", error
+            if attempt == tries - 1:
+                raise ModelUnavailable(failure) from cause
+            time.sleep(2 ** (attempt + 1))
         os.replace(partial, dest)
     finally:
         if os.path.exists(partial):

@@ -4,8 +4,8 @@ The words said in a video or sound file, each with its start and end in seconds 
 only. With --script the words are the script's own, timed by what was heard.
 
 --json prints, and -o writes, one object: source, model, status ("ok" or "warn"), duration, matched (the share
-of the script's words that were heard; null without --script), warnings, and words: word, start, end, and
-probability (without a script) or heard (with one; false means the time is guessed).
+of the script's words matched to heard ones; null without --script), warnings, and words: word, start, end, and
+probability (without a script) or heard (with one; false means it was not matched to a heard word and the time is guessed).
 
 Exit 0: the words were written or printed, perhaps with warnings. 1: there are none to give: speech to text was
 skipped (faster-whisper or its model is missing), nothing was heard, or the sound does not match the script.
@@ -67,8 +67,7 @@ def run(args) -> int:
             warnings += lined.warnings
             if not words:
                 return _stop(args, "mismatch",
-                             "; ".join([f"only {matched:.0%} of the script's words were heard, under "
-                                        f"{stt.MIN_MATCH:.0%}: this sound does not match the script", *warnings]))
+                             "; ".join([f"{lined.mismatch}: this sound does not match the script", *warnings]))
         result = {"source": str(args.file.resolve()), "model": f"faster-whisper {heard.model}",
                   "status": "warn" if warnings else "ok", "duration": heard.duration, "matched": matched,
                   "warnings": warnings, "words": [_record(word) for word in words]}
@@ -83,10 +82,10 @@ def run(args) -> int:
         print(json.dumps(result, indent=1))
         return 0
     for word in words:
-        print(f"{word.start:8.2f} {word.end:8.2f}  {word.text}{'' if word.heard else '   (not heard: time guessed)'}")
+        print(f"{word.start:8.2f} {word.end:8.2f}  {word.text}{'' if word.heard else '   (not matched: time guessed)'}")
     for warning in warnings:
         print(f"!! {warning}")
-    share = "" if matched is None else f", {matched:.0%} of the script heard"
+    share = "" if matched is None else f", {matched:.0%} of the script matched"
     print(f"{len(words)} words, read as English by faster-whisper {heard.model}{share}")
     if args.out:
         print(args.out)
