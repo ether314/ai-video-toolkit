@@ -4,6 +4,7 @@
     posts, repeats = merge(export.posts)    # the same post in two exports is one post
     kits, problems, notes = find_kits(Path("outbox"), originality.load())
     matches = join(posts, kits)             # one Match per post: its kit, or why it has none
+    report = analyze([path], Path("outbox"))  # all of the above, then the ranking; to_markdown(report) prints it
 
 Which files (docs/research/platforms.md section 6): YouTube Studio "Table data.csv", TikTok Studio's Content export,
 Meta Business Suite's content export and rows from the Instagram insights API. Headers are matched by the aliases in
@@ -20,6 +21,13 @@ or caption is the text the kit gives to paste, or starts with it (PREFIX charact
 SECONDS_APART from the video's, or a publish date before the kit was made, rules a kit out. Among several, the one
 recorded as posted, then posted within a day of the publish date, then of the same length wins; still several, or two
 posts for one kit, is left unjoined and said. Nothing is joined by date or length alone. The limits are guesses.
+
+Ranking is per platform, among this account's own posts only: there are no official benchmarks. Retention is the
+exported average percentage viewed, else average watch time over the video's length (the export's, else the joined
+kit's). Shares are per view, or per person reached where that is what the platform's posts mostly have. Each value's
+percentile is the share of the posts below it, ties counting half; the score is the mean of the two. Posts with only
+one of the two are ranked apart. A percentile needs MIN_POSTS posts, and a post with under MIN_VIEWS views (or
+people reached) is not judged: both are guesses.
 """
 from __future__ import annotations
 
@@ -33,13 +41,15 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from shorts import postkit
+from shorts import originality, postkit
 from shorts.assets import sha256
 from shorts.media import Media
 
 PLATFORMS = ("tiktok", "youtube", "instagram", "facebook")
 PREFIX = 30                  # characters two texts must share when one only starts with the other
 SECONDS_APART = 2.0          # a post and a video whose lengths differ by more are not the same
+MIN_POSTS = 5                # a percentile among fewer says nothing
+MIN_VIEWS = 100              # under this one share or one viewer swings a rate
 _POST_NAMES = {"tiktok": "tiktok", "youtube": "shorts", "instagram": "reels"}      # as shorts/platforms.py has them
 
 # field -> the headers it is read from, the preferred one first
@@ -505,3 +515,177 @@ def join(items: list, kits: list) -> list[Match]:
             if len(best) > 1 or index != best[0]:
                 matches[index] = Match(why=f"{len(wanted)} posts fit the kit {name}")
     return matches
+
+
+# --------------------------------------------------------------------------- the ranking
+def _retention(item: Item, kit: Kit | None) -> tuple[float | None, str]:
+    if item.percent_viewed is not None:
+        return item.percent_viewed, "exported"
+    if item.avg_watch is not None:
+        if item.duration:
+            return item.avg_watch / item.duration, "watch time / exported length"
+        if kit and kit.duration:
+            return item.avg_watch / kit.duration, "watch time / kit video length"
+    return None, ""
+
+
+def percentile(value: float, values: list) -> float:
+    """0-100: the share of `values` below `value`, ties counting half."""
+    return 100 * (sum(v < value for v in values) + 0.5 * sum(v == value for v in values)) / len(values)
+
+
+def _entry(item: Item, match: Match) -> dict:
+    retention, how = _retention(item, match.kit)
+    kit = match.kit
+    return {"post": item.label, "platform": item.platform, "export": item.source, "row": item.row,
+            "id": item.id, "link": item.link, "published": item.published and item.published.isoformat(),
+            "views": item.views, "reach": item.reach, "shares": item.shares, "likes": item.likes,
+            "comments": item.comments, "saves": item.saves, "follows": item.follows,
+            "retention": retention, "retention_from": how, "share_rate": None,
+            "retention_percentile": None, "share_percentile": None, "score": None,
+            "kit": kit and {"name": kit.name, "video": str(kit.video), "format": kit.format,
+                            "recorded_as_posted": kit.recorded},
+            "no_kit_because": match.why}
+
+
+def rank(items: list, matches: list, min_posts: int = MIN_POSTS, min_views: int = MIN_VIEWS) -> list[dict]:
+    """One group per platform: "ranked" (both metrics), "retention_only", "shares_only" and "not_ranked", each a
+    list of posts, best first; "shares_per" ("view" or "reach") and "notes" on what could not be compared."""
+    groups = []
+    for platform in sorted({item.platform for item in items}):
+        posts = [(item, _entry(item, match)) for item, match in zip(items, matches) if item.platform == platform]
+        judged, unranked, notes = [], [], []
+        for item, entry in posts:
+            audience = item.views if item.views is not None else item.reach
+            if audience is None:
+                unranked.append({**entry, "why": "no views or reach to judge by"})
+            elif audience < min_views:
+                unranked.append({**entry, "why": f"only {audience} views; {min_views} are needed"})
+            else:
+                judged.append((item, entry))
+        basis = ("reach" if sum(i.shares_per_reach is not None for i, _ in judged)
+                 > sum(i.shares_per_view is not None for i, _ in judged) else "view")
+        for item, entry in judged:
+            entry["share_rate"] = item.shares_per_view if basis == "view" else item.shares_per_reach
+        for name, value, target in (("retention", "retention", "retention_percentile"),
+                                    (f"shares per {basis}", "share_rate", "share_percentile")):
+            values = [entry[value] for _, entry in judged if entry[value] is not None]
+            if len(values) < max(2, min_posts):
+                notes.append(f"{name} is not ranked: {len(values)} post(s) with enough views have it, "
+                             f"{max(2, min_posts)} are needed")
+                continue
+            for _, entry in judged:
+                if entry[value] is not None:
+                    entry[target] = percentile(entry[value], values)
+        group = {"platform": platform, "posts": len(posts), "shares_per": basis, "notes": notes,
+                 "ranked": [], "retention_only": [], "shares_only": [], "not_ranked": unranked}
+        for _, entry in judged:
+            pair = entry["retention_percentile"], entry["share_percentile"]
+            have = [p for p in pair if p is not None]
+            if not have:
+                group["not_ranked"].append({**entry, "why": "nothing it has could be compared"})
+                continue
+            entry["score"] = sum(have) / len(have)
+            where = "ranked" if len(have) == 2 else "retention_only" if pair[1] is None else "shares_only"
+            group[where].append(entry)
+        for where in ("ranked", "retention_only", "shares_only"):
+            group[where].sort(key=lambda e: (-e["score"], -(e["views"] or 0), e["post"]))
+        groups.append(group)
+    return groups
+
+
+def analyze(paths: list, kits: Path | None, platform: str | None = None, min_posts: int = MIN_POSTS,
+            min_views: int = MIN_VIEWS) -> dict:
+    """Read the exports, join them to the kits and rank them. A file that cannot be read becomes a problem, and
+    the others are still used."""
+    problems, notes, exports, items = [], [], [], []
+    for path in dict.fromkeys(Path(p).resolve() for p in paths):
+        try:
+            export = read_export(path, platform)
+        except (OSError, ValueError) as error:
+            problems.append(f"{path.name} was not read: {error}")
+            continue
+        exports.append({"file": path.name, "platform": export.platform, "posts": len(export.posts),
+                        "columns_not_read": export.not_read})
+        problems += [f"{path.name}: {p}" for p in export.problems]
+        notes += [f"{path.name}: {n}" for n in export.notes]
+        items += export.posts
+    items, repeats = merge(items)
+    if repeats:
+        notes.append(f"{repeats} row(s) repeated a post: the one with the most views was kept")
+    try:
+        history = originality.load()
+    except (OSError, ValueError) as error:
+        history = []
+        problems.append(f"the delivery history was not read: {error}")
+    found, kit_problems, kit_notes = find_kits(kits, history) if items else ([], [], [])
+    problems += kit_problems
+    notes += kit_notes
+    if items and not found:
+        notes.append("no post kit or recorded video to join to: the posts are ranked without them")
+    matches = join(items, found)
+    return {"exports": exports, "kits": len(found), "posts": len(items),
+            "joined": sum(m.kit is not None for m in matches),
+            "platforms": rank(items, matches, min_posts, min_views), "problems": problems, "notes": notes}
+
+
+def _cell(text: str, limit: int = 60) -> str:
+    text = " ".join(str(text).split())
+    text = text if len(text) <= limit else text[:limit - 1] + "…"
+    return text.replace("|", "\\|")
+
+
+def _value(value, rank_of, digits: int) -> str:
+    if value is None:
+        return "-"
+    text = f"{value:.{digits}%}"
+    return text if rank_of is None else f"{text} (p{rank_of:.0f})"
+
+
+def _table(entries: list, basis: str) -> list[str]:
+    lines = [f"| # | score | retention | shares per {basis} | views | post | kit |",
+             "|---|---|---|---|---|---|---|"]
+    for number, e in enumerate(entries, 1):
+        retention = _value(e["retention"], e["retention_percentile"], 0)
+        if e["retention_from"] not in ("", "exported"):
+            retention += " *" if "exported" in e["retention_from"] else " **"
+        kit = "-"
+        if e["kit"]:
+            kit = _cell(e["kit"]["name"]) + ("" if e["kit"]["recorded_as_posted"] else " (not recorded as posted)")
+        lines.append(f"| {number} | {e['score']:.0f} | {retention} | "
+                     f"{_value(e['share_rate'], e['share_percentile'], 2)} | "
+                     f"{'-' if e['views'] is None else e['views']} | {_cell(e['post'])} | {kit} |")
+    return lines
+
+
+def to_markdown(report: dict) -> str:
+    lines = ["# Your posts, ranked", "",
+             f"{report['posts']} post(s) from {len(report['exports'])} export(s); "
+             f"{report['joined']} joined to a post kit or recorded video.", "",
+             "p80 means above 80% of this account's own posts on that platform (ties count half). The score is the "
+             "mean of the two. These compare your posts with each other, not with anyone else's.", ""]
+    for e in report["exports"]:
+        unread = f"; columns not read: {', '.join(e['columns_not_read'])}" if e["columns_not_read"] else ""
+        lines.append(f"- {e['file']}: {e['platform']}, {e['posts']} post(s){unread}")
+    for group in report["platforms"]:
+        lines += ["", f"## {group['platform']} ({group['posts']} posts)", ""]
+        lines += [f"- {note}" for note in group["notes"]]
+        for key, title in (("ranked", "By retention and shares"), ("retention_only", "By retention only"),
+                           ("shares_only", "By shares only")):
+            if group[key]:
+                lines += ["", f"### {title}", "", *_table(group[key], group["shares_per"])]
+        every = group["ranked"] + group["retention_only"] + group["shares_only"]
+        if any(e["retention_from"] not in ("", "exported") for e in every):
+            lines += ["", "\\* watch time over the exported length. \\*\\* watch time over the kit video's length."]
+        if group["not_ranked"]:
+            lines += ["", "### Not ranked", "",
+                      *(f"- {_cell(e['post'])}: {e['why']}" for e in group["not_ranked"])]
+        unsure = [e for k in ("ranked", "retention_only", "shares_only", "not_ranked") for e in group[k]
+                  if report["kits"] and not e["kit"] and e["no_kit_because"] != "no kit has this title or caption"]
+        if unsure:
+            lines += ["", "### Left without a kit", "",
+                      *(f"- {_cell(e['post'])}: {e['no_kit_because']}" for e in unsure)]
+    for title, found in (("Not read", report["problems"]), ("Notes", report["notes"])):
+        if found:
+            lines += ["", f"## {title}", "", *(f"- {line}" for line in found)]
+    return "\n".join(lines) + "\n"

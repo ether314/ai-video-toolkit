@@ -1,7 +1,9 @@
 """`shorts.py analytics`: reading your own CSV exports, joining them to post kits and ranking them."""
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
 import json
 import os
 import shutil
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from shorts import analytics, originality, postkit
+from shorts.cli import main
 from shorts_media import make_video
 
 YOUTUBE = ["Content", "Video title", "Video publish time", "Duration", "Views", "Engaged views",
@@ -221,6 +224,109 @@ class Join(Folder):
         self.assertEqual(len(problems), 2, problems)
         lone.unlink()
         self.assertIn("no longer there", self.kits()[2][0])
+
+
+class Ranking(Folder):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {"SHORTS_HISTORY": str(self.folder / "delivered.json")})
+        patch.start()
+        self.addCleanup(patch.stop)
+        here = os.getcwd()
+        os.chdir(self.folder)                  # the default ./outbox is this test's own
+        self.addCleanup(os.chdir, here)
+
+    def run_cli(self, *args) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(["analytics", *map(str, args)])
+        return code, out.getvalue()
+
+    def export(self, *rows, name="Table data.csv") -> Path:
+        """Rows of (title, views, shares, percentage viewed)."""
+        return write_csv(self.folder / name,
+                         ["Content", "Video title", "Views", "Shares", "Average percentage viewed (%)"],
+                         *[[f"id-{title}", title, *rest] for title, *rest in rows])
+
+    def test_percentile_counts_ties_half(self):
+        self.assertEqual(analytics.percentile(2, [1, 2, 3, 4]), 37.5)
+        self.assertEqual(analytics.percentile(5, [5, 5]), 50.0)
+
+    def test_ranked_against_the_accounts_own_posts(self):
+        path = self.export(("low", "1000", "1", "30"), ("top", "1000", "50", "90"), ("mid", "1000", "10", "60"),
+                           ("watched", "1000", "2", "95"), ("shared", "1000", "60", "20"),
+                           ("tiny", "3", "3", "100"), ("noshares", "1000", "", "70"))
+        code, said = self.run_cli(path, "--json")
+        self.assertEqual(code, 0, said)
+        (group,) = json.loads(said)["platforms"]
+        self.assertEqual([e["post"] for e in group["ranked"]], ["top", "watched", "mid", "shared", "low"])
+        self.assertEqual([e["post"] for e in group["retention_only"]], ["noshares"])
+        self.assertEqual([(e["post"], e["why"]) for e in group["not_ranked"]],
+                         [("tiny", "only 3 views; 100 are needed")])
+        top = group["ranked"][0]
+        self.assertEqual((top["share_rate"], top["share_percentile"], top["score"]),
+                         (0.05, 70.0, (70.0 + top["retention_percentile"]) / 2))
+        code, said = self.run_cli(path, "-o", "out/report.md")
+        self.assertIn("### By retention and shares", said)
+        self.assertIn("| 1 | ", said)
+        self.assertEqual((self.folder / "out" / "report.md").read_text(encoding="utf-8"), said)
+
+    def test_too_few_posts_is_not_a_ranking(self):
+        code, said = self.run_cli(self.export(("a", "500", "5", "50"), ("b", "500", "6", "60")))
+        self.assertEqual(code, 1, said)
+        self.assertIn("retention is not ranked: 2 post(s)", said)
+        self.assertIn("a: nothing it has could be compared", said)
+        self.assertNotIn("### By", said)
+
+    def test_platforms_are_not_compared_with_each_other(self):
+        youtube = self.export(("a", "500", "5", "50"), ("b", "500", "6", "60"))
+        tiktok = write_csv(self.folder / "t.csv", ["Video title", "Views", "Shares", "Total play time"],
+                           ["c", "500", "1", "9"], ["d", "500", "2", "9"])
+        code, said = self.run_cli(youtube, tiktok, "--min-posts", "2", "--json")
+        self.assertEqual(code, 0, said)
+        report = json.loads(said)
+        self.assertEqual([g["platform"] for g in report["platforms"]], ["tiktok", "youtube"])
+        self.assertEqual([e["share_percentile"] for e in report["platforms"][0]["shares_only"]], [75.0, 25.0])
+        self.assertIn("Total play time", report["exports"][1]["columns_not_read"])
+
+    def test_the_kit_length_gives_retention(self):
+        video = make_video(self.folder / "source.mp4", size="270x480", seconds=4)
+        for name in ("one", "two"):
+            folder = self.folder / "outbox" / f"2026-12-01-list-{name}"
+            folder.mkdir(parents=True)
+            shutil.copy(video, folder / "video.mp4")
+            with open(folder / "video.mp4", "ab") as handle:
+                handle.write(name.encode())
+            (folder / "video.meta.json").write_text(json.dumps({"title": name}), encoding="utf-8")
+            (folder / "post.md").write_text("x", encoding="utf-8")
+        path = write_csv(self.folder / "t.csv", ["Video name", "Views", "Shares", "Average watch time"],
+                         ["one", "500", "1", "0:01"], ["two", "500", "2", "0:03"])
+        code, said = self.run_cli(path, "--min-posts", "2", "--json")
+        self.assertEqual(code, 0, said)
+        best = json.loads(said)["platforms"][0]["ranked"][0]
+        self.assertEqual((best["post"], best["retention_from"]), ("two", "watch time / kit video length"))
+        self.assertAlmostEqual(best["retention"], 0.75, delta=0.03)
+        code, said = self.run_cli(path, "--min-posts", "2")
+        self.assertIn(" **", said)
+        self.assertIn("2026-12-01-list-two (not recorded as posted)", said)
+
+    def test_what_was_not_read_is_said_and_is_not_a_success(self):
+        good = self.export(*[(t, "500", "5", "50") for t in "abcde"])
+        (self.folder / "bad.csv").write_bytes(b"")
+        code, said = self.run_cli(good, self.folder / "bad.csv")
+        self.assertEqual(code, 1, said)
+        self.assertIn("bad.csv was not read: the file is empty", said)
+        (self.folder / "delivered.json").write_text("{", encoding="utf-8")
+        code, said = self.run_cli(good)
+        self.assertEqual(code, 1, said)
+        self.assertIn("the delivery history was not read", said)
+        code, said = self.run_cli(self.folder / "bad.csv", self.folder / "missing.csv")
+        self.assertEqual(code, 2, said)
+        self.assertNotIn("ranked", said)
+        for wrong in (("--kits", "nowhere"), ("--min-posts", "1"), ("-o", good)):
+            with self.subTest(wrong):
+                self.assertEqual(self.run_cli(good, *wrong)[0], 2)
+        self.assertIn("id-a", good.read_text(encoding="utf-8-sig"))
 
 
 if __name__ == "__main__":
