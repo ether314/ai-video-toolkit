@@ -6,9 +6,13 @@ SHA-256, cached in ~/.cache/shorts-models (or $SHORTS_MODELS). Only licenses tha
 
 A check that needs a model catches ModelUnavailable and returns `skipped(...)`, never a pass. Tests never
 download: they replace `fetch`, or set SHORTS_MODELS to a folder of their own. Choices: docs/research/models.md.
+
+A model made of several files that must sit in one directory is in FOLDERS, pinned to one commit of its
+repository; fetch_folder() downloads and verifies each file and returns the directory.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import tempfile
@@ -62,6 +66,34 @@ CATALOG = {m.name: m for m in (
 )}
 
 
+@dataclass(frozen=True)
+class Folder:
+    name: str
+    repo: str            # on Hugging Face
+    revision: str        # the commit: nothing newer is ever read
+    files: tuple         # (file name, digest, bytes); the digest is a SHA-256, or for a small file the git blob
+    license: str         # id (SHA-1, 40 characters), which is what the publisher lists for those
+    does: str
+
+    @property
+    def bytes(self) -> int:
+        return sum(size for _, _, size in self.files)
+
+
+_TOKENIZER = ("tokenizer.json", "15d7bdf9ba25718ca2504eec6a8f02bc55af0a6a", 2128466)
+_VOCABULARY = ("vocabulary.txt", "ee695b8d3e3c10d488304e04468efec4ca27554a", 422309)
+FOLDERS = {f.name: f for f in (
+    Folder("whisper-tiny.en", "Systran/faster-whisper-tiny.en", "0d3d19a32d3338f10357c0889762bd8d64bbdeba",
+           (("model.bin", "1a5afae06a4db91c975c9a9d78be5cc110ee4ea022ad57d55492e4550e936b2a", 75537502),
+            ("config.json", "4065bb3bed375b176d5465be117d2d202e210434", 2317), _TOKENIZER, _VOCABULARY),
+           "MIT", "English speech to words with times"),
+    Folder("whisper-base.en", "Systran/faster-whisper-base.en", "3d3d5dee26484f91867d81cb899cfcf72b96be6c",
+           (("model.bin", "2a166925539a16005f14ff328359f9b9adb9dc4fb631bb3b227526862e93e2ef", 145216508),
+            ("config.json", "594369787efe617005d199b03739ee0ead7e3ab7", 2227), _TOKENIZER, _VOCABULARY),
+           "MIT", "the same, more accurate"),
+)}
+
+
 class ModelUnavailable(RuntimeError):
     pass
 
@@ -78,10 +110,17 @@ def have(name: str) -> bool:
     return name in CATALOG and path_of(name).is_file()
 
 
-def fetch(name: str, *, tries: int = 4) -> Path:
-    model = CATALOG[name]
-    dest = path_of(name)
-    if dest.is_file() and sha256(dest) == model.sha256:
+def _matches(path: Path, digest: str) -> bool:
+    if len(digest) == 64:
+        return sha256(path) == digest
+    blob = hashlib.sha1(b"blob %d\0" % path.stat().st_size)     # how git names a file's content
+    blob.update(path.read_bytes())
+    return blob.hexdigest() == digest
+
+
+def _download(name: str, url: str, digest: str, dest: Path, tries: int) -> Path:
+    """`dest`, holding exactly the pinned file: the one already there, or a fresh download."""
+    if dest.is_file() and _matches(dest, digest):
         return dest
     if os.environ.get("SHORTS_OFFLINE"):
         raise ModelUnavailable(f"the {name} model is not downloaded and SHORTS_OFFLINE is set")
@@ -91,7 +130,7 @@ def fetch(name: str, *, tries: int = 4) -> Path:
     try:
         for attempt in range(tries):
             try:
-                request = urllib.request.Request(model.url, headers={"User-Agent": "shorts-models/1.0"})
+                request = urllib.request.Request(url, headers={"User-Agent": "shorts-models/1.0"})
                 with urllib.request.urlopen(request, timeout=60) as response, open(partial, "wb") as out:
                     shutil.copyfileobj(response, out)
                 break
@@ -99,10 +138,27 @@ def fetch(name: str, *, tries: int = 4) -> Path:
                 if attempt == tries - 1:
                     raise ModelUnavailable(f"could not download the {name} model: {error}") from error
                 time.sleep(2 ** (attempt + 1))
-        if sha256(partial) != model.sha256:
+        if not _matches(Path(partial), digest):
             raise ModelUnavailable(f"the downloaded {name} model is not the pinned file; not used")
         os.replace(partial, dest)
     finally:
         if os.path.exists(partial):
             os.unlink(partial)
     return dest
+
+
+def fetch(name: str, *, tries: int = 4) -> Path:
+    model = CATALOG[name]
+    return _download(name, model.url, model.sha256, path_of(name), tries)
+
+
+def have_folder(name: str) -> bool:
+    return name in FOLDERS and all((folder() / name / file).is_file() for file, _, _ in FOLDERS[name].files)
+
+
+def fetch_folder(name: str, *, tries: int = 4) -> Path:
+    """The directory of a model in FOLDERS, every file verified."""
+    model = FOLDERS[name]
+    for file, digest, _ in model.files:
+        _download(name, f"{_HF}/{model.repo}/resolve/{model.revision}/{file}", digest, folder() / name / file, tries)
+    return folder() / name
