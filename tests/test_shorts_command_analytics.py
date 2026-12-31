@@ -211,6 +211,14 @@ class Join(Folder):
         self.assertEqual((match.kit.name, match.kit.recorded, match.kit.posted),
                          ("2026-12-01-list-b", True, date(2026, 12, 2)))
 
+    def test_one_video_kitted_twice_keeps_both_wordings(self):
+        first = self.kit("2026-12-01-list-a", title="First words")
+        again = self.kit("2026-12-01-list-a-2", title="Better words")
+        shutil.copy(first, again)
+        kits, _, _ = self.kits()
+        matches = analytics.join([item("First words"), item("Better words", "youtube")], kits)
+        self.assertEqual([m.kit and m.kit.name for m in matches], ["2026-12-01-list-a"] * 2)
+
     def test_two_posts_do_not_share_a_kit_on_one_platform(self):
         self.kit("2026-12-01-list-a", title="Same words")
         kits, _, _ = self.kits()

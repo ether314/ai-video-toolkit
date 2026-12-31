@@ -449,7 +449,11 @@ def find_kits(folder: Path | None, history: list) -> tuple[list, list, list]:
                 kit.posted = date.fromisoformat(post.date)
             except (TypeError, ValueError):
                 problems.append(f"{name}: the delivery history's date {post.date!r} was not understood")
-        kits.setdefault(digest, kit)
+        if first := kits.get(digest):          # the same video again: any of its words may be the ones posted
+            for platform, texts in kit.texts.items():
+                first.texts[platform] |= texts
+        else:
+            kits[digest] = kit
     return list(kits.values()), problems, notes
 
 
