@@ -1,0 +1,232 @@
+"""`shorts.py say` and shorts/speech/tts.py. Offline: the tone stand-in, and a stand-in for the ptts package."""
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+import wave
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np
+
+from shorts import cli
+from shorts.commands.make import load_assets
+from shorts.media import Media
+from shorts.speech import tts
+from shorts.timeline import Clip, Timeline
+
+
+def run(*args: str) -> tuple[int, str]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = cli.main(["say", *args])
+    return code, out.getvalue()
+
+
+def seconds(path: Path) -> float:
+    with wave.open(str(path)) as sound:
+        return sound.getnframes() / sound.getframerate()
+
+
+def fake_ptts(synth=None, voices=("default", "second"), broken: str = ""):
+    """A module with the parts of ptts 0.10 that are used, and what was asked of it."""
+    module, asked = types.ModuleType("ptts"), {"loads": [], "said": []}
+
+    class TTS:
+        sample_rate = 24000
+
+        def __init__(self, model=None, *, lang):
+            asked["loads"].append((model, lang, os.environ.get("HF_HUB_OFFLINE")))
+            if broken:
+                raise RuntimeError(broken)
+            self.voices = list(voices)
+
+        def synth(self, text, *, voice=None):
+            asked["said"].append((text, voice))
+            if synth:
+                return synth(text)
+            return np.full(12000 * len(text.split()), 0.5, np.float32)      # half a second a word
+
+    module.TTS = TTS
+    return module, asked
+
+
+class Folder(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(temporary.name).resolve()
+        self.out = self.tmp / "narration"
+
+    def manifest(self) -> dict:
+        return json.loads((self.out / "lines.json").read_text(encoding="utf-8"))
+
+    def files(self) -> list[str]:
+        return sorted(path.name for path in self.out.iterdir()) if self.out.is_dir() else []
+
+    def ptts(self, **options) -> dict:
+        module, asked = fake_ptts(**options)
+        patch = mock.patch.dict(sys.modules, {"ptts": module})
+        patch.start()
+        self.addCleanup(patch.stop)
+        return asked
+
+
+class ToneTest(Folder):
+    def test_each_line_is_a_file_with_its_measured_length_and_start(self):
+        code, printed = run("One two.", "Three four five six.", "--engine", "tone", "--gap", "0.5", "-o", str(self.out))
+        self.assertEqual(code, 0, printed)
+        self.assertIn("not speech", printed)
+        record = self.manifest()
+        self.assertFalse(record["speech"])
+        self.assertFalse(record["ai_generated"])
+        self.assertIsNone(record["model"])
+        first, second = record["lines"]
+        for line in (first, second):
+            self.assertAlmostEqual(Media(self.out / line["file"]).duration, line["duration"], places=2)
+        self.assertAlmostEqual(first["duration"], 0.6, places=3)
+        self.assertAlmostEqual(second["duration"], 1.2, places=3)
+        self.assertEqual(first["start"], 0.0)
+        self.assertAlmostEqual(second["start"], 1.1, places=3)
+        self.assertAlmostEqual(record["duration"], 2.3, places=3)
+
+    def test_the_lines_go_on_a_timeline_as_voice_tracks(self):
+        spoken = tts.speak(["One two.", "Three."], self.out, tts.backend("tone"))
+        picture = self.tmp / "picture.png"
+        picture.write_bytes(b"x")
+        timeline = Timeline([Clip(str(picture), 0.0, 3.0)], tracks=spoken.tracks(at=1.0))
+        self.assertEqual(timeline.validate(), [])
+        self.assertEqual([(t.role, t.start, t.duration) for t in timeline.tracks],
+                         [("voice", 1.0, 0.6), ("voice", 1.85, 0.3)])
+
+    def test_a_file_of_lines_leaves_out_the_empty_ones(self):
+        script = self.tmp / "script.txt"
+        script.write_text("\ufeffOne.\n\n   \nTwo   three.\n", encoding="utf-8")
+        code, printed = run("--file", str(script), "--engine", "tone", "-o", str(self.out))
+        self.assertEqual(code, 0, printed)
+        self.assertEqual([line["text"] for line in self.manifest()["lines"]], ["One.", "Two three."])
+
+    def test_a_request_with_nothing_to_say_is_refused_and_writes_nothing(self):
+        empty, binary = self.tmp / "empty.txt", self.tmp / "binary.txt"
+        empty.write_text("\n \n", encoding="utf-8")
+        binary.write_bytes(b"\xff\xfe\x00\x81")
+        for args in ([], [""], ["Fine.", "..."], ["--file", str(empty)], ["--file", str(binary)],
+                     ["--file", str(self.tmp / "missing.txt")], ["One.", "--file", str(empty)],
+                     ["One.", "--gap", "-1"], ["One.", "--gap", "nan"], ["One.", "--voice", "second"]):
+            code, printed = run(*args, "--engine", "tone", "-o", str(self.out))
+            self.assertEqual(code, 2, f"{args}: {printed}")
+            self.assertEqual(self.files(), [], args)
+
+    def test_a_shorter_script_takes_the_earlier_lines_away_and_nothing_else(self):
+        self.assertEqual(run("One.", "Two.", "Three.", "--engine", "tone", "-o", str(self.out))[0], 0)
+        (self.out / "mine.txt").write_text("kept", encoding="utf-8")
+        self.assertEqual(run("Only.", "--engine", "tone", "-o", str(self.out))[0], 0)
+        self.assertEqual(self.files(), ["line-001.meta.json", "line-001.wav", "lines.json", "mine.txt"])
+
+    def test_a_file_that_is_not_ours_is_never_overwritten(self):
+        self.out.mkdir()
+        for name, content in (("line-001.wav", "a recording"), ("line-001.meta.json", '{"credit": "me"}'),
+                              ("lines.json", "[1, 2]"), ("lines.json", '{"lines": [{"file": "../script.txt"}]}')):
+            path = self.out / name
+            path.write_text(content, encoding="utf-8")
+            code, printed = run("One.", "--engine", "tone", "-o", str(self.out))
+            self.assertEqual(code, 2, printed)
+            self.assertEqual(self.files(), [name])
+            self.assertEqual(path.read_text(encoding="utf-8"), content)
+            path.unlink()
+
+
+class PhononTest(Folder):
+    def test_it_speaks_with_the_31m_model_and_marks_the_files_as_ai(self):
+        asked = self.ptts()
+        code, printed = run("Hello there.", "One more line.", "--voice", "second", "-o", str(self.out))
+        self.assertEqual(code, 0, printed)
+        self.assertIn("AI label", printed)
+        (model, lang, _), = asked["loads"]
+        self.assertRegex(model, r"^hf://gradium/phonon-31m-en@[0-9a-f]{40}$")
+        self.assertEqual(lang, "en")
+        self.assertEqual(asked["said"], [("Hello there.", "second"), ("One more line.", "second")])
+        record = self.manifest()
+        self.assertEqual((record["engine"], record["model"], record["voice"]), ("phonon", model, "second"))
+        self.assertEqual([line["duration"] for line in record["lines"]], [1.0, 1.5])
+        self.assertEqual(seconds(self.out / "line-002.wav"), 1.5)
+        self.assertEqual(record["warnings"], [])
+        assets = load_assets([self.out / "line-001.wav", self.out / "line-002.wav"], library=None)
+        self.assertEqual([asset.ai_generated for asset in assets], [True, True])
+
+    def test_loud_sound_is_turned_down_not_wrapped_around(self):
+        self.ptts(synth=lambda text: np.linspace(-2.0, 2.0, 24000, dtype=np.float32))
+        self.assertEqual(run("Loud.", "-o", str(self.out))[0], 0)
+        with wave.open(str(self.out / "line-001.wav")) as sound:
+            pcm = np.frombuffer(sound.readframes(sound.getnframes()), "<i2")
+        self.assertTrue((np.diff(pcm) >= 0).all())
+
+    def test_without_the_package_or_the_model_it_is_skipped(self):
+        with mock.patch.dict(sys.modules, {"ptts": None}):
+            code, printed = run("Hello.", "-o", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("skipped", printed)
+        self.assertIn("pip install ptts", printed)
+        self.ptts(broken="no network")
+        code, printed = run("Hello.", "-o", str(self.out))
+        self.assertEqual(code, 1)
+        self.assertIn("skipped", printed)
+        self.assertIn("no network", printed)
+        self.assertEqual(self.files(), [])
+
+    def test_shorts_offline_keeps_the_download_off_while_loading(self):
+        asked = self.ptts()
+        with mock.patch.dict(os.environ, {"SHORTS_OFFLINE": "1"}):
+            os.environ.pop("HF_HUB_OFFLINE", None)
+            self.assertEqual(run("Hello.", "-o", str(self.out))[0], 0)
+            self.assertNotIn("HF_HUB_OFFLINE", os.environ)
+        self.assertEqual(asked["loads"][0][2], "1")
+
+    def test_a_voice_the_model_does_not_have_is_never_asked_for(self):
+        asked = self.ptts()
+        code, printed = run("Hello.", "--voice", "somebody", "-o", str(self.out))
+        self.assertEqual(code, 2)
+        self.assertIn("default, second", printed)
+        self.assertEqual(asked["said"], [])
+        self.assertEqual(self.files(), [])
+
+    def test_letters_an_english_voice_cannot_read_are_refused(self):
+        asked = self.ptts()
+        code, printed = run("Café is fine.", "Привет there.", "-o", str(self.out))
+        self.assertEqual(code, 2)
+        self.assertIn("line 2", printed)
+        self.assertEqual(asked, {"loads": [], "said": []})
+
+    def test_a_line_without_usable_sound_fails_the_run_and_keeps_the_earlier_one(self):
+        def fail(text):
+            raise RuntimeError("the engine broke")
+
+        self.assertEqual(run("Earlier.", "--engine", "tone", "-o", str(self.out))[0], 0)
+        kept = {name: (self.out / name).read_bytes() for name in self.files()}
+        good = np.full(2400, 0.5, np.float32)
+        for bad in (np.zeros(0, np.float32), np.zeros(2400, np.float32), np.full(2400, np.nan, np.float32),
+                    np.zeros((2, 2400), np.float32), fail):
+            sound = bad if callable(bad) else (lambda text, bad=bad: bad)
+            self.ptts(synth=lambda text, sound=sound: good if text == "Good." else sound(text))
+            code, printed = run("Good.", "Bad.", "-o", str(self.out))
+            self.assertEqual(code, 1, printed)
+            self.assertIn("line 2", printed)
+            self.assertEqual({name: (self.out / name).read_bytes() for name in self.files()}, kept)
+
+    def test_a_line_too_short_for_its_words_is_warned_about(self):
+        self.ptts(synth=lambda text: np.full(12000, 0.5, np.float32))          # half a second, whatever the words
+        code, printed = run("Far too many words for half a second.", "Short one.", "-o", str(self.out))
+        self.assertEqual(code, 0, printed)
+        warning, = self.manifest()["warnings"]
+        self.assertIn("line 1", warning)
+        self.assertIn("warning: line 1", printed)
+
+
+if __name__ == "__main__":
+    unittest.main()
