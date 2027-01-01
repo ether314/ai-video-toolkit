@@ -1,5 +1,5 @@
-# A Slack direct message when a scheduled CI run does not pass (repo secret SLACK_DM_WEBHOOK_URL, a webhook that points at
-# one person's DM). A workflow of its own, so ci.yml keeps exactly the jobs it had.
+# A Slack direct message when a scheduled CI run does not pass, sent by a Slack app's bot to one person
+# (repo secrets SLACK_ALERT_BOT_TOKEN and SLACK_ALERT_USER_ID). A workflow of its own, so ci.yml keeps exactly the jobs it had.
 name: ci-alert
 
 on:
@@ -17,14 +17,18 @@ jobs:
     steps:
       - name: Send the failure to Slack as a direct message
         env:
-          SLACK_DM_WEBHOOK_URL: ${{ secrets.SLACK_DM_WEBHOOK_URL }}
+          SLACK_ALERT_BOT_TOKEN: ${{ secrets.SLACK_ALERT_BOT_TOKEN }}
+          SLACK_ALERT_USER_ID: ${{ secrets.SLACK_ALERT_USER_ID }}
           WORKFLOW: ${{ github.event.workflow_run.name }}
           RESULT: ${{ github.event.workflow_run.conclusion }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
-          if [ -z "$SLACK_DM_WEBHOOK_URL" ]; then
-            echo "::warning::SLACK_DM_WEBHOOK_URL is not set, so no Slack alert was sent"
+          if [ -z "$SLACK_ALERT_BOT_TOKEN" ] || [ -z "$SLACK_ALERT_USER_ID" ]; then
+            echo "::warning::SLACK_ALERT_BOT_TOKEN or SLACK_ALERT_USER_ID is not set, so no Slack alert was sent"
             exit 0
           fi
-          jq -nc --arg text ":red_circle: ${GITHUB_REPOSITORY}: daily ${WORKFLOW} ended in ${RESULT}. <${RUN_URL}|Open the run>" '{text: $text}' |
-            curl --silent --show-error --fail-with-body --max-time 20 -X POST -H 'Content-type: application/json' --data @- "$SLACK_DM_WEBHOOK_URL"
+          response=$(jq -nc --arg channel "$SLACK_ALERT_USER_ID" --arg text ":red_circle: ${GITHUB_REPOSITORY}: daily ${WORKFLOW} ended in ${RESULT}. <${RUN_URL}|Open the run>" '{channel: $channel, text: $text}' |
+            curl --silent --show-error --fail-with-body --max-time 20 -H "Authorization: Bearer $SLACK_ALERT_BOT_TOKEN" \
+              -H 'Content-type: application/json; charset=utf-8' --data @- https://slack.com/api/chat.postMessage)
+          # Slack answers 200 even when it refuses a message, so read the answer
+          jq -e '.ok' <<<"$response" >/dev/null || { echo "::error::Slack refused the message: $(jq -r '.error' <<<"$response")"; exit 1; }
