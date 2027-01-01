@@ -1,9 +1,8 @@
 name: CI
 
+# Run by daily.yml. Nothing runs on a pull request or a push, and no check blocks a merge.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read

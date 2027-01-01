@@ -1,0 +1,73 @@
+# Every test in the repo, once a day on the default branch, and only if a pull request was opened or merged since the
+# last run that passed. By hand (gh workflow run daily.yml) it always runs. A failed scheduled run sends a Slack direct
+# message (repo secrets SLACK_ALERT_BOT_TOKEN and SLACK_ALERT_USER_ID).
+name: daily
+
+on:
+  schedule:
+    - cron: '43 8 * * *' # 03:43 US Eastern standard time
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  new-prs:
+    name: any new pull requests?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            since=$(gh run list -R "$GITHUB_REPOSITORY" --workflow daily.yml --event schedule --status success --limit 1 --json createdAt -q '.[0].createdAt // empty')
+            if [ -n "$since" ]; then
+              opened=$(gh pr list -R "$GITHUB_REPOSITORY" --state all --search "created:>=$since" --limit 1 --json number -q length)
+              merged=$(gh pr list -R "$GITHUB_REPOSITORY" --state merged --search "merged:>=$since" --limit 1 --json number -q length)
+              if [ "$opened" = 0 ] && [ "$merged" = 0 ]; then
+                run=false
+                echo "::notice::No pull request opened or merged since $since, so the tests are skipped"
+              fi
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: new-prs
+    if: needs.new-prs.outputs.run == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  alert:
+    needs: [new-prs, ci]
+    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send the failure to Slack as a direct message
+        env:
+          SLACK_ALERT_BOT_TOKEN: ${{ secrets.SLACK_ALERT_BOT_TOKEN }}
+          SLACK_ALERT_USER_ID: ${{ secrets.SLACK_ALERT_USER_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$SLACK_ALERT_BOT_TOKEN" ] || [ -z "$SLACK_ALERT_USER_ID" ]; then
+            echo "::warning::SLACK_ALERT_BOT_TOKEN or SLACK_ALERT_USER_ID is not set, so no Slack alert was sent"
+            exit 0
+          fi
+          response=$(jq -nc --arg channel "$SLACK_ALERT_USER_ID" --arg text ":red_circle: ${GITHUB_REPOSITORY}: daily CI failed. <${RUN_URL}|Open the run>" '{channel: $channel, text: $text}' |
+            curl --silent --show-error --fail-with-body --max-time 20 -H "Authorization: Bearer $SLACK_ALERT_BOT_TOKEN" \
+              -H 'Content-type: application/json; charset=utf-8' --data @- https://slack.com/api/chat.postMessage)
+          # Slack answers 200 even when it refuses a message, so read the answer
+          jq -e '.ok' <<<"$response" >/dev/null || { echo "::error::Slack refused the message: $(jq -r '.error' <<<"$response")"; exit 1; }
