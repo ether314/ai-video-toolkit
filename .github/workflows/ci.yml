@@ -1,11 +1,8 @@
 name: CI
 
-# Runs once a day on the default branch, and by hand (gh workflow run). Nothing runs on a pull request or a push.
-# ci-alert.yml sends a Slack direct message when a scheduled run does not pass.
+# Run by daily.yml. Nothing runs on a pull request or a push, and no check blocks a merge.
 on:
-  schedule:
-    - cron: '43 8 * * *' # 03:43 US Eastern standard time
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
