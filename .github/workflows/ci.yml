@@ -1,20 +1,22 @@
 name: CI
 
-# Every test in the repo, once a day on the default branch (and by hand: gh workflow run ci.yml). Nothing runs on a
-# pull request or a push. A failed scheduled run sends a Slack direct message (repo secret SLACK_DM_WEBHOOK_URL).
+# Runs once a day on the default branch, and by hand (gh workflow run). Nothing runs on a pull request or a push.
+# ci-alert.yml sends a Slack direct message when a scheduled run does not pass.
 on:
   schedule:
     - cron: '43 8 * * *' # 03:43 US Eastern standard time
   workflow_dispatch:
   push:
-    branches: [ci/daily-only] # temporary: one trial run of the whole set, removed before the pull request
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: false
+    branches: [ci/daily-only] # temporary trial run, removed before the pull request
 
 permissions:
   contents: read
+
+# A new push to a pull request cancels the run it replaces. Every other run gets a group of its own, so pushes to
+# main are never cancelled or queued behind each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci-tests:
@@ -77,23 +79,3 @@ jobs:
           python -m venv /tmp/remix-venv
           /tmp/remix-venv/bin/python -m pip install -r remix/requirements-test.txt
           cd remix && PYTHONPATH=src /tmp/remix-venv/bin/python -m pytest -q
-
-  alert:
-    needs: [ci-tests]
-    if: ${{ always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Send the failure to Slack as a direct message
-        env:
-          SLACK_DM_WEBHOOK_URL: ${{ secrets.SLACK_DM_WEBHOOK_URL }}
-          NEEDS: ${{ toJSON(needs) }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ -z "$SLACK_DM_WEBHOOK_URL" ]; then
-            echo "::warning::SLACK_DM_WEBHOOK_URL is not set, so no Slack alert was sent"
-            exit 0
-          fi
-          failed=$(jq -r 'to_entries | map(select(.value.result == "failure" or .value.result == "cancelled")) | map(.key) | join(", ")' <<<"$NEEDS")
-          jq -nc --arg text ":red_circle: ${GITHUB_REPOSITORY}: daily CI failed (${failed}). <${RUN_URL}|Open the run>" '{text: $text}' |
-            curl --silent --show-error --fail-with-body --max-time 20 -X POST -H 'Content-type: application/json' --data @- "$SLACK_DM_WEBHOOK_URL"
