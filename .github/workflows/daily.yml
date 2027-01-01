@@ -1,5 +1,5 @@
 # Every test in the repo, once a day on the default branch, and only if a pull request was opened or merged since the
-# last run that passed. By hand (gh workflow run daily.yml) it always runs. A failed scheduled run sends a Slack direct
+# last run that passed or failed. By hand (gh workflow run daily.yml) it always runs. A failed scheduled run sends a Slack direct
 # message (repo secrets SLACK_ALERT_BOT_TOKEN and SLACK_ALERT_USER_ID).
 name: daily
 
@@ -33,7 +33,7 @@ jobs:
         run: |
           run=true
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            since=$(gh run list -R "$GITHUB_REPOSITORY" --workflow daily.yml --event schedule --status success --limit 1 --json createdAt -q '.[0].createdAt // empty')
+            since=$(gh run list -R "$GITHUB_REPOSITORY" --workflow daily.yml --event schedule --limit 20 --json createdAt,conclusion -q '[.[] | select(.conclusion == "success" or .conclusion == "failure")][0].createdAt // empty')
             if [ -n "$since" ]; then
               opened=$(gh pr list -R "$GITHUB_REPOSITORY" --state all --search "created:>=$since" --limit 1 --json number -q length)
               merged=$(gh pr list -R "$GITHUB_REPOSITORY" --state merged --search "merged:>=$since" --limit 1 --json number -q length)
